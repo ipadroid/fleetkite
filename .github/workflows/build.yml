@@ -100,7 +100,7 @@ jobs:
           ./build.sh linux   arm64 dist/fleetkite-linux-arm64
           ./build.sh macos   amd64 dist/fleetkite-macos-amd64
           ./build.sh macos   arm64 dist/fleetkite-macos-arm64
-          ./build.sh windows amd64 dist/fleetkite-windows-amd64.exe
+          ./build.sh windows amd64 dist/fleetkite-cli-windows-amd64.exe
       - name: Checksum the CLI binaries
         working-directory: dist
         run: sha256sum fleetkite-* > fleetkite-SHA256SUMS
@@ -269,10 +269,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp wails-app/build/bin/FleetKite-linux-amd64 dist/FleetKite-linux-amd64
-          tar -czf dist/FleetKite-linux-amd64.tar.gz -C dist FleetKite-linux-amd64
+          # GitHub Release assets cannot differ only by case. Keep the desktop
+          # executable distinct from the CLI's fleetkite-linux-amd64 asset.
+          cp wails-app/build/bin/FleetKite-linux-amd64 dist/FleetKite-desktop-linux-amd64
+          tar -czf dist/FleetKite-linux-amd64.tar.gz -C wails-app/build/bin FleetKite-linux-amd64
           cd dist
-          sha256sum FleetKite-linux-amd64 FleetKite-linux-amd64.tar.gz > FleetKite-linux-SHA256SUMS
+          sha256sum FleetKite-desktop-linux-amd64 FleetKite-linux-amd64.tar.gz > FleetKite-linux-SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
@@ -310,6 +312,11 @@ jobs:
           set -euo pipefail
           if [[ "$(git -C release-tag rev-parse --verify 'HEAD^{commit}')" != "$BUILD_SHA" ]]; then
             echo "Release tag no longer points to the built commit: $TAG" >&2
+            exit 1
+          fi
+          duplicates=$(printf '%s\n' dist/* | LC_ALL=C tr '[:upper:]' '[:lower:]' | sort | uniq -d)
+          if [[ -n "$duplicates" ]]; then
+            printf 'Release assets must have distinct names regardless of case:\n%s\n' "$duplicates" >&2
             exit 1
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
