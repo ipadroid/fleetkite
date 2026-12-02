@@ -1,0 +1,100 @@
+---
+title: 安装与构建
+description: 桌面端、CLI 与从源码构建的三种方式。
+---
+
+## 环境要求
+
+| 组件 | 要求 |
+| --- | --- |
+| 桌面端 | macOS / Windows / Linux；桌面端使用系统自带的 WebView（macOS WKWebView、Windows WebView2、Linux WebKitGTK） |
+| CLI 控制端 | Go 1.25+ |
+| CLI 受控端 | 开启 OpenSSH 的 Linux 主机；文件传输需启用 SFTP；提权或特定插件需目标端具备对应命令（`sudo` / `su`、`stat`、`tar`、`systemctl`、`dpkg` / `rpm` 等） |
+| 从源码构建桌面端 | Go 1.25+、Node.js 22+、Wails v2 CLI |
+
+## 方式一：使用桌面工作台（推荐）
+
+桌面端是每天都会打开的工作台，也是需要批量操作时的编排入口。下载方式见[下载页](/download)。
+
+从源码构建：
+
+```sh
+cd wails-app
+wails build
+# 构建产物位于 wails-app/build/bin/（macOS 为 FleetKite.app）
+```
+
+打开后 3 步即可上手：
+
+1. 在「资产管理 → 更多操作 → 导入主机清单」中选择或拖入你的 `~/.ssh/config`（或 Ansible Inventory）；
+2. 勾选任意 Linux 主机点击「只读巡检」验证连通性并核对主机密钥指纹，或直接切到「终端」双击主机开始日常工作；
+3. 在终端中将常用运维命令保存到「快捷指令库」，需要批量复用时勾选多条一键生成剧本，或前往「剧本工作台」编排并预检运行。
+
+## 方式二：使用单文件 CLI
+
+CLI 与桌面端共用同一执行器，适合放进 CI/CD、跳板机或任何有 Go 1.25+ 的机器上。
+
+```sh
+# 构建命令行可执行文件
+go build -o ./fleetkite ./cmd
+
+# 查看内置插件目录与指定插件的完整参数说明
+./fleetkite plugins list
+./fleetkite plugins show shell
+
+# 离线校验剧本语法、主机匹配与参数（不建立 SSH 连接）
+./fleetkite validate --config examples/ops-playbooks/01-system-inspection.yml --strict
+./fleetkite inspect  --config examples/ops-playbooks/01-system-inspection.yml
+
+# 使用内建只读模板快速生成一份剧本草稿
+./fleetkite templates render facts --host 192.0.2.10 --user ops > facts.yml
+
+# 预演变更与差异（dry-run），确认无误后再正式运行
+./fleetkite run --config facts.yml --check --diff
+./fleetkite run --config facts.yml --format json
+```
+
+桌面端编排好的项目可以一键导出为 CLI 配置包：剧本详情「更多操作 → 导出 CLI 配置」会打包 `playbook.yml`、生效的主机清单、引用角色、变量文件和可解析的本地任务依赖为 ZIP，解压后直接用单文件 `fleetkite` 执行。
+
+<Callout title="导出时的敏感信息">
+导出默认省略主机清单和全局配置中的连接与提权密码。勾选包含密码后，已保存的普通密码会以明文写入 YAML，请检查任务参数和变量文件中的敏感值。
+</Callout>
+
+## 方式三：让 AI 助手帮你写并校验剧本
+
+将构建好的 `fleetkite` 注册为只读 MCP 工具（支持 Claude Desktop、Cursor、Claude Code 等任何标准 stdio MCP 客户端）：
+
+```json
+{
+  "mcpServers": {
+    "fleetkite": {
+      "command": "/absolute/path/to/fleetkite",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+MCP 服务暴露 7 个严格只读的离线工具，**绝不会私自发起 SSH 连接或改动远端主机**。详见 [CLI 与 MCP](/docs/cli#mcp-只读-ai--mcp-服务)。
+
+## 仓库结构
+
+```
+mini-ansible/
+├── cmd/                 CLI 入口（run / validate / inspect / diagnose / plugins / mcp / vault …）
+├── config/              剧本解析、清单、变量、模板与任务控制
+├── executor/            执行引擎（并发调度、批处理、事件、报告）
+├── plugins/             27 个内置插件
+├── pkg/                 插件运行时（Goja / WASI）、错误与工具
+├── sdk/                 Go SDK（独立模块），团队 Web 控制台入口在 sdk/cmd/fleetkite-web
+├── plugin-sdk/          Wasm 插件 SDK（独立模块）
+├── wails-app/           桌面端（独立 Go 模块 + React 前端）
+├── examples/            剧本库、回归套件与插件样例
+├── scripts/             真机驱动与辅助脚本
+└── docs/                需求与专题文档
+```
+
+## 下一步
+
+- [核心概念](/docs/concepts) —— 六个核心对象与端到端执行顺序
+- [CLI 与 MCP](/docs/cli) —— 子命令全解与退出码约定

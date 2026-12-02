@@ -1,0 +1,60 @@
+# 需要已有、启动后持续运行的镜像；不映射端口。先检查镜像存在再运行插件。
+- name: 检查引擎、已有镜像和唯一资源名
+  type: shell
+  args:
+    command: command -v docker && docker image inspect "{{container_image}}" >/dev/null && ! docker inspect "{{test_name}}-docker"
+      >/dev/null 2>&1 && touch "{{test_dir}}/owned-docker"
+- name: 创建容器
+  type: docker
+  args:
+    name: '{{test_name}}-docker'
+    image: '{{container_image}}'
+    state: started
+- name: 重复创建容器
+  type: docker
+  args:
+    name: '{{test_name}}-docker'
+    image: '{{container_image}}'
+    state: started
+  register: container_again
+- name: 容器幂等
+  type: assert
+  args:
+    that:
+    - container_again.status == 'ok'
+- name: 验证容器正在运行
+  type: shell
+  args:
+    command: docker inspect --format '{{.State.Running}}' "{{test_name}}-docker" | grep -x true
+- name: 停止容器
+  type: docker
+  args:
+    name: '{{test_name}}-docker'
+    image: '{{container_image}}'
+    state: stopped
+- name: 验证容器已停止
+  type: shell
+  args:
+    command: docker inspect --format '{{.State.Running}}' "{{test_name}}-docker" | grep -x false
+- name: 重新启动已有容器
+  type: docker
+  args:
+    name: '{{test_name}}-docker'
+    image: '{{container_image}}'
+    state: started
+- name: 移除容器
+  type: docker
+  args:
+    name: '{{test_name}}-docker'
+    state: absent
+- name: 重复移除容器
+  type: docker
+  args:
+    name: '{{test_name}}-docker'
+    state: absent
+  register: container_absent
+- name: 移除容器幂等
+  type: assert
+  args:
+    that:
+    - container_absent.status == 'ok'

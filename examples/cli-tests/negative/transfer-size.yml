@@ -1,0 +1,37 @@
+# 预期退出码 1；传输大小上限为 2 字节；临时目录由 always 清理。
+plays:
+- name: 预期失败：transfer-size.yml
+  hosts: all
+  tasks:
+  - name: 创建负例专属目录
+    type: shell
+    args:
+      command: mktemp -d /tmp/ma_cli_XXXXXXXX
+    register: runtime
+  - name: 记录目录
+    type: set_fact
+    args:
+      test_dir: '{{runtime.stdout | trim}}'
+  - name: 记录名称
+    type: set_fact
+    args:
+      test_name: '{{test_dir | basename}}'
+  - name: 记录所有权
+    type: shell
+    args:
+      command: printf "%s\n" fleetkite-cli-fixture > "{{test_dir}}/OWNER"
+  - name: 超出大小限制应失败并清理
+    block:
+    - name: 超过大小上限的上传
+      type: transfer_file
+      args:
+        local_path: ../fixtures/payload.txt
+        remote_path: '{{test_dir}}/rejected-payload'
+    always:
+    - name: 清理负例资源
+      type: include_tasks
+      args:
+        file: ../tasks/cleanup.yml
+global:
+  transfer_security:
+    max_file_size: 2

@@ -1,0 +1,57 @@
+# 预期目标已安装 bash；不会主动安装缺失工具、更新包索引或移除真实包。
+- name: yum 已安装 bash 查询
+  type: yum
+  args:
+    name: bash
+    state: present
+    update_cache: 'no'
+  register: yum_existing
+  when: fleetkite_os_family == 'RedHat'
+- name: yum 已安装时无变更
+  type: assert
+  args:
+    that:
+    - yum_existing.status == 'ok'
+  when: fleetkite_os_family == 'RedHat'
+- name: yum 随机不存在的包应保持缺失
+  type: yum
+  args:
+    name: '{{test_name}}'
+    state: absent
+    update_cache: 'no'
+  register: yum_missing
+  when: fleetkite_os_family == 'RedHat'
+- name: yum 缺失时无变更
+  type: assert
+  args:
+    that:
+    - yum_missing.status == 'ok'
+  when: fleetkite_os_family == 'RedHat'
+- name: apt 已安装 bash 查询
+  type: apt
+  args:
+    name: bash
+    state: present
+    update_cache: 'no'
+  register: apt_existing
+  when: fleetkite_os_family == 'Debian'
+- name: apt 已安装时无变更
+  type: assert
+  args:
+    that:
+    - apt_existing.status == 'ok'
+  when: fleetkite_os_family == 'Debian'
+- name: apt 随机不存在的包应保持缺失
+  type: apt
+  args:
+    name: '{{test_name}}'
+    state: absent
+    update_cache: 'no'
+  register: apt_missing
+  when: fleetkite_os_family == 'Debian'
+- name: apt 缺失时无变更
+  type: assert
+  args:
+    that:
+    - apt_missing.status == 'ok'
+  when: fleetkite_os_family == 'Debian'

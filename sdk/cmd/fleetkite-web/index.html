@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FleetKite Team</title>
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><h1>FleetKite Team</h1><button id="logout" hidden>Sign out</button></header>
+    <form id="login">
+      <label>Access token <input id="token" type="password" required autocomplete="off"></label>
+      <button>Sign in</button>
+    </form>
+    <p id="notice" role="status"></p>
+    <section id="workspace" hidden>
+      <h2>Projects</h2>
+      <label>Project <select id="projects"></select></label>
+      <form id="execute" hidden>
+        <label><input id="check" type="checkbox" checked> Check mode</label>
+        <button id="run-project">Start preview</button>
+      </form>
+      <div class="row"><h2>Execution history</h2><button id="refresh">Refresh</button></div>
+      <table><thead><tr><th>Run</th><th>Status</th><th>Mode</th><th>Started</th><th>Execution record</th></tr></thead><tbody id="runs"></tbody></table>
+      <section id="run-detail" hidden aria-labelledby="run-detail-title">
+        <div class="row"><h2 id="run-detail-title">Execution details</h2><button id="detail-close" type="button">Close details</button></div>
+        <p id="detail-status" role="status"></p>
+        <div class="detail-tabs" role="group" aria-label="Execution detail views">
+          <button type="button" data-view="hosts" aria-pressed="true">Host progress</button>
+          <button type="button" data-view="failures" aria-pressed="false">Failures</button>
+          <button type="button" data-view="log" aria-pressed="false">Execution log</button>
+        </div>
+        <div id="detail-content"></div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

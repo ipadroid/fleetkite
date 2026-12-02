@@ -1,0 +1,41 @@
+---
+title: FleetKite 文档
+description: 桌面 SSH 工作台、无 Agent 批量运维与剧本编排的完整指南。
+---
+
+FleetKite 是一款用 Go 编写的 **SSH 自动化运维工具**，同时也是一套原生跨平台的 **SSH 桌面工作台**。
+
+它读取 YAML 或 JSON 剧本，在远程 Linux 主机上执行任务，**不需要在被控端安装常驻 Agent**。日常使用时，它是一套干净顺手的现代 SSH 终端与 SFTP 文件工作台；需要同时管理几台到上百台机器时，同一个内核直接提供批量只读巡检、差异预检和声明式剧本编排。
+
+## 文档结构
+
+| 章节 | 内容 |
+| --- | --- |
+| [快速开始](/docs/getting-started) | 从导入主机到执行第一个剧本的完整路径 |
+| [安装与构建](/docs/installation) | 桌面端、CLI 与从源码构建 |
+| [桌面工作台](/docs/desktop) | 终端、SFTP、资产管理、剧本工作台与执行审计 |
+| [核心概念](/docs/concepts) | 六个核心对象与端到端执行顺序 |
+| [剧本结构](/docs/playbook) | 顶层写法、Play、任务与公共字段全参考 |
+| [变量与模板](/docs/variables) | 变量作用域、主机事实、模板与 CEL 表达式 |
+| [内置插件](/docs/plugins) | 27 个内置插件与 3 个编排指令的完整参考 |
+| [外部插件](/docs/external-plugins) | JavaScript 与 Go/Wasm 插件的安装、锁定与审批 |
+| [CLI 与 MCP](/docs/cli) | 子命令全解、退出码、产物格式与只读 MCP 服务 |
+| [安全实践](/docs/security) | 主机密钥、传输防护、Vault 与插件治理 |
+
+## 三种使用形态
+
+- **桌面工作台**（macOS / Windows / Linux）—— 主机与分组管理、SSH 加密凭证库、多标签与分屏终端、SFTP 工作台、可视化剧本编排、实时执行审计、安全体检与定时任务中心。
+- **单文件 CLI** —— 与桌面端共用同一执行器，适合放进 CI/CD、跳板机或任何有 Go 1.25+ 的机器。
+- **Go SDK 与团队 Web 控制台** —— 把执行器嵌入自有 Go 服务，或运行 `fleetkite-web` 为团队提供只读审阅与受控执行。
+
+## 设计原则
+
+1. **无 Agent** —— 控制端通过 SSH 完成全部操作，减少被控端改造与版本维护成本。
+2. **最小权限** —— 主机密钥严格校验、传输白名单、`no_log` 脱敏、插件能力需显式审批。
+3. **可预演** —— 尽可能提供 `--check` 与 `--diff`，让变更在执行前可见。
+4. **一致引擎** —— CLI、桌面端、团队 Web 共用同一套执行器与插件实现，行为差异只来自编排层。
+5. **可离线校验** —— `validate` / `inspect` / `schema` / `diagnose` 全部离线完成，不连接主机即可发现配置问题。
+
+<Callout title="与 Ansible 的关系">
+FleetKite **借鉴** Ansible 的部分概念（inventory、group_vars、host_vars、roles、handlers、become、tags、`serial`、check mode、diff），但**不是 Ansible Playbook 的完整兼容实现**：条件表达式使用 CEL 而非 Jinja2，模板只支持项目实现的变量访问与有限过滤器，任务写法固定为 `name` / `type` / `args`。逐条差异见[核心概念](/docs/concepts)。
+</Callout>

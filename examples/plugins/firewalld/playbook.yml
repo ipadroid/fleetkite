@@ -1,0 +1,18 @@
+global:
+  known_hosts_path: ~/.ssh/known_hosts
+servers:
+  - ip: host.example.test
+    user: ops
+    key_path: ~/.ssh/id_rsa
+plays:
+  - name: Configure firewalld runtime port
+    hosts: all
+    tasks:
+      - name: Add runtime rule for port 8443
+        type: fleetkite/firewalld
+        become: true
+        become_method: sudo
+        become_user: root
+        args:
+          port: 8443
+          protocol: tcp

@@ -1,0 +1,18 @@
+global:
+  known_hosts_path: ~/.ssh/known_hosts
+servers:
+  - ip: host.example.test
+    user: ops
+    key_path: ~/.ssh/id_rsa
+plays:
+  - name: Sync Cloudflare DNS record
+    hosts: all
+    tasks:
+      - name: Ensure edge A record points to current IP
+        type: fleetkite/cloudflare-dns
+        args:
+          token: "CF_API_SECRET_TOKEN"
+          recordID: "023e105f4ecef8ad9ca31a8372d0c353"
+          address: "203.0.113.10"
+          type: A
+          proxied: true

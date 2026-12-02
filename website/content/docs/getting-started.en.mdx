@@ -1,0 +1,123 @@
+---
+title: Getting Started
+description: The whole path from importing hosts to running your first playbook.
+---
+
+<figure>
+  <a href="/images/docs/desktop-workbench.gif">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcSet="/images/docs/terminal-split.webp" />
+      <img src="/images/docs/desktop-workbench.gif" width={1536} height={878}
+        className="h-auto w-full rounded-lg" alt="FleetKite desktop showing assets, terminal, security audit, playbooks, roles, plugins, schedules, execution history, global configuration, and settings" />
+    </picture>
+  </a>
+  <figcaption>The GIF shows all 10 sidebar pages in order using the Chinese interface. Click the image to view it at full size.</figcaption>
+</figure>
+
+The natural way to use FleetKite is not to start by hand-writing complex YAML. It is to **use it as the local SSH + SFTP workbench you open every day, and let inspection, the quick-command library and declarative playbooks switch on when you need them at scale**.
+
+The path below takes about ten minutes. Screenshots show the Chinese desktop interface.
+
+## Step 1: Import an inventory
+
+Go to Assets → Hosts → More actions → Import host inventory, and select or drop in your OpenSSH config file (such as `~/.ssh/config`) or a static Ansible YAML / INI inventory.
+
+Tick the hosts you want in the preview and confirm. Existing records with the same address and port are kept; the import reuses the port given in the inventory, and 22 when none is given.
+
+If you only need one machine for the moment, there is no need to store it: press `⌘/Ctrl+K` in the terminal and type `user@host[:port]` to connect directly. The in-memory credentials are wiped when the session closes.
+
+![Four demo hosts and the Import host inventory action in the More actions menu](/images/docs/host-inventory.webp)
+
+## Step 2: Manage SSH credentials centrally
+
+Save reusable usernames, passwords or local private key paths under Assets → SSH credentials. Passwords are encrypted in the local SQLite store, and you can pick an associated host while editing a credential to test the connection. Afterwards, select several hosts in the list and use "bulk associate credentials".
+
+![A demo SSH key entry associated with two hosts](/images/docs/ssh-credentials.webp)
+
+## Step 3: Inspect read-only and verify the first host key
+
+Select up to 32 Linux hosts and click "Read-only inspection".
+
+When an unknown host key comes up, the interface shows its SHA-256 fingerprint. Check it against a trusted channel, then tick "trust" so the key is written to your `~/.ssh/known_hosts`. Choosing to skip leaves already-trusted hosts running, and the others show as connection failures in the results.
+
+![First-contact SSH public key fingerprints for two demo hosts](/images/docs/host-keys.webp)
+
+Once the inspection finishes, you can see each machine's hostname, operating system, load and disk usage.
+
+![Successful read-only inspection results, including system, load, and disk information for both hosts](/images/docs/read-only-inspection.webp)
+
+<Callout title="Why the fingerprint matters">
+Verifying the fingerprint is the only step that confirms "the machine I reached is the machine I meant to reach". Skipping it means handing the host's identity entirely to the network path, which is why FleetKite enables `strict_host_key_check` by default and verifies jump hosts just as strictly.
+</Callout>
+
+## Step 4: The daily terminal workflow
+
+Open the Terminal page to work:
+
+- **Multi-tab and mixed split panes**: double-click a host in the group tree to open a tab, or mix a local terminal with SSH tabs; switch between left/right and top/bottom split panes in place, clone a session by double-clicking its tab, and right-click a session tab in the terminal tab bar to bind one of five environment colours (production red, staging orange, test blue, development green, ops purple).
+- **Fast switching**: `⌘/Ctrl+K` switches between tabs, hosts, quick commands and interaction macros.
+- **Non-blocking SFTP and ZMODEM**: open "SFTP files" in the right toolbar to manage remote directories; drag-and-drop uploads and downloads of large files or directories automatically use a separate SSH channel and support resuming, so the terminal stays responsive. Turn on "Follow CWD" to keep the panel in step with `cd`, double-click a plain text file (up to 1 MiB) to edit it inline and write it back with `⌘/Ctrl+S`, or use the terminal's native `rz` / `sz` (ZMODEM).
+- **Awareness and safe troubleshooting**:
+  - click the waveform icon in the status bar to expand the lightweight resource monitor, which samples CPU, memory, load, root-partition disk and NIC throughput every 5 seconds over a separate short-lived read-only session and never writes commands into your interactive PTY;
+  - the appearance drawer turns on live keyword highlighting (`ERROR/FATAL`, `WARN`, `IPv4`, `HTTP 4xx/5xx`), heartbeat keepalive with auto-reconnect, and ANSI-stripped session recording;
+  - to get through a bastion host, answer a jump-host prompt or run `sudo` automatically, configure multi-step interaction macros (Send-Expect) or auto-responses in the "Quick commands" drawer (auto-responses only fire while the remote side sits silently on a prompt, so rolling output cannot trigger them); configure SOCKS5 / HTTP / HTTPS proxies and persistent port forwarding (`-L` / `-D` / `-R`) per host.
+
+![The quick launcher lists the local terminal, open tabs, hosts, and quick commands](/images/docs/quick-launcher.webp)
+
+![The SFTP panel next to an SSH session lists a remote service directory and its README](/images/docs/sftp-directory.webp)
+
+## Step 5: Moving to batch operations
+
+When the same investigation or deployment has to run on many machines, upgrade in four steps:
+
+### 1. Broadcast to several hosts
+
+Click "Broadcast" in the terminal footer and select two or more connected sessions to send the same command to all of them.
+
+### 2. Turn quick commands into playbooks
+
+Save the commands you repeat in the quick-command library (global, group and host scopes, with `{{param:default|a|b}}` placeholders), then tick one or more of them to generate a playbook draft in one click.
+
+### 3. Author visually and preview the diff
+
+Open the playbook workbench and edit steps in the table and task drawer, or switch to the YAML source view at any time, or let an AI assistant generate and validate it offline through the [MCP service](/docs/cli#the-read-only-mcp-service).
+
+Click "Diff preview" in the top right to confirm the real changes with `--check --diff`, then click "Run now". The run dialog can add and skip tags; a tag can only be selected on one side.
+
+![The diff preview dialog with Check Mode and Diff Mode enabled and the target limited to staging](/images/docs/diff-preview.webp)
+
+### 4. Review the audit and jump straight to a terminal
+
+Every playbook and ad-hoc command lands in the execution audit, with filtering by project and status, per-host events, change diffs and an offline HTML report. If a host failed, click it in the audit's host progress to open its SSH terminal.
+
+![The Changes tab in the execution audit shows the configuration change predicted by the preview](/images/docs/execution-audit.webp)
+
+## The same path on the command line
+
+The same playbooks run directly from the shell:
+
+```sh
+# build the single-file CLI
+go build -o ./fleetkite ./cmd
+
+# list the built-in plugins and the full parameters of one of them
+./fleetkite plugins list
+./fleetkite plugins show shell
+
+# validate syntax, host matching and arguments offline (no SSH connection)
+./fleetkite validate --config examples/ops-playbooks/01-system-inspection.yml --strict
+
+# preview the changes and their diff (dry run) before running for real
+./fleetkite run --config facts.yml --check --diff
+./fleetkite run --config facts.yml --format json
+```
+
+<Callout type="warn" title="Before running a remote playbook">
+Make sure the `strict_host_key_check: true` that is on by default can match the target host's key fingerprint from `~/.ssh/known_hosts` (or `global.known_hosts_path`). If the playbook does not connect to a remote host for now, set `connection: local` on the play or turn `gather_facts` off.
+</Callout>
+
+## Next steps
+
+- [Installation and builds](/docs/installation) — the three ways to install
+- [Core concepts](/docs/concepts) — the six core objects and the execution order
+- [Built-in plugins](/docs/plugins) — the full parameter reference for all 27 plugins

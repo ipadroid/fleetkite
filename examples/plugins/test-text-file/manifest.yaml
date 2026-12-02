@@ -1,0 +1,38 @@
+apiVersion: fleetkite.io/v1
+kind: Plugin
+id: fleetkite/test-text-file
+version: 0.1.0
+title: 测试目录文本文件
+description: 在指定主机预先获准的私有测试目录中创建或更新 UTF-8 文件。
+runtime:
+  type: goja
+  entry: index.js
+permissions:
+  - text.ensure
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [root, path, content]
+  properties:
+    root:
+      type: string
+      title: 测试目录
+      description: 本机为当前主机批准的目录名称。
+      minLength: 1
+    path:
+      type: string
+      title: 相对文件路径
+      description: 父目录必须已经存在。
+      minLength: 1
+    content:
+      type: string
+      title: 文件内容
+      description: 新的 UTF-8 文本，允许空字符串。
+      x-ui:
+        widget: textarea
+examples:
+  - name: 创建测试文件
+    args:
+      root: test
+      path: hello.txt
+      content: "FleetKite plugin regression\n"

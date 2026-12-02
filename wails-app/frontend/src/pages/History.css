@@ -1,0 +1,9 @@
+.history {
+  padding: 20px;
+}
+
+.history .hint {
+  font-size: 0.9rem;
+  color: #999;
+  margin-top: 8px;
+}

@@ -1,0 +1,8 @@
+# 使用 validate 应失败，预期退出码 2。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：unknown-plugin.yml
+  hosts: all
+  tasks:
+  - name: 未知插件
+    type: unknown-cli-test-plugin
+    args: {}

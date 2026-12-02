@@ -1,0 +1,4 @@
+{
+  "title": "Documentation",
+  "pages": ["index", "getting-started", "installation", "desktop", "concepts", "playbook", "variables", "plugins", "external-plugins", "cli", "security"]
+}

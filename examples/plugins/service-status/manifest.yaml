@@ -1,0 +1,27 @@
+apiVersion: fleetkite.io/v1
+kind: Plugin
+id: fleetkite/service-status
+version: 0.1.0
+title: 服务状态查询
+description: 读取 Linux systemd 服务的加载、运行和启用状态。
+runtime:
+  type: goja
+  entry: index.js
+permissions:
+  - service.status
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [unit]
+  properties:
+    unit:
+      type: string
+      title: 服务单元
+      description: 完整的 systemd 服务单元名。
+      minLength: 1
+      maxLength: 256
+      examples: [systemd-journald.service]
+examples:
+  - name: 查询 journald 状态
+    args:
+      unit: systemd-journald.service

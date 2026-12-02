@@ -1,0 +1,104 @@
+---
+title: CLI 与 MCP
+description: 命令行子命令全解、退出码、输出产物与只读 MCP 服务。
+---
+
+## 命令行子命令全解
+
+| 命令 | 常见用法 | 关键参数与行为 |
+| --- | --- | --- |
+| `run` | `fleetkite run --config playbook.yml [选项]` | `--config`（默认 `config.yml`，可用 `-` 从标准输入读入，最大 16 MiB）、`--base-dir`、`--format text\|json`、`--limit`、`--tags`、`--skip-tags`、`-e`/`--extra-vars`（可重复，支持 `k=v` / JSON / `@file`）、`--var-file`（可重复加载 YAML / JSON 映射）、`--concurrency`、`--timeout`（默认 `30s`）、`--task-timeout`（默认沿用 `--timeout`）、`--log`（文件或 `stdout`，JSON 模式下控制台日志自动输出至 stderr）、`--level`、`--check`（预检）、`--diff`（显示文件变更差异）、`--strict`、`--json-summary`（`"-"` 等同 `--format json`）、`--history`（追加 JSONL 历史）、`--report-html`（输出静态自包含 HTML 报表） |
+| `validate` | `fleetkite validate --config playbook.yml [--strict] [--inline]` | 不建立 SSH 连接的离线校验；加 `--inline` 仅校验传入文本本身（不解析本地目录和清单）；加 `--strict` 将未知插件参数从警告提升为报错；支持 `--format json` |
+| `inspect` | `fleetkite inspect --config playbook.yml [--limit ...] [--tags ...]` | 离线解析每个 Play 命中的主机集合（含真实有效端口与用户）、步骤顺序、预演行为标记（`supported` / `skipped`）和静态告警 |
+| `plugins` | `fleetkite plugins <action> [参数]` | `list` / `show NAME` / `verify SRC` / `install SRC` / `keygen --out KEY [--pub-out PUB]` / `sign SRC --key KEY [--output OUT.zip]` / `lock ID [--project DIR]` / `trust ID [--roots F \| --scopes F] [--yes]` / `revoke ID`。可用 `--version`、`--sha256`、`--format json` |
+| `schema` | `fleetkite schema [--format json\|text]` | 返回命令行各子命令、所有执行选项默认值、退出码语义及全量 Task 通用字段的机器可读元数据（`schema_version: 1`） |
+| `diagnose` | `fleetkite diagnose --input summary.json [--format json\|text]` | 读取 `run` 的 JSON 汇总或 `--history` JSONL 末条记录，自动归纳失败类别（`ssh_host_key`、`ssh_auth`、`ssh_connection`、`check_mode_dependency`、`assertion`、`permission`、`missing_path`、`timeout`、`task_failed`、`no_targets` 等）并给出排查建议 |
+| `templates` | `fleetkite templates list \| show NAME \| render NAME --host IP --user USER` | 离线输出内置只读草稿模板（`facts`、`file-stat`，无凭据生成）；`file-stat` 需 `--path`；`--port` 默认 `22` |
+| `mcp` | `fleetkite mcp` | 基于标准输入输出（stdio，单行上限 4 MiB）提供只读 MCP 工具服务 |
+| `convert` | `fleetkite convert playbook.yml` | 解析本地剧本并转换输出为规范 JSON（**注意**：可能包含解析后的明文连接配置） |
+| `vault` | `FLEETKITE_VAULT_PASS=... fleetkite vault encrypt\|decrypt VALUE\|-` | 读取环境变量口令并基于 PBKDF2-HMAC-SHA256 + AES-256-GCM 加解密 `$FLEETKITEVAULT$...` 值 |
+| `version` | `fleetkite version [--format text\|json]` | 打印当前构建版本与 Git Revision |
+| `help` | `fleetkite help [command]` | 查看 CLI 全局或子命令帮助 |
+
+<Callout title="路径冲突检测">
+`--config`、`--var-file`、`--json-summary`、`--history`、`--report-html` 与 `--log` 会自动执行路径冲突检测（包括软链接解析后的真实路径）：禁止多个输出 / 输入写入同一个物理路径，以免相互覆盖破坏。
+</Callout>
+
+## 退出码与执行产物
+
+CLI 对所有命令维持稳定的退出码约定（可通过 `fleetkite schema` 查看）：
+
+| 退出码 | 含义 | 常见原因 |
+| --- | --- | --- |
+| `0` | 成功 | 校验通过或所有执行主机均完成 |
+| `1` | 执行失败 | 存在主机连接不可达、任务执行失败且未被忽略 / 捕获 |
+| `2` | 用法或输入非法 | 命令行参数错误、YAML 语法或结构不合法、配置 / 插件锁定校验未通过 |
+| `3` | 无匹配目标 | `play.hosts` 与 `--limit` 过滤后没有任何主机需要执行 |
+| `4` | 产物写出失败 | 任务成功完成，但 `--json-summary`、`--history`、`--report-html` 写入文件或编码出错 |
+| `130` | 已中止 | 收到 `SIGINT` / `SIGTERM`（Ctrl+C）中断信号 |
+
+### 结构化报告字段
+
+`--format json` 与 `--json-summary` 的报告（`schema_version: 2`）：
+
+- **顶层状态**：`status`（`success` / `failed` / `stopped` / `no_targets`）、`check_mode`、`total_servers`、`success_servers`、`failed_servers`、`unreachable_servers`、`stopped_servers`；
+- **统计计数**：`statistics`（`total_plays`、`total_tasks`、`start_time`、`end_time`、`duration_ms`）与 `tasks`（`ok`、`changed`、`failed`、`skipped`、`compensation_ok`、`compensation_failed`、`compensation_skipped`）；
+- **逐主机明细**：`servers[]` 包含 `ip` / `port` / `user` / `status` / `unreachable` / `plays[]` / `errors[]`。
+
+### 常用产物组合
+
+```sh
+# 预演并输出结构化摘要
+fleetkite run --config playbook.yml --check --diff --json-summary summary.json
+
+# 追加 JSONL 执行历史，供 diagnose 归因
+fleetkite run --config playbook.yml --format json --history history.jsonl
+
+# 生成自包含 HTML 报表
+fleetkite run --config playbook.yml --report-html report.html
+
+# 对失败做根因归因
+fleetkite diagnose --input summary.json
+```
+
+## 只读 AI / MCP 服务
+
+运行 `fleetkite mcp` 可将 FleetKite 注册为标准 stdio MCP 工具后端，当前开放 **7 个严格只读（`ReadOnlyHint: true`）离线工具**，**绝不会私自发起 SSH 或改动远端主机**。这是降低新语法学习成本的推荐方式——你可以直接让 AI 助手查询真实插件参数、生成剧本并离线校验，确认无误后再交给桌面端或 CLI 预演运行。
+
+1. `list_plugins`：列出全量内置插件、3 个包含指令及已安装外部插件，含 `--check` 支持说明；
+2. `describe_plugin`：查询某个插件的完整参数 Schema、默认值、说明、Manifest 权限及示例 YAML；
+3. `describe_cli`：返回 CLI 命令、选项、退出码与任务通用字段结构；
+4. `validate_playbook`：针对传入文本执行离线静态语法与参数校验（相当于 `validate --inline`）；
+5. `diagnose_execution`：输入 `run --format json` 的汇总对象并返回根因分类与处理动作；
+6. `list_templates`：列出内建只读草稿模板及允许的输入参数；
+7. `prepare_template`：根据输入参数离线生成供人工审核的 YAML 草稿。
+
+### 在支持 stdio MCP 的 AI 客户端中注册
+
+（如 Claude Desktop、Cursor、Claude Code 等）
+
+```json
+{
+  "mcpServers": {
+    "fleetkite": {
+      "command": "/absolute/path/to/fleetkite",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### 推荐工作流提示词
+
+- **写剧本**：*「先调用 FleetKite MCP 的 `list_plugins` 和 `describe_plugin` 核对参数，帮我写一份在 Ubuntu/Rocky 主机上安装 Nginx、渲染站点配置并重载服务的剧本，再用 `validate_playbook` 离线校验到零报错后给我。」*
+- **排障归因**：*「把下面这份 `fleetkite run --format json` 输出传给 `diagnose_execution`，帮我定位失败原因并给出修复步骤。」*
+
+## 桌面端与 Go SDK 入口
+
+- **桌面客户端**（macOS / Linux / Windows）：基于 Wails v2 + React 构建，提供资产库与分组树、SSH 加密凭证、可视化剧本 / 多文件任务 / 4 目录角色编辑器、实时执行审计、SFTP / ZMODEM 独立非阻塞传输通道以及内置多标签 / 分屏 SSH 终端，详见 [桌面工作台](/docs/desktop)。
+- **Go SDK 与团队 Web 控制台**：集成方可直接引入 `sdk/` 模块在自身 Go 服务中调用执行器，或运行 `fleetkite-web` 为团队提供只读审阅与受控执行。
+
+## 下一步
+
+- [安全实践](/docs/security) —— SSH 安全、传输防护与 Vault 的使用方式
+- [内置插件](/docs/plugins) —— 脚本里可以写哪些 `type`

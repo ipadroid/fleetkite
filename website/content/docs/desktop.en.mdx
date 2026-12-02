@@ -1,0 +1,107 @@
+---
+title: The Desktop Workbench
+description: The terminal, SFTP, asset management, the playbook workbench, roles and the execution audit.
+---
+
+The desktop app is built on Wails v2, React and the Go SDK, and provides host and group management, playbook authoring, role management, an execution audit and the global configuration. It drives **the same executor** as the CLI through the Go SDK, so the two behave identically.
+
+<figure>
+  <a href="/images/docs/desktop-workbench.gif">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcSet="/images/docs/terminal-split.webp" />
+      <img src="/images/docs/desktop-workbench.gif" width={1536} height={878}
+        className="h-auto w-full rounded-lg" alt="FleetKite desktop showing assets, terminal, security audit, playbooks, roles, plugins, schedules, execution history, global configuration, and settings" />
+    </picture>
+  </a>
+  <figcaption>The GIF shows all 10 sidebar pages in order using the Chinese interface. Click the image to view it at full size.</figcaption>
+</figure>
+
+## Asset management
+
+- **The host list** — the "display columns" control next to the search box chooses which fields to show (the preference is stored locally); the address and action columns are always visible. Filter by group, then select hosts to bulk-associate credentials, run a read-only inspection or a security audit.
+- **The SSH credential store** — named credentials (a username with a password or a local private key path), with the password encrypted locally; while editing one, pick an associated host to test the connection.
+- **Importing an inventory** — static Ansible YAML / INI inventories and OpenSSH `~/.ssh/config` are both supported. Tick the hosts in the preview and confirm; the import reuses the port given in the inventory (22 when none is given), keeps existing records with the same address and port, and flags the hosts it cannot import directly because of `Include` or `Match` settings.
+- **Host profiles** — collected over SSH: system version, hostname, kernel, CPU, memory, block devices, mount points, network interfaces and MAC addresses.
+- **Discovery** — finds assets on an authorised network range.
+
+![Demo hosts and groups, with the inventory import action open](/images/docs/host-inventory.webp)
+
+### Host keys on first contact
+
+The SSH probe in asset management saves a host key it sees for the first time to the local `~/.ssh/known_hosts`, then connects with the saved credentials. When a recorded host key changes, the probe refuses to connect; verify the host through its own console and update the record. To check a server's identity before the first probe, add the trusted key to `known_hosts` yourself.
+
+## The SSH terminal
+
+- **Multi-tab and mixed split panes** — double-click a host in the group tree to open a tab, or mix a local terminal with SSH tabs; switch between left/right and top/bottom split panes in place, clone a session by double-clicking its tab, right-click a session tab in the terminal tab bar to bind one of five environment colours (production red, staging orange, test blue, development green, ops purple), and press `⌘/Ctrl+K` to switch between tabs, hosts, quick commands and interaction macros.
+- **Awareness** — click the waveform icon in the status bar to expand the lightweight resource monitor, which samples CPU, memory, load, root-partition disk and NIC throughput every 5 seconds over a separate short-lived read-only session and **never writes commands into your interactive PTY**.
+- **Appearance and recording** — live keyword highlighting (`ERROR/FATAL`, `WARN`, `IPv4`, `HTTP 4xx/5xx`), heartbeat keepalive with auto-reconnect, and ANSI-stripped session recording.
+- **Proxies and forwarding** — per-host SOCKS5 / HTTP CONNECT / HTTPS CONNECT proxies and persistent port forwarding (`-L` / `-D` / `-R`), plus SSH agent forwarding.
+
+![Five environment colours and a clear button in the terminal tab context menu](/images/docs/terminal-tab-colors.webp)
+
+### SFTP and ZMODEM
+
+Open "SFTP files" in the right toolbar to manage remote directories. Drag-and-drop uploads and downloads of large files or directories automatically use a separate SSH channel and support resuming, so **the terminal stays responsive**. Turn on "Follow CWD" to keep the panel in step with `cd`, double-click a plain text file (up to 1 MiB) to edit it inline and write it back with `⌘/Ctrl+S`, or use the terminal's native `rz` / `sz` (ZMODEM).
+
+![The SFTP text editor with service.yml open and a Save button](/images/docs/sftp-editor.webp)
+
+### Quick commands and interaction macros
+
+- **The command library** — the commands you repeat, with global, group and host scopes and `{{param:default|a|b}}` placeholders; ticking one or more generates a playbook draft in one click.
+- **Interaction macros (Send-Expect)** — a sequence of "send a command → wait for a prompt → answer", used to get through a bastion host, answer a jump-host prompt or run `sudo` automatically.
+- **Auto-responses** — fire only while the remote side sits silently on a prompt, so rolling output cannot trigger them.
+
+![The terminal command library with disk, memory, and uptime commands](/images/docs/quick-commands.webp)
+
+## The playbook workbench
+
+- **Two editing modes** — a table-driven workbench with a task drawer stays in sync with the dark YAML source view. The visual editor reformats the YAML, so use the source view when comments or layout matter.
+- **Task blocks** — add, edit, reorder and delete tasks inside `block`, `rescue` and `always`, and nest task blocks further.
+- **Task fields** — `when`, `loop`, `until`, `async` / `poll`, `become`, `no_log` and the rest are edited in the task YAML; mappings, lists and booleans keep their original types.
+- **Plugin forms** — project tasks, role tasks and the creation wizard all use the same plugin forms, covering [all 27 built-in plugins](/docs/plugins). The task type is written straight into the YAML's `type`, and the arguments into `args`.
+- **Multi-file tasks** — a project-level task file switcher at the top of both the task list and the YAML view scans the `tasks/` directory and the relative paths that the main playbook and its sub-files reference through static `include_tasks`; it can create, edit in either mode, rename and delete them, and clicking an `include_tasks` path on a task row jumps to the file or creates it.
+- **Running and previewing** — the run is validated with the same plugin checks as the CLI, and at least one play has to match a target. The preview runs each plugin according to its check-mode capability, and the run log is isolated per execution ID.
+
+![Demo playbook tasks with a YAML view switch and a diff preview action](/images/docs/playbook-workbench.webp)
+
+## Role management
+
+The left column lists the public roles and the project roles grouped by project; imported ZIP projects appear there too. With a role selected, the four tabs on the right — task definitions, role variables, event handlers and rendered templates — each carry a multi-file switcher that can create, edit, rename and delete the files in that directory (the role entry point `tasks/main.yml` / `main.yaml` is protected from being deleted or moved away). Clicking an `include_tasks` path on a task row jumps to the file or creates it inside the role.
+
+An ordinary project prefers its own role of the same name but can still reference a public role from the workspace. Selecting a public role and clicking "copy to project" copies its files and assets so the two can then be changed independently. Project roles travel with the ZIP export.
+
+## Plugin management
+
+Third-party plugins are approved by digest, with their remote directories, HTTP endpoints and fixed commands. The v1.5 unit, probe, repository package, artifact and firewall port scopes are filled in as JSON following the prompts. An approved plugin generates its task form from its manifest and shows its progress log while it runs. See [External plugins](/docs/external-plugins).
+
+## The execution audit
+
+Every playbook and ad-hoc command lands in the execution audit, with filtering by project and status, per-host events, change diffs and an offline HTML report.
+
+- While the run proceeds, the encrypted per-host task events and diffs are saved incrementally every 3 seconds; after 45 seconds without a heartbeat the audit shows "interrupted", and the review shows the save time together with the detail already recorded;
+- The final summary and detail are saved when the run ends. Logs, hosts and diffs are paginated, and hosts can be found by name or address;
+- A text log is replayable up to 256 KiB; at most 8,000 events are kept, and the diffs together stay under 4 MiB — the interface says so when it truncates. Output and diffs hidden by `no_log` are never written into the detail;
+- When a host fails, click it in the host progress to open its SSH terminal.
+
+![Execution audit showing the previewed log level change from info to debug](/images/docs/execution-audit.webp)
+
+## Importing, migrating and exporting
+
+- **Importing YAML / ZIP** — `.yml` and `.yaml` files import directly; a ZIP may be an exported CLI config bundle or a desktop test bundle, whose entry point should be `playbook.yml` or `config.yml` (a `.yaml` suffix and one wrapping directory are also accepted). A project with the same name gets a number appended.
+- **Moving between machines** — export the ZIP on the source machine and import it on the target. The asset library, the history and the application settings stay per machine; the private keys, the trusted host records and the Vault passphrase are configured again on the target.
+- **Exporting the CLI config** — produces a ZIP with `playbook.yml`, the inventory in effect, the referenced roles, the variable files and the resolvable local task dependencies. Unzip it and run `fleetkite validate --config playbook.yml`. Fixed absolute paths inside the workspace become relative in the ZIP.
+
+<Callout title="Sensitive data in an export">
+The export omits connection and escalation passwords from the inventory and the global configuration by default. If you tick "include passwords", saved plain passwords are written into the YAML as clear text — check the task arguments and variable files for sensitive values.
+</Callout>
+
+## Global configuration
+
+Holds the default SSH credentials, escalation, concurrency, timeouts and log level. The concurrency given in the run dialog wins, then the playbook's top-level `concurrency`, and finally the desktop's global configuration.
+
+After the passphrase is set under Global configuration → FleetKite Vault, the desktop app immediately uses it to decrypt Vault variables and SSH passwords. The passphrase is stored encrypted in the current workspace; clearing it falls back to the `FLEETKITE_VAULT_PASS` of the starting environment. Typing a value into the same card and clicking "generate Vault ciphertext" produces a value you can paste into a playbook variable or a password field.
+
+## Next steps
+
+- [Getting started](/docs/getting-started) — from importing hosts to running your first playbook
+- [Security practices](/docs/security) — credential protection and the transfer boundaries

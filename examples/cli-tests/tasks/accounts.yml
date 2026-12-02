@@ -1,0 +1,120 @@
+# 需要 root、useradd/userdel、crontab；enable_become 额外需要 sudo 和 su。
+- name: 确认用户和组名未被使用并标记所有权
+  type: shell
+  args:
+    command: '! id "{{test_name}}" >/dev/null 2>&1 && ! getent group "{{test_name}}" >/dev/null 2>&1 && touch "{{test_dir}}/owned-user"'
+- name: 创建临时用户
+  type: user
+  args:
+    name: '{{test_name}}'
+    home: '{{test_dir}}/home'
+    shell: /bin/bash
+    comment: Mini CLI test
+- name: 重复创建用户
+  type: user
+  args:
+    name: '{{test_name}}'
+    home: '{{test_dir}}/home'
+    shell: /bin/bash
+    comment: Mini CLI test
+  register: user_again
+- name: 用户幂等
+  type: assert
+  args:
+    that:
+    - user_again.status == 'ok'
+- name: 同时修改 shell 和备注
+  type: user
+  args:
+    name: '{{test_name}}'
+    home: '{{test_dir}}/home'
+    shell: /bin/sh
+    comment: Updated CLI test
+- name: 验证用户修改
+  type: shell
+  args:
+    command: 'test "$(getent passwd "{{test_name}}" | cut -d: -f5-7)" = "Updated CLI test:{{test_dir}}/home:/bin/sh"'
+- name: 创建禁用的计划任务
+  type: cron
+  args:
+    name: '{{test_name}}'
+    user: '{{test_name}}'
+    minute: '0'
+    hour: '0'
+    day: '1'
+    month: '1'
+    job: /bin/true
+    disabled: true
+- name: 重复计划任务
+  type: cron
+  args:
+    name: '{{test_name}}'
+    user: '{{test_name}}'
+    minute: '0'
+    hour: '0'
+    day: '1'
+    month: '1'
+    job: /bin/true
+    disabled: true
+  register: cron_again
+- name: 计划任务幂等
+  type: assert
+  args:
+    that:
+    - cron_again.status == 'ok'
+- name: 检查计划任务标记
+  type: shell
+  args:
+    command: crontab -u "{{test_name}}" -l | grep -F "{{test_name}}"
+- name: 删除计划任务
+  type: cron
+  args:
+    name: '{{test_name}}'
+    user: '{{test_name}}'
+    state: absent
+- name: sudo 切换到临时用户
+  type: shell
+  args:
+    command: id -un
+  become: true
+  become_user: '{{test_name}}'
+  become_method: sudo
+  register: sudo_identity
+  when: enable_become
+- name: sudo 用户正确
+  type: assert
+  args:
+    that:
+    - sudo_identity.stdout == '{{test_name}}\n'
+  when: enable_become
+- name: su 切换到临时用户
+  type: shell
+  args:
+    command: id -un
+  become: true
+  become_user: '{{test_name}}'
+  become_method: su
+  register: su_identity
+  when: enable_become
+- name: su 用户正确
+  type: assert
+  args:
+    that:
+    - su_identity.stdout == '{{test_name}}\n'
+  when: enable_become
+- name: 删除临时用户
+  type: user
+  args:
+    name: '{{test_name}}'
+    state: absent
+- name: 再次删除用户
+  type: user
+  args:
+    name: '{{test_name}}'
+    state: absent
+  register: user_absent
+- name: 删除用户幂等
+  type: assert
+  args:
+    that:
+    - user_absent.status == 'ok'

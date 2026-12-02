@@ -1,0 +1,169 @@
+---
+title: 外部插件
+description: JavaScript 与 Go/Wasm 外置插件的打包规范、安全治理闭环与调用方式。
+---
+
+当内置 27 个插件无法覆盖特定云厂商 API、内部配置格式、Webhook 通知或受控巡检需求时，可通过外置插件包扩展任务类型，**无需重新编译 FleetKite 核心引擎**。
+
+所有外置插件共用同一套零信任执行流程，未完成授权的插件代码**绝不会**被执行。
+
+## 两种插件实现方式
+
+| 维度 | JavaScript 脚本插件（Goja 运行时） | Go / Wasm 编译插件（WASI 运行时） |
+| --- | --- | --- |
+| **适用场景** | 轻量脚本逻辑、Webhook 通知、云 API、配置文件生成、快速自定义巡检 | 复杂强类型业务、需要依赖 Go 标准库、追求离线跨平台单文件分发的扩展 |
+| **入口文件** | 纯 JS 脚本（如 `index.js`），导出 `module.exports = function (host, args) { ... }` | `GOOS=wasip1 GOARCH=wasm` 编译的 `plugin.wasm`（调用 `fkplugin.ServeTyped`） |
+| **`manifest.yaml` 协议声明** | `runtime.type: goja`；`apiVersion: fleetkite.io/v1`（基础能力）或 `fleetkite.io/v1.5`（含 `assets/`、`std.*` 与扩展资源能力） | `runtime.type: wasm-wasi`、`runtime.entry: plugin.wasm`；`apiVersion: fleetkite.io/v2`（全量宿主能力） |
+| **包体积上限** | `manifest.yaml` 等单非可执行成员 `<= 512 KiB`，元数据与 `assets/`（最多 64 个）总计 `<= 4 MiB` | `plugin.wasm <= 32 MiB`，元数据与 `assets/` 合计上限同样受限于 `4 MiB` |
+| **宿主沙箱** | 无 Node / 文件系统 / 直连网络权限；所有外部影响必须经由冻结注入的 `host.*` 并先过本机作用域审批 | 无主机文件系统和网络 Socket 权限；通过有限的宿主 ABI 与预算控制与核心通信 |
+
+## 打包规范
+
+一个合法插件包必须由**目录**或同等结构的 **ZIP 包**构成，根目录包含 `manifest.yaml`（严格拒绝未知字段、单 YAML 文档）：
+
+```yaml
+apiVersion: fleetkite.io/v1.5          # 协议与能力等级：fleetkite.io/v1 | fleetkite.io/v1.5 | fleetkite.io/v2
+kind: Plugin                            # 固定为 Plugin
+id: fleetkite/feishu-webhook            # 格式：<publisher>/<name>（小写字母/数字/连字符）
+version: 0.1.0                          # 严格 SemVer
+title: 飞书自定义机器人通知
+description: 向已批准的飞书 Webhook 发送文本消息。
+runtime:
+  type: goja                            # goja 或 wasm-wasi
+  entry: index.js                       # goja 为 *.js，wasm-wasi 固定为 plugin.wasm
+permissions:
+  - http.request                        # 显式声明所需最小权限集合
+argsSchema:                             # JSON Schema Draft-07，根必须为 object 且 additionalProperties: false
+  type: object
+  additionalProperties: false
+  required: [text]
+  properties:
+    text: { type: string, minLength: 1 }
+    secret: { type: string, x-sensitive: true }   # x-sensitive: true 触发全链路自动脱敏
+examples:                               # 至少 1 个合法示例（安装/校验时自动对 argsSchema 试跑验证）
+  - name: 发送部署通知
+    args: { text: "Deploy succeeded" }
+```
+
+`x-sensitive: true` 的参数会在全链路自动脱敏，日志与 Diff 中不会回显明文。
+
+## 安全治理闭环：安装、锁定、签名与本地审批
+
+```sh
+# 1. （可选）离线验证插件包完整性与签名
+fleetkite plugins verify ./my-plugin
+
+# 2. （发布者可选）生成 Ed25519 私钥并为目录或 ZIP 签发 signature.json
+fleetkite plugins keygen --out ~/publisher.key --pub-out ~/publisher.pub
+fleetkite plugins sign ./my-plugin --key ~/publisher.key --output ./my-plugin-signed.zip
+
+# 3. 安装到本地内容寻址缓存（$FLEETKITE_DATA_DIR/plugins/cache/<sha256>）
+fleetkite plugins install ./my-plugin-signed.zip
+
+# 4. 在项目目录绑定插件版本与完整 SHA-256 摘要（写入 plugins.lock.json）
+fleetkite plugins lock acme/my-plugin --project /path/to/project
+
+# 5. 本机授权该 SHA-256 及具体最小作用范围（写入本机 trust.json）
+fleetkite plugins trust acme/my-plugin --scopes /path/to/scopes.json
+
+# 如需取消授权：
+fleetkite plugins revoke acme/my-plugin
+```
+
+<Callout type="warn" title="签名不代替本机审批">
+- `signature.json`（Ed25519）仅核验发布者公钥指纹，不代替本机权限审批；若包被篡改或签名损坏会直接拒绝且绝不降级。
+- 每次升级版本（内容 SHA-256 变更），即使 `id` 和 `version` 字段一致，也必须重新执行 `plugins lock` 与 `plugins trust`。
+</Callout>
+
+## 权限清单与作用域模型
+
+### 全量能力权限
+
+- **基础只读与受限文本**：`facts.read`、`service.status`、`text.ensure`；
+- **扩展文件与服务**：`fs.read`、`fs.manage`、`service.ensure`；
+- **网络与外部请求**：`http.request`（仅限预设白名单别名、方法与查询键；HTTPS 或无鉴权 loopback HTTP）、`net.probe`；
+- **受控固定命令与包制品**：`cmd.query`、`cmd.change`（仅允许调用 Core 预审定型 Profile，如 `disk-usage`、`ufw-status`、`ufw-allow-port`、`firewalld-state`、`firewalld-add-runtime-port`、`systemd-daemon-reload`）、`pkg.query`、`pkg.ensure`、`artifact.fetch`、`archive.extract`（须配合 `artifact.fetch`）。
+
+### 修饰门控权限
+
+不提供独立的 `host.*` 函数，而是作为能力门卫存在：
+
+- `text.ensure.become`（须配合 `text.ensure`）、`fs.become`（须配合 `fs.read` / `fs.manage` / `archive.extract`）；
+- `cmd.validate`（须配合 `fs.manage`，当前用于 `host.fs.write` 的配置写前验证器如 `json`、`yaml`、`nginx-site`）。
+
+### 免额外权限的内置安全辅助能力
+
+- `host.log`（进度日志输出）、`host.sleep`（`0–30000` 毫秒可取消等待，check 模式亦可用）、`host.bundle.readAsset`（读取随包锁定的 `assets/` 只读 UTF-8 文本）；
+- `std.*` 纯运算库（YAML / TOML / INI / Base64 编解码、Bcrypt / SHA-256 / HMAC-SHA256、SemVer、CIDR、路径规整与有界 Go 模板渲染，受输入 `<= 64 KiB` / 单任务 4 次 bcrypt / 预算限制）。
+
+### `scopes.json` 授权文件
+
+```json
+{
+  "textRoots": [
+    {
+      "target": { "address": "192.0.2.10", "port": 22, "user": "ops" },
+      "become": { "method": "sudo", "user": "root" },
+      "roots": { "site": "/etc/nginx/fleetkite-sites" }
+    }
+  ],
+  "httpEndpoints": {
+    "webhook": { "method": "POST", "url": "https://hooks.example.test/services/T00/B00", "location": "control" }
+  },
+  "probeEndpoints": {
+    "tls": { "host": "api.example.test", "port": 443, "location": "target", "tls": true }
+  },
+  "serviceUnits": {
+    "nginx.service": ["reload"]
+  },
+  "commandProfiles": ["ufw-status", "ufw-allow-port"],
+  "firewallPorts": [{ "port": 8443, "protocol": "tcp" }],
+  "packages": ["nginx"],
+  "artifactSources": {
+    "release": {
+      "url": "https://example.test/tool.tar.gz",
+      "sha256": "<64位小写hex>",
+      "format": "tar.gz",
+      "redirectHosts": ["cdn.example.test"]
+    }
+  }
+}
+```
+
+## 在剧本中调用外置插件
+
+```yaml
+global:
+  transfer_security:
+    # 涉及 fs.* / text.ensure / archive.extract 时，远端目标根目录必须列入白名单
+    allowed_directories:
+      - /etc/nginx/fleetkite-sites
+
+plays:
+  - name: 应用并校验自定义站点插件
+    hosts: all
+    become: true
+    tasks:
+      - name: 渲染并重载站点配置
+        type: fleetkite/nginx-site
+        args:
+          root: site
+          path: healthz.conf
+          serverName: localhost
+          listenPort: 18080
+        register: site_out
+
+      - name: 输出托管操作汇总
+        type: debug
+        args:
+          var: site_out.host_operations
+```
+
+<Callout title="外置插件的运行约束">
+外置插件任务当前仅允许在 `connection: ssh` 下运行（`connection: local` 会被执行器拦截报错）。如果剧本运行期间发现外置插件包含未被预审的新目标文件或参数超限，执行前即会被拒绝。
+</Callout>
+
+## 下一步
+
+- [安全实践](/docs/security) —— 插件治理在整体安全模型中的位置
+- [CLI 与 MCP](/docs/cli) —— `plugins` 子命令的完整参数

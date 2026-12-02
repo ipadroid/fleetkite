@@ -1,0 +1,87 @@
+.terminal-proxy-pane { gap: 10px; overflow: hidden; padding-bottom: 0; }
+.terminal-proxy-pane .terminal-tools-head { flex-wrap: nowrap; min-width: 0; }
+.terminal-proxy-head h2, .terminal-proxy-pane button { white-space: nowrap; }
+.terminal-proxy-create { margin-left: auto; }
+.terminal-proxy-agent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 0 0 auto;
+  padding: 5px 2px;
+  color: var(--text-secondary);
+}
+.terminal-proxy-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--text-faint); }
+.terminal-proxy-dot[data-available="true"] { background: #22a974; }
+.terminal-proxy-switch {
+  width: 32px;
+  height: 18px;
+  flex: 0 0 32px;
+  position: relative;
+  padding: 0;
+  margin-left: auto;
+  border: 0;
+  border-radius: 10px;
+  background: #a5afbd;
+  cursor: pointer;
+}
+.terminal-proxy-switch::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: white;
+  transition: transform 110ms ease;
+}
+.terminal-proxy-switch[aria-checked="true"] { background: var(--primary-500); }
+.terminal-proxy-switch[aria-checked="true"]::before { transform: translateX(14px); }
+.terminal-proxy-switch:disabled { opacity: .55; cursor: default; }
+.terminal-proxy-ellipsis { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-proxy-list { flex: 1; min-height: 0; min-width: 0; overflow: auto; display: grid; align-content: start; gap: 7px; }
+.terminal-proxy-card { min-width: 0; padding: 8px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-surface); }
+.terminal-proxy-card-content, .terminal-proxy-route-item { min-width: 0; display: flex; align-items: center; gap: 6px; }
+.terminal-proxy-card-content > svg, .terminal-proxy-route-item > svg, .terminal-proxy-route-list svg { flex: 0 0 16px; color: var(--text-muted); }
+.terminal-proxy-details { display: grid; flex: 1; min-width: 0; gap: 4px; }
+.terminal-proxy-details code { padding: 0; background: transparent; font-size: 11px; }
+.terminal-proxy-details small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 11px; }
+.terminal-proxy-name { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.terminal-proxy-name > strong { color: var(--text-primary); }
+.terminal-proxy-badge { flex: 0 0 auto; border-radius: 4px; padding: 2px 5px; white-space: nowrap; font-size: 10px; background: #e7ebf1; color: #475569; }
+.terminal-proxy-badge.is-running { background: var(--success-bg); color: var(--success-text); }
+.terminal-proxy-badge.is-starting { background: var(--warning-bg); color: var(--warning-text); }
+.terminal-proxy-badge.is-error { background: var(--danger-bg); color: var(--danger-text); }
+.terminal-proxy-card-actions { display: grid; gap: 2px; }
+.terminal-proxy-card-actions button { width: 23px; height: 22px; border-color: var(--border-default); }
+.terminal-proxy-card-actions svg { width: 13px; height: 13px; }
+.terminal-proxy-card-menu { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 5px; }
+.terminal-proxy-card-menu .terminal-proxy-delete { color: var(--danger-text); }
+.terminal-proxy-card-menu button, .terminal-proxy-footer button { padding-inline: 6px; }
+.terminal-proxy-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  border-top: 1px solid var(--border-default);
+  padding: 8px 0;
+  white-space: nowrap;
+}
+.terminal-proxy-rule-error, .terminal-proxy-message { overflow-wrap: anywhere; font-size: 11px; }
+.terminal-proxy-card .terminal-proxy-rule-error { margin-top: 4px; color: var(--danger-text); }
+.terminal-proxy-muted { color: var(--text-muted); }
+.terminal-proxy-route { gap: 10px; padding-bottom: 8px; }
+.terminal-proxy-route section { display: grid; gap: 6px; min-width: 0; }
+.terminal-proxy-route section > button { justify-self: start; max-width: 100%; }
+.terminal-proxy-route-item { padding: 5px; border: 1px solid var(--border-default); border-radius: 6px; }
+.terminal-proxy-route-list { display: grid; gap: 5px; padding: 0; margin: 0; list-style: none; }
+.terminal-proxy-route-list li { display: flex; align-items: center; min-width: 0; gap: 6px; padding: 6px; border-left: 2px solid var(--border-default); background: var(--bg-canvas); }
+.terminal-forward-form, .terminal-forward-form fieldset { display: grid; gap: 8px; min-width: 0; }
+.terminal-forward-form fieldset { margin: 0; border: 0; padding: 0; }
+.terminal-forward-form .terminal-forward-check { display: flex; align-items: center; gap: 6px; }
+.terminal-forward-presets { display: flex; gap: 4px; flex-wrap: wrap; }
+.terminal-forward-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(95px, 36%); gap: 6px; }
+.terminal-forward-form .btn { white-space: nowrap; }
+
+.terminal-proxy-edit-connection { align-self: start; margin-bottom: 8px; }

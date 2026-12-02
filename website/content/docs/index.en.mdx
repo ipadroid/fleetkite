@@ -1,0 +1,41 @@
+---
+title: FleetKite Documentation
+description: The complete guide to the desktop SSH workbench, agentless batch operations and playbook authoring.
+---
+
+FleetKite is an **SSH automation tool** written in Go, and a native cross-platform **SSH desktop workbench** around it.
+
+It reads YAML or JSON playbooks and runs tasks on remote Linux hosts, **without installing a resident agent on the managed side**. Used daily it is a clean, quick modern SSH terminal and SFTP file workbench; when you need to manage a handful or a hundred machines at once, the same kernel provides batch read-only inspection, diff previews and declarative playbook authoring.
+
+## How this documentation is organised
+
+| Chapter | Contents |
+| --- | --- |
+| [Getting started](/docs/getting-started) | The whole path from importing hosts to running your first playbook |
+| [Installation and builds](/docs/installation) | The desktop app, the CLI and building from source |
+| [The desktop workbench](/docs/desktop) | Terminal, SFTP, assets, the playbook workbench and execution audit |
+| [Core concepts](/docs/concepts) | The six core objects and the end-to-end execution order |
+| [Playbook structure](/docs/playbook) | Top-level shapes, plays, tasks and every common field |
+| [Variables and templates](/docs/variables) | Variable scopes, host facts, templates and CEL expressions |
+| [Built-in plugins](/docs/plugins) | The complete reference for 27 plugins and 3 orchestration directives |
+| [External plugins](/docs/external-plugins) | Installing, locking and approving JavaScript and Go/Wasm plugins |
+| [CLI and MCP](/docs/cli) | Every subcommand, exit codes, output formats and the read-only MCP service |
+| [Security practices](/docs/security) | Host keys, transfer boundaries, the Vault and plugin governance |
+
+## Three ways to use it
+
+- **The desktop workbench** (macOS / Windows / Linux) — host and group management, an encrypted SSH credential store, multi-tab and split-pane terminals, an SFTP workbench, visual playbook authoring, live execution audit, security audits and a scheduled-task centre.
+- **The single-file CLI** — shares one executor with the desktop app, which makes it the right fit for CI/CD, jump hosts and any machine with Go 1.25+.
+- **The Go SDK and team web console** — embed the executor in your own Go service, or run `fleetkite-web` to give a team read-only review and controlled execution.
+
+## Design principles
+
+1. **No agent** — the controller does everything over SSH, which keeps the managed hosts unmodded and unmaintained.
+2. **Least privilege** — strict host key verification, transfer allowlists, `no_log` redaction, and explicit approval for plugin capabilities.
+3. **Previewable** — `--check` and `--diff` wherever possible, so a change is visible before it lands.
+4. **One engine** — the CLI, the desktop app and the team web console share the same executor and plugins; only the orchestration layer differs.
+5. **Offline validation** — `validate` / `inspect` / `schema` / `diagnose` all run without a host connection, so a broken configuration is found before anything is executed.
+
+<Callout title="How this relates to Ansible">
+FleetKite **borrows** some Ansible concepts (inventory, group_vars, host_vars, roles, handlers, become, tags, `serial`, check mode, diff), but it is **not a fully compatible Ansible Playbook implementation**: conditions use CEL rather than Jinja2, templates support only this project's own variable access and filter set, and tasks are written as the fixed `name` / `type` / `args` structure. The differences are listed one by one in [Core concepts](/docs/concepts).
+</Callout>

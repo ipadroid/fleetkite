@@ -1,0 +1,11 @@
+# 预期退出码 1，不能把后台进程退出误判成功。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：async-exit.yml
+  hosts: all
+  tasks:
+  - name: 异步非零退出
+    type: shell
+    args:
+      command: exit 4
+    async: 4
+    poll: 1

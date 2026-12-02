@@ -1,0 +1,169 @@
+---
+title: 变量与模板
+description: 变量来源与优先级、主机事实、模板过滤器与 CEL 表达式。
+---
+
+## 变量来源、作用域与初始化优先级
+
+在每一个 Play 为每台主机启动执行时，都会创建独立的 `VariableStore`，并严格按以下顺序**从低到高**写入初始变量（**靠后序号覆盖前面同名键**）：
+
+| 优先级（由低到高） | 来源 | 作用域 / 说明 |
+| --- | --- | --- |
+| **1（最低）** | 剧本顶层 `vars` + Play 静态 `roles` 的 `vars/main.yml` | 全局级；后加载角色的 `vars/main.yml` 会合并入 `GlobalVars` |
+| **2** | 清单主机与分组变量（`TargetVars`） | 按顺序合并：`group_vars/all` 与 `inventory.all.vars` → 按组名字母序合并所属分组的 `inventory.<group>.vars` 与 `group_vars/<group>` → `host_vars/<ip\|name>` → `inventory.<group>` 内联主机变量 → `servers[].vars` |
+| **3** | 本机前置 Play 事实缓存 | 前面已执行完毕的 Play 中由 `setup`（含 `gather_facts`）与 `set_fact`（显式 `cacheable: true`）保存到全局事实缓存的键值 |
+| **4** | 当前 `play.vars` | 仅限当前 Play 阶段内部使用 |
+| **5** | 命令行变量（`--var-file`、`-e`、`--extra-vars`） | 按在命令行中出现的先后顺序依次覆盖，最高静态外部注入 |
+| **6（连接保留键）** | 运行时自动注入连接内置变量 | `ip`、`user`、`inventory_hostname`、`port`、`key_path`（非空时）、`password`（敏感）、`root_password`（敏感）及只读 `hostvars` |
+
+**Play 运行期动态变更**（按执行先后直接更新当前主机当前 Play 的 `VariableStore`）：
+
+1. Play 开头的自动 `gather_facts`（写入 `fleetkite_*`）；
+2. 任务内的 `setup` 插件（写入 / 刷新 `fleetkite_*`）；
+3. `set_fact` 插件（立即写入当前 `VariableStore`；若 `cacheable: true` 则同时持久写入跨 Play 事实缓存）；
+4. 任意任务的 `register`（将当次执行结果对象写入指定变量名）；
+5. `expect` 插件的可选 `output_var`；
+6. `include_vars` 与 `include_role`（的 `vars_from`）在执行到达该任务时即时合并变量。
+
+## 跨 Play 传递与 `hostvars` 跨主机引用
+
+<Callout type="warn" title="每个 Play 都会重建 VariableStore">
+FleetKite 中每个 Play 都会为每台主机重建 `VariableStore`：
+- 上一个 Play 中的 `register` 变量、普通 `set_fact`（未写 `cacheable: true`）和上一个 Play 的 `play.vars`，**不会**自动带入下一个 Play。
+- 只有 **`setup` 采集的 `fleetkite_*` 事实** 以及 **`set_fact` 中显式设置 `cacheable: true` 的变量**，才会存入全局事实缓存，在后续 Play 中自动恢复，并暴露给 `hostvars`。
+</Callout>
+
+### `hostvars` 的生成时机与键名规则
+
+在**每一个 Play 启动前**，执行器会截取一次全局事实快照：
+
+- **同步范围**：因此，同一 Play 内某个主机动态 `set_fact` 的结果，不会实时出现在同一 Play 中另一台主机的 `hostvars` 里；跨主机协作需要拆分为 **Play 1（采集 / 计算并缓存）→ Play 2（通过 `hostvars` 读取其他主机数据）**。
+- **数据结构**：每台主机在 `hostvars[label]` 下包含其静态目标变量（`TargetVars`，自动剔除敏感字段）、`inventory_hostname`、`port`，以及 `facts` 子对象（存放所有通过 `setup` 或 `set_fact cacheable: true` 缓存的变量）。
+- **索引键（`label`）规则**：
+  - 当该主机的 IP 在 `servers` 清单中唯一时：可同时通过 `hostvars["192.0.2.10"]` 或 `hostvars["ops@192.0.2.10:22"]` 访问；
+  - 若清单中有多台目标使用同一 IP，已登记的资产使用 `hostvars["asset:<资产ID>"]`，其余目标使用 `hostvars["endpoint:user@ip:port"]`。IPv6 地址在端点中使用方括号。
+- **安全过滤**：事实和 `hostvars` 会剔除敏感字段（如 `password`、`secret` 和 `token`）、嵌套的 `hostvars`、Vault 密文和含已知敏感值的字符串。列表保留原位置，敏感项替换为 `null` 或空字符串。
+
+```yaml
+plays:
+  - name: Play 1 - 各数据库节点生成状态标记并持久化缓存
+    hosts: db
+    tasks:
+      - name: 获取集群标识
+        type: shell
+        args:
+          command: "hostname -s"
+        register: host_short
+        changed_when: "false"
+
+      - name: 持久化写入缓存事实（供后续 Play 与 hostvars 读取）
+        type: set_fact
+        args:
+          db_node_name: "{{ host_short.stdout }}"
+          cacheable: true
+
+  - name: Play 2 - 应用服务器通过 hostvars 读取主库 IP 与节点名
+    hosts: app
+    tasks:
+      - name: 展示主库信息
+        type: debug
+        args:
+          msg: "Primary DB={{ hostvars['192.0.2.20'].inventory_hostname }}, name={{ hostvars['192.0.2.20'].facts.db_node_name }}, OS={{ hostvars['192.0.2.20'].facts.fleetkite_os_family }}"
+```
+
+## 内置系统变量与 `setup` 事实清单
+
+### 执行器内置变量
+
+- `ip`：当前连接目标主机的 IP / 地址（`delegate_to` 时临时切换为委托目标 IP）；
+- `user`：当前 SSH 登录用户名；
+- `port`：当前 SSH 端口号；
+- `inventory_hostname`：当前主机在清单中的原始 `ip` 字段（受 `delegate_to` 影响外保持不变）；
+- `key_path`：当前主机使用的私钥路径（配置时存在）；
+- `hostvars`：跨主机事实与静态变量快照；
+- `item`：当前循环轮次的元素；当 `loop` 是映射（dict）时，`item` 为 `{ key: "...", value: ... }`；当启用 `loop_control.indexed_items: true` 时，`item` 变为 `{ index: 0, value: ... }`，且同时直接提供 `index` 和 `value`。
+
+### `setup`（及默认 `gather_facts`）采集的 `fleetkite_*` 变量
+
+| 变量名 | 示例值 / 结构 | 说明 |
+| --- | --- | --- |
+| `fleetkite_id` | `"ubuntu"` / `"rocky"` | 来自 `/etc/os-release` 的 `ID`（及其他小写键如 `fleetkite_version_id`、`fleetkite_pretty_name`） |
+| `fleetkite_os_family` | `"Debian"` / `"RedHat"` / `"SUSE"` / `"Archlinux"` / `"Alpine"` | 发行版家族归一化名称 |
+| `fleetkite_architecture` | `"x86_64"` / `"aarch64"` / `"arm64"` | 来自 `uname -m` |
+| `fleetkite_kernel` | `"6.8.0-45-generic"` | 来自 `uname -r` |
+| `fleetkite_hostname` | `"web-01"` | 来自 `hostname` |
+| `fleetkite_date_time.iso8601` | `"2026-11-27T05:10:00Z"` | 目标端时间对象 |
+| `fleetkite_processor_vcpus` | `4` | CPU 逻辑核心数 |
+| `fleetkite_processor_count` | `4` | 处理器线程记录数 |
+| `fleetkite_processor` | `["Intel(R) Xeon..."]` | CPU 型号名称列表 |
+| `fleetkite_memtotal_mb` / `fleetkite_memfree_mb` | `4096` / `1820` | 物理总内存 / 可用空闲内存（MiB，来自 `/proc/meminfo`） |
+| `fleetkite_swaptotal_mb` / `fleetkite_swapfree_mb` | `2048` / `2048` | Swap 总量与空闲（MiB） |
+| `fleetkite_mounts` | `[{ device, size_total, size_available, mount }]` | 挂载点磁盘列表（容量单位为 MiB） |
+| `fleetkite_default_ipv4` | `{ interface, gateway, address }` | 默认路由出口网卡、网关与 IPv4 地址（`ip route` 获取） |
+
+## `register` 结构与 `loop` 循环注册行为
+
+1. **展平结构**：`register: my_res` 会生成一个直接包含 `status`、`msg` 以及插件所有返回字段的平面对象：
+   - 通用字段：`my_res.status`（`"ok"` / `"changed"` / `"failed"` / `"skipped"`）、`my_res.msg`；
+   - 插件字段直接挂载在第一层，例如 `my_res.rc`、`my_res.stdout`、`my_res.stdout_lines[0]`、`my_res.exists`、`my_res.status_code`、`my_res.json`。**不要**像 Ansible 那样多写一层 `.data` 或 `.stat`。
+
+2. **循环结果** —— 循环结束后，`my_res.results` 包含已处理的各项，按执行计划顺序排列，每项包含 `item`、状态及插件数据。条件不满足的项标记 `skipped: true`。未忽略的失败结束循环，已处理的结果仍可在 `rescue` 中读取。顶层保留最后一次实际执行的字段，另提供汇总布尔值 `changed` 和 `failed`。
+   - 读取第一项输出可用 `my_res.results[0].stdout`；循环委托或异步任务可以从列表读取每项结果，例如 `jobs.results[0].fleetkite_job_id`。
+   - 预演中可能出现跳过结果，依赖工作产物的后续任务应先检查状态。
+
+## 敏感变量保护与 Vault
+
+FleetKite 内置多层凭据保护机制：
+
+1. **自动识别的敏感键**：
+   - 精确键名：`password`、`root_password`、`secret`、`api_key`、`token`、`private_key`、`auth`（以及 `global.sensitive.keywords` 配置项）；
+   - 模糊子串匹配：包含 `password`、`secret`、`token`、`key`、`auth`、`credential`、`passphrase`、`cookie` 的变量名（以及 `global.sensitive.patterns`）。
+2. **`***MASKED***` 与安全取值分流**：
+   - 执行器运行期日志、错误消息以及 `debug` 打印普通模板视图时，敏感键会被替换为 `***MASKED***`；直接读取精确敏感键名返回空字符串。
+   - 而在 `template`、`expect`、`transfer_file`、`http` 等插件渲染目标文件或凭据头时，会通过安全解析器在内存中自动取出 **Vault 解密后的真实明文**，同时立即把真实明文值注册进日志脱敏器，防止日志与 Diff 意外回显。
+3. **Vault 加密**：通过 `fleetkite vault encrypt` 配合环境变量 `FLEETKITE_VAULT_PASS` 生成 `$FLEETKITEVAULT$...` 密文，可安全存放在剧本、清单或 `group_vars` 中。
+
+## 模板插值、内置过滤器与 `gotmpl` 引擎
+
+### 默认 `{{ ... }}` 插值与全部可用过滤器
+
+FleetKite 在任务参数渲染及 `template` 插件（`engine: default`）中使用轻量级模板插值，支持点号访问嵌套字典及数组下标（如 `{{ fleetkite_mounts[0].mount }}`、`{{ cmd_res.stdout_lines[1] }}`），并内置以下 **14 个过滤器**（不可使用未列出的 Jinja2 过滤器）：
+
+| 过滤器 | 用法示例 | 作用 |
+| --- | --- | --- |
+| `default('val')` | `{{ http_port \| default('8080') }}` | 当变量未定义或为空字符串时返回 `'val'` |
+| `upper` / `lower` | `{{ env \| upper }}` | 字符串转全大写 / 全小写 |
+| `trim` | `{{ res.stdout \| trim }}` | 去除首尾空白符 |
+| `int` / `string` / `bool` | `{{ port_str \| int }}`、`{{ flag \| bool }}` | 类型转换（`bool` 识别 `true/yes/1` 与 `false/no/0`） |
+| `replace('old','new')` | `{{ host \| replace('.','-') }}` | 替换全部子串（注意单引号紧贴逗号参数分隔 `'old','new'`） |
+| `dirname` / `basename` | `{{ cfg_path \| dirname }}` | 取路径父目录 / 文件名 |
+| `first` / `last` | `{{ items \| first }}` | 取数组第一个 / 最后一个元素 |
+| `map(attribute='k')` | `{{ fleetkite_mounts \| map(attribute='mount') }}` | 从对象列表中提取指定键的值组成数组 |
+| `json_query('path')` | `{{ api_res.json \| json_query('items[0].id') }}` | 从对象或 JSON 字符串中按点路径、`[idx]` 与 `*` 提取子值 |
+
+<Callout title="插值与过滤器的边界">
+- 默认普通插值遇到未定义的变量且未加 `default(...)` 时，会**保留原始文本** `{{ missing_var }}`（而调用外部扩展插件时则执行严格校验，未解析占位符直接报错拦截）。
+- `template` 插件使用 `engine: default` 时**不支持 `{% if %}` 或 `{% for %}` 控制块**；若模板文件需要条件判断或循环遍历，请改用 `engine: gotmpl`。
+</Callout>
+
+### `template` 插件的 `engine: gotmpl`
+
+设置 `args.engine: gotmpl`（可选 `delimiters: ["[[", "]]"]` 避免与内层文件本身的 `{{ }}` 冲突）即可启用 Go 标准 `text/template` 引擎，并默认开启 `missingkey=error`（引用缺失字段立即失败）。内置模板辅助函数包括：
+
+`upper`、`lower`、`trim`、`quote`、`basename`、`dirname`、`replace`、`split`、`join`、`default`、`indent`、`toJson`、`toYaml`。
+
+## CEL 条件与状态覆盖表达式
+
+`when`、`assert.that`、`failed_when`、`changed_when`、`until` 全部由 **CEL（Common Expression Language）** 引擎求值：
+
+- **直接引用打平属性**：嵌套字典会自动按点路径注入环境，如 `when: "fleetkite_os_family == 'Debian' && fleetkite_processor_vcpus >= 2"`、`assert.that: ["probe.status_code == 200", "file_stat.exists"]`。
+- **内置子串匹配语法糖**：除了 CEL 原生函数（`.contains(...)`、`.startsWith(...)`、`.endsWith(...)`、`size(...)`），求值器额外将 `'substr' in var` 和 `var contains 'substr'` 自动改写为安全子串查找。
+- **`failed_when` 与 `changed_when` 专有上下文**：求值时可直接使用当前任务尚未提交的返回对象，同时支持两种写法：
+  1. 对象属性形式：`result.rc != 0`、`"'ERROR' in result.stdout"`、`result.status == 'failed'`；
+  2. 下划线快捷变量形式：`result_rc != 0`、`result_msg`、`result_status`、`"'FATAL' in result_stdout"`。
+- **`until` 轮询变量规则**：当使用 `until` 时，若未写 `register`，执行器自动使用 `result` 作为默认注册变量名；表达式中既可写 `health.status_code == 200`，也可直接引用当轮返回数据的顶层键（如 `rc == 0`、`exists`）。
+
+## 下一步
+
+- [内置插件](/docs/plugins) —— 每个 `type` 的完整参数参考
+- [安全实践](/docs/security) —— 敏感数据处理与传输边界

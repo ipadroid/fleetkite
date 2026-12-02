@@ -1,0 +1,4 @@
+{
+  "commandProfiles": ["firewalld-state", "firewalld-add-runtime-port"],
+  "firewallPorts": [{"port": 8443, "protocol": "tcp"}]
+}

@@ -1,0 +1,10 @@
+{
+  "textRoots": [{
+    "target": {"address": "host.example.test", "port": 22, "user": "ops"},
+    "roots": {"demo": "/home/ops/fleetkite-demo"}
+  }],
+  "commandProfiles": ["disk-usage"],
+  "httpEndpoints": {
+    "notify": {"method": "POST", "url": "https://hooks.example.test/fleetkite"}
+  }
+}

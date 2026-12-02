@@ -1,0 +1,52 @@
+# ==============================================================================
+# 剧本 4：跨操作系统发行版软件栈与工具链安装
+# 适用场景：多发行版（Debian/Ubuntu 与 RedHat/Rocky Linux）混合环境工具链标准化
+# ==============================================================================
+global:
+  default_user: root
+  default_key_path: /Users/ipadroid/.ssh/id_rsa
+  strict_host_key_check: true
+  known_hosts_path: /Users/ipadroid/.ssh/known_hosts
+  timeout: 60s
+
+servers:
+  - ip: fleetkite-test-noble.orb.local
+    groups: [multi_os_servers]
+  - ip: fleetkite-test-rocky.orb.local
+    groups: [multi_os_servers]
+
+plays:
+  - name: 跨发行版操作系统基础软件栈与运维工具纳管
+    hosts: multi_os_servers
+    tasks:
+      - name: 1. 采集操作系统事实判断发行版家族 (setup)
+        type: setup
+
+      - name: 2. [Debian/Ubuntu] 管理运维常用基础包 (apt)
+        type: apt
+        args:
+          name: curl
+          state: present
+        when: "fleetkite_os_family == 'Debian'"
+
+      - name: 3. [RedHat/Rocky] 管理运维常用基础包 (yum)
+        type: yum
+        args:
+          name: curl
+          state: present
+        when: "fleetkite_os_family == 'RedHat'"
+
+      - name: 4. 验证工具可执行路径与运行能力 (shell)
+        type: shell
+        args:
+          command: "curl --version | head -1"
+        register: curl_version_out
+        changed_when: 'false'
+
+      - name: 5. 断言各主机统一工具环境交付完成 (assert)
+        type: assert
+        args:
+          that:
+            - "curl_version_out.rc == 0"
+            - "curl_version_out.stdout.contains('curl')"
+          success_msg: "跨平台运维基础工具栈校验通过"

@@ -1,0 +1,103 @@
+# 需要已安装 git；只使用本地仓库，不改全局 Git 配置、不访问外网。
+- name: 创建本地仓库与首个提交
+  type: shell
+  args:
+    command: |
+      set -eu
+      command -v git
+      git init -q --bare "{{test_dir}}/repo.git"
+      git --git-dir="{{test_dir}}/repo.git" symbolic-ref HEAD refs/heads/main
+      git init -q "{{test_dir}}/seed"
+      cd "{{test_dir}}/seed"
+      git checkout -qb main
+      printf first > version.txt
+      git add version.txt
+      git -c user.name=Mini -c user.email=mini@example.invalid commit -qm first
+      git remote add origin "{{test_dir}}/repo.git"
+      git push -q origin main
+- name: clone 指定分支
+  type: git
+  args:
+    repo: '{{test_dir}}/repo.git'
+    dest: '{{test_dir}}/checkout'
+    version: main
+- name: 重复 clone
+  type: git
+  args:
+    repo: '{{test_dir}}/repo.git'
+    dest: '{{test_dir}}/checkout'
+    version: main
+  register: git_again
+- name: git 幂等
+  type: assert
+  args:
+    that:
+    - git_again.status == 'ok'
+- name: 创建第二次提交
+  type: shell
+  args:
+    command: |
+      set -eu
+      cd "{{test_dir}}/seed"
+      printf second > version.txt
+      git add version.txt
+      git -c user.name=Mini -c user.email=mini@example.invalid commit -qm second
+      git push -q origin main
+- name: fetch 后更新工作目录
+  type: git
+  args:
+    repo: '{{test_dir}}/repo.git'
+    dest: '{{test_dir}}/checkout'
+    version: main
+- name: 验证第二个版本
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/checkout/version.txt")" = second
+- name: 制造未提交修改和第三次远端提交
+  type: shell
+  args:
+    command: |
+      set -eu
+      printf dirty > "{{test_dir}}/checkout/version.txt"
+      cd "{{test_dir}}/seed"
+      printf third > version.txt
+      git add version.txt
+      git -c user.name=Mini -c user.email=mini@example.invalid commit -qm third
+      git push -q origin main
+- name: 脏工作区应拒绝覆盖
+  block:
+  - name: 不带 force 更新应失败
+    type: git
+    args:
+      repo: '{{test_dir}}/repo.git'
+      dest: '{{test_dir}}/checkout'
+      version: main
+  - name: 标记错误覆盖
+    type: set_fact
+    args:
+      git_unexpected: true
+  rescue:
+  - name: 标记拒绝覆盖
+    type: set_fact
+    args:
+      git_unexpected: false
+- name: 确实拒绝脏工作区
+  type: assert
+  args:
+    that:
+    - git_unexpected == false
+- name: 原修改保留
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/checkout/version.txt")" = dirty
+- name: force 更新
+  type: git
+  args:
+    repo: '{{test_dir}}/repo.git'
+    dest: '{{test_dir}}/checkout'
+    version: main
+    force: true
+- name: 验证 force 更新到第三版
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/checkout/version.txt")" = third

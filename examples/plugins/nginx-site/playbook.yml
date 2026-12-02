@@ -1,0 +1,18 @@
+global:
+  known_hosts_path: ~/.ssh/known_hosts
+  transfer_security:
+    allowed_directories: [/etc/nginx/fleetkite-sites]
+servers:
+  - ip: nginx.example.test
+    user: ops
+    key_path: ~/.ssh/id_rsa
+plays:
+  - name: Deploy loopback Nginx site
+    hosts: all
+    tasks:
+      - name: Validate and install the health site
+        type: fleetkite/nginx-site
+        become: true
+        become_method: sudo
+        become_user: root
+        args: {root: sites, port: 18080, name: localhost}

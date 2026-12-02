@@ -1,0 +1,194 @@
+# 被 full.yml 包含；相对文件路径基于当前 tasks 目录。
+# failed_when / changed_when 使用字符串以兼容早期版本。
+- name: shell 输出与注册结果
+  type: shell
+  args:
+    command: printf hello-live
+  register: hello
+  changed_when: 'false'
+- name: 验证 stdout、rc 和 changed_when
+  type: assert
+  args:
+    that:
+    - hello.stdout == 'hello-live'
+    - hello.rc == 0
+    - hello.status == 'ok'
+- name: 设置带类型的事实
+  type: set_fact
+  args:
+    app_version: v2
+    number: 2
+- name: 验证变量类型
+  type: assert
+  args:
+    that:
+    - app_version == 'v2'
+    - number == 2
+- name: 显示事实
+  type: debug
+  args:
+    var: app_version
+- name: 加载相对路径变量
+  type: include_vars
+  args:
+    file: ../fixtures/vars.yml
+- name: include_vars 值正确
+  type: assert
+  args:
+    that:
+    - extra_value == 42
+- name: 相对路径任务包含
+  type: include_tasks
+  args:
+    file: ../fixtures/included.yml
+- name: 验证 include_tasks
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/included")" = included
+- name: 条件为假时跳过
+  type: shell
+  args:
+    command: touch "{{test_dir}}/should-not-exist"
+  when: 'false'
+- name: 验证条件未执行
+  type: shell
+  args:
+    command: test ! -e "{{test_dir}}/should-not-exist"
+- name: 列表循环和逐项条件
+  type: shell
+  args:
+    command: printf "%s\n" "{{item}}" >> "{{test_dir}}/loop"
+  loop:
+  - 1
+  - 2
+  - 3
+  when: item != 2
+- name: 验证循环结果
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/loop")" = "$(printf "1\n3")"
+- name: 索引循环
+  type: shell
+  args:
+    command: printf "%s:%s\n" "{{item.index}}" "{{item.value}}" >> "{{test_dir}}/indexed"
+  loop:
+  - a
+  - b
+  loop_control:
+    indexed_items: true
+- name: 验证索引循环
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/indexed")" = "$(printf "0:a\n1:b")"
+- name: 字典循环
+  type: shell
+  args:
+    command: printf "%s=%s\n" "{{item.key}}" "{{item.value}}" >> "{{test_dir}}/dict"
+  loop:
+    a: 1
+    b: 2
+- name: 验证字典循环
+  type: shell
+  args:
+    command: test "$(sort "{{test_dir}}/dict")" = "$(printf "a=1\nb=2")"
+- name: 错误条件覆盖非零退出码
+  type: shell
+  args:
+    command: exit 7
+  failed_when: 'false'
+  register: masked
+- name: 保留真实退出码
+  type: assert
+  args:
+    that:
+    - masked.rc == 7
+- name: 忽略错误后继续
+  type: shell
+  args:
+    command: exit 3
+  ignore_errors: true
+- name: until 第三次成功
+  type: shell
+  args:
+    command: n=$(cat "{{test_dir}}/count" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "{{test_dir}}/count";
+      echo "$n"
+  register: attempt
+  until: attempt.stdout == '3\n'
+  retries: 3
+  delay: 1
+- name: block/rescue/always 恢复故意失败
+  block:
+  - name: 故意失败并进入 rescue
+    type: fail
+    args:
+      msg: intentional recovered failure
+  rescue:
+  - name: 执行 rescue
+    type: shell
+    args:
+      command: touch "{{test_dir}}/rescued"
+  always:
+  - name: 执行 always
+    type: shell
+    args:
+      command: touch "{{test_dir}}/always"
+- name: 验证 rescue 和 always
+  type: shell
+  args:
+    command: test -f "{{test_dir}}/rescued" && test -f "{{test_dir}}/always"
+- name: 轮询异步任务
+  type: shell
+  args:
+    command: sleep 1; printf async-done
+  async: 4
+  poll: 1
+  register: job
+- name: 异步任务已结束
+  type: assert
+  args:
+    that:
+    - job.finished && job.stdout == 'async-done'
+- name: 启动 poll:0 后台异步任务
+  type: shell
+  args:
+    command: sleep 1; printf detached-async-done
+  async: 10
+  poll: 0
+  register: detached_job
+- name: 查询后台异步任务直至完成
+  type: async_status
+  args:
+    jid: '{{detached_job.fleetkite_job_id}}'
+  register: detached_status
+  until: detached_status.finished == true
+  retries: 10
+  delay: 1
+- name: 校验后台异步任务输出与退出码
+  type: assert
+  args:
+    that:
+    - detached_status.fleetkite_job_id == detached_job.fleetkite_job_id
+    - detached_status.finished == true
+    - detached_status.rc == 0
+    - detached_status.stdout == 'detached-async-done'
+- name: 人工清理 poll:0 作业结果目录
+  type: file
+  args:
+    path: /tmp/{{detached_job.fleetkite_job_id}}
+    state: absent
+- name: 通知 handler
+  type: shell
+  args:
+    command: 'true'
+  notify:
+  - 记录通知已经执行
+- name: 隐藏日志测试（合成值）
+  type: shell
+  args:
+    command: printf synthetic-private-value
+  no_log: true
+- name: run_once 示例
+  type: shell
+  args:
+    command: printf run-once
+  run_once: true

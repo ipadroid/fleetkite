@@ -1,0 +1,19 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/host-api-demo
+version: 1.0.0
+title: Host API demo
+description: Generate and validate JSON in an approved remote directory and optionally call an approved webhook.
+runtime: {type: goja, entry: index.js}
+permissions: [fs.read, fs.manage, cmd.query, http.request]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [root, label]
+  properties:
+    root: {type: string, minLength: 1}
+    label: {type: string, minLength: 1, maxLength: 128}
+    notify: {type: boolean}
+examples:
+  - name: Generate a configuration
+    args: {root: demo, label: sample, notify: false}

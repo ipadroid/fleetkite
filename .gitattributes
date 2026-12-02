@@ -1,0 +1,4 @@
+/VERSION text eol=lf
+/build.sh text eol=lf
+/scripts/build-desktop.sh text eol=lf
+/scripts/release-version.sh text eol=lf

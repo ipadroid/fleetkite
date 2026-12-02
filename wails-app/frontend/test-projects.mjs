@@ -1,0 +1,164 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { filterProjects, nextSelectedProjectIdAfterDelete, removeDeletedProject } from './src/pages/projectList.ts';
+
+const require = createRequire(import.meta.url);
+const esbuild = require('esbuild');
+const frontendDir = path.dirname(fileURLToPath(import.meta.url));
+
+const sampleProjects = [
+  { id: 1, name: 'test1', config: 'plays: []', inventory_id: 0 },
+  { id: 2, name: 'Deploy Web', config: 'plays: []', inventory_id: 0 },
+  { id: 3, name: 'Plugin-Smoke', config: 'plays: []', inventory_id: 0 },
+];
+
+// 1. 实时搜索过滤与清空恢复
+assert.deepEqual(filterProjects(sampleProjects, '', 'all').map(p => p.id), [1, 2, 3]);
+assert.deepEqual(filterProjects(sampleProjects, '   ', 'all').map(p => p.id), [1, 2, 3]);
+assert.deepEqual(filterProjects(sampleProjects, 'web', 'all').map(p => p.id), [2]);
+assert.deepEqual(filterProjects(sampleProjects, '  TEST1  ', 'all').map(p => p.id), [1]);
+assert.deepEqual(filterProjects(sampleProjects, 'plugin', 'ready').map(p => p.id), [3]);
+assert.deepEqual(filterProjects(sampleProjects, 'missing', 'all'), []);
+assert.deepEqual(filterProjects(sampleProjects, '', 'ready').map(p => p.id), [1, 2, 3]);
+
+// 2. 删除项目后的列表与选中项更新
+const afterDeleteFirst = removeDeletedProject(sampleProjects, 1);
+assert.deepEqual(afterDeleteFirst.map(p => p.id), [2, 3]);
+assert.equal(nextSelectedProjectIdAfterDelete(afterDeleteFirst, 1, 1), 2);
+assert.equal(nextSelectedProjectIdAfterDelete(afterDeleteFirst, 3, 1), 3);
+assert.equal(nextSelectedProjectIdAfterDelete([], 1, 1), null);
+console.log('Project search filtering and delete selection state tests passed.');
+
+// 3. 验证 PlaybookWizard 取消按钮与 Projects 确认弹窗真实组件渲染及源码约束
+async function loadUiBundle() {
+  const result = await esbuild.build({
+    stdin: {
+      contents: `
+        export { I18nProvider } from './src/i18n/index.tsx';
+        export { ToastProvider } from './src/components/common/Toast.tsx';
+        export { PlaybookWizard } from './src/pages/PlaybookWizard.tsx';
+        export { Projects } from './src/pages/Projects.tsx';
+        export { ProjectList } from './src/components/Project/ProjectList.tsx';
+        export { addProjectTags } from './src/components/Project/ProjectRunTagPicker.tsx';
+        export { ProjectRunDialog, buildProjectRunOptions } from './src/components/Project/ProjectRunDialog.tsx';
+      `,
+      resolveDir: frontendDir,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    external: ['react', 'react-dom', 'react-dom/server', 'js-yaml'],
+    loader: { '.svg': 'dataurl' },
+    plugins: [{
+      name: 'stub-css',
+      setup(build) {
+        build.onResolve({ filter: /\.css$/ }, args => ({ path: args.path, namespace: 'stub-css' }));
+        build.onLoad({ filter: /.*/, namespace: 'stub-css' }, () => ({ contents: '' }));
+      },
+    }],
+  });
+  const mod = { exports: {} };
+  const fn = new Function('exports', 'require', 'module', result.outputFiles[0].text);
+  fn(mod.exports, require, mod);
+  return mod.exports;
+}
+
+const storage = { getItem: () => null, setItem: () => {} };
+globalThis.localStorage = storage;
+globalThis.window = {
+  localStorage: storage,
+};
+
+const { I18nProvider, ToastProvider, PlaybookWizard, Projects, ProjectList, ProjectRunDialog, buildProjectRunOptions, addProjectTags } = await loadUiBundle();
+
+const wizardHtml = renderToStaticMarkup(
+  React.createElement(
+    I18nProvider,
+    null,
+    React.createElement(ToastProvider, null, React.createElement(PlaybookWizard, { onDone: () => {}, onCancel: () => {} })),
+  ),
+);
+assert.match(wizardHtml, />取消</, 'PlaybookWizard must render the Cancel button');
+
+const projectsHtml = renderToStaticMarkup(
+  React.createElement(
+    I18nProvider,
+    null,
+    React.createElement(ToastProvider, null, React.createElement(Projects, { onNavigate: () => {} })),
+  ),
+);
+assert.match(projectsHtml, /aria-label="搜索自动化剧本项目\.\.\."/, 'Projects must render the accessible search input');
+
+const listHtml = renderToStaticMarkup(
+  React.createElement(I18nProvider, null, React.createElement(ProjectList, {
+    projects: [sampleProjects[0], {
+      ...sampleProjects[1], config: 'plays: [{tasks: [{type: debug}]}, {tasks: [{type: debug}, {type: debug}]}]',
+    }],
+    searchQuery: 'web', categoryFilter: 'ready', selectedProjectId: 2, listCollapsed: false,
+    loading: false, importing: false, importDisabled: false,
+    setSearchQuery: () => {}, setCategoryFilter: () => {}, toggleList: () => {},
+    onSelect: () => {}, onCreate: () => {}, onImport: () => {},
+  })),
+);
+assert.match(listHtml, /Deploy Web/);
+assert.doesNotMatch(listHtml, /test1/);
+assert.match(listHtml, /2 Plays/);
+assert.match(listHtml, />3 [^<]+</, 'the selected project shows the task count across both Plays');
+
+const projectsSource = readFileSync(path.join(frontendDir, 'src/pages/Projects.tsx'), 'utf8');
+assert.equal(
+  projectsSource.includes('确定要删除该剧本项目吗'),
+  false,
+  'Projects delete flow must use in-app confirmation modal instead of window.confirm',
+);
+assert.match(projectsSource, /confirmDeleteProject/, 'Projects must wire confirmDeleteProject handler');
+
+for (const checkMode of [false, true]) {
+  const dialog = renderToStaticMarkup(
+    React.createElement(I18nProvider, null,
+      React.createElement(ToastProvider, null,
+        React.createElement(ProjectRunDialog, {
+          project: sampleProjects[1], checkMode, onClose: () => {}, onSubmitted: () => {},
+        }),
+      ),
+    ),
+  );
+  assert.match(dialog, /<h2[^>]*><span>目标项目<\/span>Deploy Web<\/h2>/);
+  assert.doesNotMatch(dialog, /启动任务执行|指定标签 \(Tags\)|\(Limit\)/);
+  assert.match(dialog, /默认任务超时.*指定标签.*跳过标签.*限制主机目标/);
+  assert.match(dialog, /rows="2"/);
+  assert.match(dialog, checkMode ? />开始预检</ : />立即执行</);
+  const boxes = dialog.match(/<input type="checkbox"[^>]*>/g);
+  assert.equal(boxes.length, 2);
+  assert.equal(boxes[0].includes('checked=""'), checkMode, 'Check mode must match the launch entry');
+  assert.match(boxes[1], /checked=""/, 'Diff mode must default to enabled');
+}
+
+const emptyTags = { include: [], skip: [] };
+assert.deepEqual(buildProjectRunOptions({ concurrency: '', check_mode: false, diff_mode: true }, emptyTags), {
+  concurrency: 0, check_mode: false, diff_mode: true, tags: '', skip_tags: '',
+});
+const includeTags = addProjectTags(emptyTags, 'include', 'deploy, restart, deploy');
+const selectedTags = addProjectTags(includeTags, 'skip', 'always, deploy, cleanup');
+assert.deepEqual(selectedTags, { include: ['deploy', 'restart'], skip: ['always', 'cleanup'] });
+assert.deepEqual(addProjectTags(selectedTags, 'include', 'cleanup'), selectedTags);
+
+const typedOptions = {
+  check_mode: true, diff_mode: false, concurrency: '3', limit: '2001:db8::1,web:!canary',
+  task_timeout: ' 90s ', extra_vars: 'release: staging\nreplicas: 3\n',
+};
+assert.deepEqual(buildProjectRunOptions(typedOptions, selectedTags), {
+  ...typedOptions, concurrency: 3, tags: 'deploy,restart', skip_tags: 'always,cleanup',
+});
+assert.equal(buildProjectRunOptions(typedOptions, { ...selectedTags, skip: ['always', 'deploy'] }).skip_tags, 'always');
+
+delete globalThis.window;
+delete globalThis.localStorage;
+console.log('PlaybookWizard cancel button, Projects search/delete and run dialog checks passed.');

@@ -1,0 +1,24 @@
+global:
+  known_hosts_path: ~/.ssh/known_hosts
+  transfer_security:
+    allowed_directories: [/opt/fleetkite-node-exporter]
+servers:
+  - ip: host.example.test
+    user: ops
+    key_path: ~/.ssh/id_rsa
+plays:
+  - name: Deploy Prometheus Node Exporter
+    hosts: all
+    tasks:
+      - name: Install node_exporter binary and restart service
+        type: fleetkite/node-exporter
+        become: true
+        become_method: sudo
+        become_user: root
+        args:
+          source: release
+          member: node_exporter-1.8.2.linux-amd64/node_exporter
+          root: bin
+          path: node_exporter
+          serviceUnit: node_exporter.service
+          serviceAction: restart

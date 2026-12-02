@@ -1,0 +1,343 @@
+export type SecuritySeverity = 'high' | 'medium' | 'low' | 'info' | 'pass';
+export type SecurityGrade = 'excellent' | 'good' | 'warning' | 'critical' | 'unreachable';
+export type SecurityAuditScope = 'all' | 'groups' | 'hosts';
+export type SecurityFindingFilter = 'all' | 'risks' | 'high' | 'medium';
+
+export const MAX_SECURITY_AUDIT_HOSTS = 32;
+export const MAX_ALLOWED_PORTS = 128;
+
+export const BUILTIN_AUDIT_CHECKS = [
+  'ssh_config',
+  'ssh_bruteforce',
+  'exposed_ports',
+  'firewall_fail2ban',
+  'privileged_accounts',
+  'persistence_check',
+  'system_health',
+  'pending_updates',
+] as const;
+
+export interface AuditPolicy {
+  disabled_checks: string[];
+  allowed_ports: number[];
+  ssh_bruteforce_high: number;
+  ssh_bruteforce_medium: number;
+  disk_high_percent: number;
+  disk_medium_percent: number;
+  mem_high_percent: number;
+  mem_medium_percent: number;
+  high_cpu_percent: number;
+  exposed_ports_medium_count: number;
+}
+
+export const DEFAULT_AUDIT_POLICY: AuditPolicy = {
+  disabled_checks: [],
+  allowed_ports: [],
+  ssh_bruteforce_high: 200,
+  ssh_bruteforce_medium: 20,
+  disk_high_percent: 90,
+  disk_medium_percent: 80,
+  mem_high_percent: 95,
+  mem_medium_percent: 85,
+  high_cpu_percent: 85,
+  exposed_ports_medium_count: 8,
+};
+
+export interface SecurityAuditTargetRef {
+  scope: SecurityAuditScope;
+  group_ids?: number[];
+  host_ids?: number[];
+  playbook_id?: number;
+}
+
+export interface SecurityFinding {
+  id: string;
+  category: string;
+  severity: SecuritySeverity;
+  title_key: string;
+  title: string;
+  summary: string;
+  evidence: string;
+  recommendation: string;
+  remediation_template?: string;
+}
+
+export interface SecurityHostReport {
+  host_id: number;
+  name: string;
+  ip: string;
+  port: number;
+  user: string;
+  status: 'scanned' | 'unreachable' | 'error';
+  error?: string;
+  os?: string;
+  hostname?: string;
+  score: number;
+  grade: SecurityGrade;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  info_count: number;
+  pass_count: number;
+  findings: SecurityFinding[];
+}
+
+export interface SecurityAuditReport {
+  id: number;
+  trigger_source: string;
+  source_type?: string;
+  playbook_id?: number;
+  playbook_name?: string;
+  scheduled_task_id?: number;
+  scheduled_task_name?: string;
+  target_summary: string;
+  started_at: string;
+  ended_at: string;
+  duration_ms: number;
+  status: 'completed' | 'partial' | 'failed';
+  total_hosts: number;
+  scanned_hosts: number;
+  unreachable_hosts: number;
+  average_score: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  info_count: number;
+  pass_count: number;
+  top_risks: string[];
+  hosts: SecurityHostReport[];
+}
+
+export interface SecurityAuditReportSummary {
+  id: number;
+  trigger_source: string;
+  source_type?: string;
+  playbook_id?: number;
+  playbook_name?: string;
+  scheduled_task_id?: number;
+  scheduled_task_name?: string;
+  target_summary: string;
+  status: 'completed' | 'partial' | 'failed';
+  total_hosts: number;
+  scanned_hosts: number;
+  unreachable_hosts: number;
+  average_score: number;
+  high_count: number;
+  medium_count: number;
+  low_count: number;
+  info_count: number;
+  pass_count: number;
+  duration_ms: number;
+  started_at: string;
+  ended_at: string;
+  created_at: string;
+}
+
+export interface SecurityAuditProgress {
+  total_hosts: number;
+  scanned_hosts: number;
+  current_host: string;
+  host_id: number;
+  status: string;
+}
+
+const SEVERITY_ORDER: Record<SecuritySeverity, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+  info: 3,
+  pass: 4,
+};
+
+export function severityRank(severity: string): number {
+  return SEVERITY_ORDER[severity as SecuritySeverity] ?? 5;
+}
+
+export function sortFindingsBySeverity(findings: SecurityFinding[]): SecurityFinding[] {
+  return [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+}
+
+export function getScoreGrade(score: number, status: string = 'scanned'): SecurityGrade {
+  if (status !== 'scanned') return 'unreachable';
+  if (score >= 90) return 'excellent';
+  if (score >= 75) return 'good';
+  if (score >= 50) return 'warning';
+  return 'critical';
+}
+
+export function filterFindings(findings: SecurityFinding[], filter: SecurityFindingFilter): SecurityFinding[] {
+  const sorted = sortFindingsBySeverity(findings);
+  switch (filter) {
+    case 'risks':
+      return sorted.filter((f) => f.severity === 'high' || f.severity === 'medium' || f.severity === 'low');
+    case 'high':
+      return sorted.filter((f) => f.severity === 'high');
+    case 'medium':
+      return sorted.filter((f) => f.severity === 'medium');
+    default:
+      return sorted;
+  }
+}
+
+export function normalizePositiveIds(ids?: number[]): number[] {
+  if (!ids || ids.length === 0) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const id of ids) {
+    if (Number.isInteger(id) && id > 0 && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  out.sort((a, b) => a - b);
+  return out;
+}
+
+export function parseAllowedPortsInput(raw: string): { ports: number[]; errorKey: string; errorValue?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ports: [], errorKey: '' };
+  }
+  const tokens = trimmed.split(/[\s,，;；]+/).filter(Boolean);
+  const seen = new Set<number>();
+  const ports: number[] = [];
+  for (const token of tokens) {
+    if (!/^\d+$/.test(token)) {
+      return { ports: [], errorKey: 'security.policyErrorInvalidPort', errorValue: token };
+    }
+    const num = Number(token);
+    if (!Number.isInteger(num) || num < 1 || num > 65535) {
+      return { ports: [], errorKey: 'security.policyErrorPortRange', errorValue: token };
+    }
+    if (!seen.has(num)) {
+      seen.add(num);
+      ports.push(num);
+    }
+  }
+  if (ports.length > MAX_ALLOWED_PORTS) {
+    return { ports: [], errorKey: 'security.policyErrorPortsLimit' };
+  }
+  ports.sort((a, b) => a - b);
+  return { ports, errorKey: '' };
+}
+
+export function validateAuditPolicy(policy: AuditPolicy): { errorKey: string; params?: Record<string, number> } {
+  if (!Number.isInteger(policy.ssh_bruteforce_medium) || policy.ssh_bruteforce_medium < 1) {
+    return { errorKey: 'security.policyErrorBruteMin' };
+  }
+  if (!Number.isInteger(policy.ssh_bruteforce_high) || policy.ssh_bruteforce_high <= policy.ssh_bruteforce_medium) {
+    return { errorKey: 'security.policyErrorBruteOrder' };
+  }
+  if (
+    !Number.isInteger(policy.disk_medium_percent) ||
+    !Number.isInteger(policy.disk_high_percent) ||
+    policy.disk_medium_percent < 1 ||
+    policy.disk_medium_percent > 100 ||
+    policy.disk_high_percent < 1 ||
+    policy.disk_high_percent > 100
+  ) {
+    return { errorKey: 'security.policyErrorPercentRange' };
+  }
+  if (policy.disk_high_percent <= policy.disk_medium_percent) {
+    return { errorKey: 'security.policyErrorDiskOrder' };
+  }
+  if (
+    !Number.isInteger(policy.mem_medium_percent) ||
+    !Number.isInteger(policy.mem_high_percent) ||
+    policy.mem_medium_percent < 1 ||
+    policy.mem_medium_percent > 100 ||
+    policy.mem_high_percent < 1 ||
+    policy.mem_high_percent > 100
+  ) {
+    return { errorKey: 'security.policyErrorPercentRange' };
+  }
+  if (policy.mem_high_percent <= policy.mem_medium_percent) {
+    return { errorKey: 'security.policyErrorMemOrder' };
+  }
+  if (!Number.isInteger(policy.high_cpu_percent) || policy.high_cpu_percent < 1 || policy.high_cpu_percent > 100) {
+    return { errorKey: 'security.policyErrorPercentRange' };
+  }
+  if (!Number.isInteger(policy.exposed_ports_medium_count) || policy.exposed_ports_medium_count < 1) {
+    return { errorKey: 'security.policyErrorPortsCountMin' };
+  }
+  if (policy.allowed_ports.length > MAX_ALLOWED_PORTS) {
+    return { errorKey: 'security.policyErrorPortsLimit', params: { max: MAX_ALLOWED_PORTS } };
+  }
+  for (const p of policy.allowed_ports) {
+    if (!Number.isInteger(p) || p < 1 || p > 65535) {
+      return { errorKey: 'security.policyErrorPortRange' };
+    }
+  }
+  return { errorKey: '' };
+}
+
+export function parseSecurityAuditTargetRef(raw: string): SecurityAuditTargetRef {
+  if (!raw || !raw.trim()) {
+    return { scope: 'all' };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<SecurityAuditTargetRef>;
+    const scope = parsed.scope;
+    const playbookId =
+      typeof parsed.playbook_id === 'number' && Number.isInteger(parsed.playbook_id) && parsed.playbook_id > 0
+        ? parsed.playbook_id
+        : undefined;
+    if (scope === 'groups') {
+      return {
+        scope: 'groups',
+        group_ids: normalizePositiveIds(parsed.group_ids),
+        ...(playbookId ? { playbook_id: playbookId } : {}),
+      };
+    }
+    if (scope === 'hosts') {
+      return {
+        scope: 'hosts',
+        host_ids: normalizePositiveIds(parsed.host_ids),
+        ...(playbookId ? { playbook_id: playbookId } : {}),
+      };
+    }
+    return { scope: 'all', ...(playbookId ? { playbook_id: playbookId } : {}) };
+  } catch {
+    return { scope: 'all' };
+  }
+}
+
+export function formatSecurityAuditTargetRef(ref: SecurityAuditTargetRef): string {
+  const playbookId =
+    typeof ref.playbook_id === 'number' && Number.isInteger(ref.playbook_id) && ref.playbook_id > 0
+      ? ref.playbook_id
+      : undefined;
+  if (ref.scope === 'groups') {
+    return JSON.stringify({
+      scope: 'groups',
+      group_ids: normalizePositiveIds(ref.group_ids),
+      ...(playbookId ? { playbook_id: playbookId } : {}),
+    });
+  }
+  if (ref.scope === 'hosts') {
+    return JSON.stringify({
+      scope: 'hosts',
+      host_ids: normalizePositiveIds(ref.host_ids),
+      ...(playbookId ? { playbook_id: playbookId } : {}),
+    });
+  }
+  return JSON.stringify({
+    scope: 'all',
+    ...(playbookId ? { playbook_id: playbookId } : {}),
+  });
+}
+
+export function validateSecurityAuditTarget(ref: SecurityAuditTargetRef): string {
+  if (ref.scope === 'all') return '';
+  if (ref.scope === 'groups') {
+    const gids = normalizePositiveIds(ref.group_ids);
+    return gids.length > 0 ? '' : 'security.errorSelectGroup';
+  }
+  if (ref.scope === 'hosts') {
+    const hids = normalizePositiveIds(ref.host_ids);
+    if (hids.length === 0) return 'security.errorSelectHost';
+    if (hids.length > MAX_SECURITY_AUDIT_HOSTS) return 'security.errorHostLimit';
+    return '';
+  }
+  return 'security.errorSelectHost';
+}

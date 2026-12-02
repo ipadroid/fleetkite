@@ -1,0 +1,9 @@
+# 远端 rc=7，CLI 预期退出码 1。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：shell-exit.yml
+  hosts: all
+  tasks:
+  - name: 远端退出码 7
+    type: shell
+    args:
+      command: printf expected-failure; exit 7

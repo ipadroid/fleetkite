@@ -1,0 +1,64 @@
+# ==============================================================================
+# 剧本 6：集群多节点滚动轮转维护与灰度发布
+# 适用场景：生产高可用集群分批维护 (serial: 1)、单次协调 (run_once)、节点排空与自愈
+# ==============================================================================
+global:
+  default_user: root
+  default_key_path: /Users/ipadroid/.ssh/id_rsa
+  strict_host_key_check: true
+  known_hosts_path: /Users/ipadroid/.ssh/known_hosts
+  timeout: 60s
+
+servers:
+  - ip: fleetkite-test-noble.orb.local
+    groups: [rolling_cluster]
+  - ip: fleetkite-test-rocky.orb.local
+    groups: [rolling_cluster]
+
+plays:
+  - name: "生产集群分批滚动更新与轮转维护 (Serial: 1)"
+    hosts: rolling_cluster
+    serial: 1
+    tasks:
+      - name: 1. 全局单次生成本轮维护事务跟踪号 (run_once)
+        type: set_fact
+        args:
+          cluster_maintenance_id: "MAINT-20261122-01"
+        run_once: true
+
+      - name: 2. 节点前置准备：设置节点隔离维护标记 (file)
+        type: file
+        args:
+          path: /tmp/node_draining.flag
+          state: touch
+          mode: '0600'
+
+      - name: 3. 执行单节点维护操作：轮转清理应用临时缓存 (shell)
+        type: shell
+        args:
+          command: "mkdir -p /tmp/node_cache && rm -rf /tmp/node_cache/* && echo 'OK' > /tmp/node_cache/status"
+
+      - name: 4. 节点维护后健康自检 (shell)
+        type: shell
+        args:
+          command: "cat /tmp/node_cache/status"
+        register: node_status
+        changed_when: 'false'
+
+      - name: 5. 断言当前节点维护自检正常 (assert)
+        type: assert
+        args:
+          that:
+            - "node_status.stdout.contains('OK')"
+          success_msg: "当前节点轮转维护与自检合格"
+
+      - name: 6. 节点后置收尾：解除隔离标记并上线 (file)
+        type: file
+        args:
+          path: /tmp/node_draining.flag
+          state: absent
+
+      - name: 7. 打印节点恢复生产通知 (debug)
+        type: debug
+        args:
+          msg: "【维护完成】主机 {{ inventory_hostname }} 滚动维护完毕，事务号 {{ cluster_maintenance_id }}，已安全归队。"

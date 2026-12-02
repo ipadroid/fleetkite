@@ -1,0 +1,17 @@
+# 合并测试机连接配置后运行。锁文件需要包含 fleetkite/service-health。
+plays:
+  - name: 检查 Linux 系统服务
+    hosts: all
+    tasks:
+      - name: 汇总服务健康状态
+        type: fleetkite/service-health
+        args:
+          checks:
+            - unit: systemd-journald.service
+              active_state: active
+            - unit: node-exporter.service
+              presence: optional
+              active_state: active
+              unit_file_state: enabled
+        register: service_health
+        failed_when: "service_health.healthy == false"

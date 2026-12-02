@@ -1,0 +1,15 @@
+# 传入 -tags selected：只应运行第一项；不加过滤则两项都运行。
+plays:
+  - name: CLI 标签过滤
+    hosts: all
+    tasks:
+      - name: 选中的任务
+        type: shell
+        tags: [selected]
+        args:
+          command: printf selected-task-ran
+      - name: 未选中的任务
+        type: shell
+        tags: [other]
+        args:
+          command: printf other-task-ran

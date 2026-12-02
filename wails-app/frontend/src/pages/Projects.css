@@ -1,0 +1,17 @@
+.projects {
+  padding: 20px;
+}
+
+.project-modal {
+  width: 500px;
+}
+
+.form-group textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  font-size: 14px;
+  resize: vertical;
+  font-family: inherit;
+}

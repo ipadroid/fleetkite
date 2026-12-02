@@ -1,0 +1,52 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/cloudflare-dns
+version: 1.0.0
+title: Cloudflare DNS Record Manager
+description: Declaratively manage Cloudflare DNS records with minimal-privilege GET/PATCH endpoints, idempotency checks, and sensitive token protection.
+runtime: {type: goja, entry: index.js}
+permissions: [http.request]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [token, recordID, address]
+  properties:
+    token:
+      type: string
+      minLength: 1
+      x-sensitive: true
+      description: Cloudflare API token authorized for Zone DNS editing.
+    recordID:
+      type: string
+      minLength: 1
+      pattern: '^[a-f0-9]{32}$'
+      description: Target Cloudflare DNS record 32-character hexadecimal ID.
+    address:
+      type: string
+      minLength: 1
+      description: Desired DNS record IP address or target host.
+    type:
+      type: string
+      enum: [A, AAAA, CNAME]
+      default: A
+      description: DNS record type.
+    proxied:
+      type: boolean
+      description: Optional proxy status through Cloudflare edge network.
+    lookupEndpoint:
+      type: string
+      pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'
+      default: lookup
+      description: Endpoint alias for GET query.
+    updateEndpoint:
+      type: string
+      pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'
+      default: update
+      description: Endpoint alias for PATCH mutation.
+examples:
+  - name: Update DNS A record
+    args:
+      token: "SECRET_CF_TOKEN"
+      recordID: "023e105f4ecef8ad9ca31a8372d0c353"
+      address: "192.0.2.1"
+      type: A

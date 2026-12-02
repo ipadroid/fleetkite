@@ -1,0 +1,72 @@
+apiVersion: fleetkite.io/v1
+kind: Plugin
+id: fleetkite/service-health
+version: 0.1.0
+title: 多服务健康检查
+description: 批量核对 systemd 服务是否存在、运行状态和启用策略，生成可供后续任务判断的报告。
+runtime:
+  type: goja
+  entry: index.js
+permissions:
+  - service.status
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [checks]
+  properties:
+    on_mismatch:
+      type: string
+      title: 发现异常时
+      description: report 返回完整报告。fail 让任务失败并在错误中列出异常摘要。
+      enum: [report, fail]
+      default: report
+    checks:
+      type: array
+      title: 服务检查清单
+      description: 每台目标主机按顺序查询 1 至 24 个不同的服务。
+      minItems: 1
+      maxItems: 24
+      items:
+        type: object
+        additionalProperties: false
+        required: [unit]
+        properties:
+          unit:
+            type: string
+            description: 完整的 .service 单元名，可使用已实例化的模板名。
+            pattern: '^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,247}\.service$'
+          presence:
+            type: string
+            description: required 要求存在，optional 跳过缺失单元，absent 要求单元不存在。
+            enum: [required, optional, absent]
+            default: required
+          active_state:
+            type: string
+            description: 按 ActiveState 精确匹配，any 表示不检查运行状态。
+            enum: [any, active, inactive, failed, activating, deactivating, maintenance, reloading, refreshing]
+            default: active
+          unit_file_state:
+            type: string
+            description: 按 UnitFileState 精确匹配，any 表示不检查启用状态。
+            enum: [any, enabled, enabled-runtime, disabled, static, masked, masked-runtime, indirect, generated, transient, linked, linked-runtime, alias]
+            default: any
+        if:
+          required: [presence]
+          properties:
+            presence:
+              const: absent
+        then:
+          not:
+            anyOf:
+              - required: [active_state]
+              - required: [unit_file_state]
+examples:
+  - name: 核对 journald 和可选监控服务
+    args:
+      checks:
+        - unit: systemd-journald.service
+          active_state: active
+        - unit: node-exporter.service
+          presence: optional
+          active_state: active
+          unit_file_state: enabled

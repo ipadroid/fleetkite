@@ -1,0 +1,25 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/ufw
+version: 1.0.0
+title: UFW Firewall Port Manager
+description: Inspect and configure UFW firewall port rules using approved profiles and exact numeric ports and protocols.
+runtime: {type: goja, entry: index.js}
+permissions: [cmd.query, cmd.change]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [port, protocol]
+  properties:
+    port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      description: Exact numeric TCP/UDP port number.
+    protocol:
+      type: string
+      enum: [tcp, udp]
+      description: Network protocol for the port rule.
+examples:
+  - name: Allow HTTPS port 8443/tcp in UFW
+    args: {port: 8443, protocol: tcp}

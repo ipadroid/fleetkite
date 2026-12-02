@@ -1,0 +1,90 @@
+# 需要 root 和 systemd；只操作唯一前缀的临时 sleep 服务。
+- name: 检查 systemd 并保留临时 unit 所有权
+  type: shell
+  args:
+    command: test -d /run/systemd/system && test -x /usr/bin/sleep && test ! -e "/etc/systemd/system/{{test_name}}.service"
+      && touch "{{test_dir}}/owned-service"
+- name: 创建本轮独立的 unit
+  type: shell
+  args:
+    command: |
+      cat > "/etc/systemd/system/{{test_name}}.service" <<'UNIT'
+      [Unit]
+      Description=FleetKite disposable CLI test
+      [Service]
+      Type=simple
+      ExecStart=/usr/bin/sleep infinity
+      [Install]
+      WantedBy=multi-user.target
+      UNIT
+- name: systemd 启动并重载
+  type: systemd
+  args:
+    name: '{{test_name}}.service'
+    state: started
+    daemon_reload: true
+- name: 重复启动
+  type: systemd
+  args:
+    name: '{{test_name}}.service'
+    state: started
+  register: systemd_again
+- name: systemd 幂等
+  type: assert
+  args:
+    that:
+    - systemd_again.status == 'ok'
+- name: 启用服务
+  type: systemd
+  args:
+    name: '{{test_name}}.service'
+    enabled: true
+- name: 验证 enabled
+  type: shell
+  args:
+    command: test "$(systemctl is-enabled "{{test_name}}.service")" = enabled
+- name: 禁用服务
+  type: systemd
+  args:
+    name: '{{test_name}}.service'
+    enabled: false
+- name: 重启服务
+  type: systemd
+  args:
+    name: '{{test_name}}.service'
+    state: restarted
+- name: service 停止
+  type: service
+  args:
+    name: '{{test_name}}.service'
+    state: stopped
+- name: 验证已停止
+  type: shell
+  args:
+    command: test "$(systemctl is-active "{{test_name}}.service")" = inactive
+- name: service 启动
+  type: service
+  args:
+    name: '{{test_name}}.service'
+    state: started
+- name: 重复 service 启动
+  type: service
+  args:
+    name: '{{test_name}}.service'
+    state: started
+  register: service_again
+- name: service 幂等
+  type: assert
+  args:
+    that:
+    - service_again.status == 'ok'
+- name: service 布尔 enabled
+  type: service
+  args:
+    name: '{{test_name}}.service'
+    enabled: true
+- name: 验证 service 运行且启用
+  type: shell
+  args:
+    command: test "$(systemctl is-active "{{test_name}}.service")" = active && test "$(systemctl is-enabled "{{test_name}}.service")"
+      = enabled

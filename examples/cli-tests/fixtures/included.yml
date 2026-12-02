@@ -1,0 +1,4 @@
+- name: 嵌套 include_tasks 相对路径
+  type: shell
+  args:
+    command: printf included > "{{test_dir}}/included"

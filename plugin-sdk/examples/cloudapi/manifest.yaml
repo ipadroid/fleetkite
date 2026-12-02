@@ -1,0 +1,20 @@
+apiVersion: fleetkite.io/v2
+kind: Plugin
+id: fleetkite/wasm-cloudapi
+version: 1.0.0
+title: Wasm cloud HTTP client
+description: Send a controlled DNS record patch through SDK http.RoundTripper
+runtime: {type: wasm-wasi, entry: plugin.wasm}
+permissions: [http.request]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [alias, record_id, address]
+  properties:
+    alias: {type: string, minLength: 1}
+    record_id: {type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$'}
+    address: {type: string, minLength: 1}
+    token: {type: string, x-sensitive: true, x-ui: {widget: password}}
+examples:
+  - name: Patch a record
+    args: {alias: record, record_id: example-record, address: 192.0.2.15}

@@ -1,0 +1,133 @@
+.project-run-dialog {
+  box-sizing: border-box;
+  max-width: calc(100% - 24px);
+  padding: 16px 20px;
+}
+
+.project-run-dialog .modal-header {
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.project-run-dialog .modal-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-run-dialog .modal-title span {
+  color: var(--text-muted, #64748b);
+  font-size: 13px;
+  align-self: center;
+}
+
+.project-run-dialog .modal-close {
+  flex: none;
+}
+
+.project-run-body {
+  display: grid;
+  gap: 10px;
+}
+
+.project-run-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.project-run-modes label,
+.project-run-tag-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.project-run-dialog .form-label {
+  margin-bottom: 4px;
+}
+
+.project-run-dialog .form-input {
+  box-sizing: border-box;
+  padding: 6px 9px;
+}
+
+.project-run-dialog small {
+  color: var(--text-muted, #64748b);
+  font-size: 11px;
+}
+
+.project-run-dialog textarea {
+  resize: vertical;
+}
+
+.project-run-tag-field {
+  position: relative;
+}
+
+.project-run-tag-trigger {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 5px;
+  text-align: left;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.project-run-tag-trigger span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-run-tag-dropdown {
+  position: absolute;
+  z-index: 2;
+  inset: calc(100% + 4px) 0 auto;
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: 8px;
+  padding: 6px;
+  background: #fff;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.13);
+}
+
+.project-run-tag-options {
+  max-height: min(142px, 22vh);
+  overflow-y: auto;
+}
+
+.project-run-tag-option {
+  align-items: start;
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+
+.project-run-tag-option:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.project-run-custom-tag {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.project-run-custom-tag input {
+  min-width: 0;
+}
+
+.project-run-custom-tag button {
+  flex: none;
+}
+
+.project-run-dialog .form-actions {
+  margin-top: 0;
+  padding-top: 8px;
+}

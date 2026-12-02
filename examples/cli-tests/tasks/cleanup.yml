@@ -1,0 +1,50 @@
+# full.yml 的 always 调用；只清理带本轮 OWNER 标记的唯一资源。
+- name: 清理本轮目录、服务、账号、软件包和容器
+  type: shell
+  args:
+    command: |
+      set -eu
+      base="{{test_dir}}"
+      name="{{test_name}}"
+      case "$base" in /tmp/ma_cli_????????) ;; *) echo "拒绝非测试目录" >&2; exit 1;; esac
+      test "$(basename "$base")" = "$name"
+      test ! -L "$base"
+      case "$(cat "$base/OWNER")" in fleetkite-cli-fixture) ;; *) exit 1;; esac
+      # 尽量执行全部清理；任一关键清理失败时保留目录和标记，方便重跑。
+      failed=0
+      if test -f "$base/web_fixture.py"; then python3 "$base/web_fixture.py" stop "$base" || failed=1; fi
+      if test -f "$base/owned-service"; then
+        if test -e "/etc/systemd/system/$name.service"; then
+          systemctl daemon-reload || failed=1
+          systemctl stop "$name.service" || failed=1
+          systemctl disable "$name.service" || failed=1
+          if test "$failed" = 0; then rm -f -- "/etc/systemd/system/$name.service" || failed=1; fi
+        fi
+        systemctl reset-failed "$name.service" 2>/dev/null || true
+        systemctl daemon-reload || failed=1
+      fi
+      if test -f "$base/owned-user"; then
+        if id "$name" >/dev/null 2>&1; then
+          crontab -u "$name" -r 2>/dev/null || true
+          userdel "$name" || failed=1
+        fi
+        if getent group "$name" >/dev/null 2>&1; then groupdel "$name" || failed=1; fi
+        rm -f -- "/var/spool/mail/$name" "/var/mail/$name" "/var/spool/cron/$name" "/var/spool/cron/crontabs/$name" || failed=1
+      fi
+      for engine in docker podman; do
+        if test -f "$base/owned-$engine"; then
+          if "$engine" info >/dev/null 2>&1; then
+            if "$engine" inspect "$name-$engine" >/dev/null 2>&1; then "$engine" rm -f "$name-$engine" || failed=1; fi
+          else
+            failed=1
+          fi
+        fi
+      done
+      if test -f "$base/owned-apt"; then
+        package=$(cat "$base/owned-apt")
+        expected=$(printf "%s" "$name" | tr "_A-Z" "-a-z")
+        test "$package" = "$expected"
+        if dpkg -s "$package" >/dev/null 2>&1; then apt-get remove -y "$package" || failed=1; fi
+      fi
+      test "$failed" = 0
+      rm -rf -- "$base"

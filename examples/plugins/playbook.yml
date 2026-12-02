@@ -1,0 +1,48 @@
+# Merge a private, strictly verified SSH profile with this playbook.
+# Pin both plugins next to the resulting playbook before running it.
+vars:
+  text_path: hello.txt
+  expected_action: ""
+  expected_applied: false
+  desired_text: "FleetKite plugin regression\n"
+plays:
+  - name: FleetKite v1 plugin regression
+    hosts: all
+    tasks:
+      - name: Read journald state
+        type: fleetkite/service-status
+        args:
+          unit: systemd-journald.service
+        register: journald
+      - name: Confirm journald state
+        type: assert
+        args:
+          that:
+            - journald.exists == true
+            - journald.loadState == 'loaded'
+            - journald.activeState == 'active'
+      - name: Read missing service state
+        type: fleetkite/service-status
+        args:
+          unit: fleetkite-no-such-service-user-qa.service
+        register: missing
+      - name: Confirm missing service state
+        type: assert
+        args:
+          that:
+            - missing.exists == false
+            - missing.loadState == 'not-found'
+      - name: Manage test text
+        type: fleetkite/test-text-file
+        args:
+          root: test
+          path: "{{ text_path }}"
+          content: "{{ desired_text }}"
+        register: managed
+      - name: Confirm check, apply or repeat result
+        type: assert
+        when: expected_action != ''
+        args:
+          that:
+            - managed.action == expected_action
+            - managed.applied == expected_applied

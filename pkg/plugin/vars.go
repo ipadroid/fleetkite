@@ -1,0 +1,584 @@
+package plugin
+
+import (
+	"crypto/sha256"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/ipadroid/fleetkite/pkg/util"
+)
+
+// defaultSensitiveKeys are the built-in sensitive key patterns
+var defaultSensitiveKeys = map[string]bool{
+	"password":      true,
+	"root_password": true,
+	"secret":        true,
+	"api_key":       true,
+	"token":         true,
+	"private_key":   true,
+	"auth":          true,
+}
+
+// defaultSensitivePatterns are built-in substring patterns
+var defaultSensitivePatterns = []string{
+	"password", "secret", "token", "key", "auth", "credential", "passphrase", "cookie",
+}
+
+// Mutable sensitive keys and patterns (can be extended via config)
+var (
+	sensitiveKeysMutex sync.RWMutex
+	sensitiveKeysMap   = make(map[string]bool)
+	sensitivePatterns  []string
+)
+
+func init() {
+	// Initialize with defaults
+	for k, v := range defaultSensitiveKeys {
+		sensitiveKeysMap[k] = v
+	}
+	sensitivePatterns = make([]string, len(defaultSensitivePatterns))
+	copy(sensitivePatterns, defaultSensitivePatterns)
+}
+
+// ConfigureSensitiveKeys sets additional sensitive keywords from config
+// This extends the default sensitive keys and patterns, it does not replace them
+func ConfigureSensitiveKeys(keywords, patterns []string) {
+	sensitiveKeysMutex.Lock()
+	defer sensitiveKeysMutex.Unlock()
+
+	for _, k := range keywords {
+		sensitiveKeysMap[strings.ToLower(k)] = true
+	}
+	sensitivePatterns = append(sensitivePatterns, patterns...)
+}
+
+// GetSensitiveKeys returns a copy of current sensitive keys (for testing)
+func GetSensitiveKeys() map[string]bool {
+	sensitiveKeysMutex.RLock()
+	defer sensitiveKeysMutex.RUnlock()
+	result := make(map[string]bool)
+	for k, v := range sensitiveKeysMap {
+		result[k] = v
+	}
+	return result
+}
+
+// GetSensitivePatterns returns a copy of current sensitive patterns (for testing)
+func GetSensitivePatterns() []string {
+	sensitiveKeysMutex.RLock()
+	defer sensitiveKeysMutex.RUnlock()
+	result := make([]string, len(sensitivePatterns))
+	copy(result, sensitivePatterns)
+	return result
+}
+
+// VariableStore holds the facts and custom variables for a server
+type VariableStore struct {
+	mu     sync.RWMutex
+	vars   map[string]interface{}
+	writes *variableWrites
+
+	vaultMu     sync.Mutex
+	vaultKey    [sha256.Size]byte
+	vaultValues map[string]string
+}
+
+type variableWrites struct {
+	keys map[string]struct{}
+}
+
+// NewVariableStore creates a new empty variable store
+func NewVariableStore() *VariableStore {
+	return &VariableStore{
+		vars: make(map[string]interface{}),
+	}
+}
+
+// decryptVault retains a bounded set of successful decryptions for this store's
+// lifetime. The plaintext never enters the raw variable map.
+func (vs *VariableStore) decryptVault(value, password string) (string, error) {
+	digest := sha256.Sum256([]byte(password))
+	vs.vaultMu.Lock()
+	defer vs.vaultMu.Unlock()
+	if vs.vaultValues == nil || vs.vaultKey != digest {
+		vs.vaultKey = digest
+		vs.vaultValues = make(map[string]string)
+	}
+	if plaintext, ok := vs.vaultValues[value]; ok {
+		return plaintext, nil
+	}
+	plaintext, err := util.Decrypt(value, password)
+	if err == nil && len(vs.vaultValues) < 64 {
+		vs.vaultValues[value] = plaintext
+	}
+	return plaintext, err
+}
+
+// Set adds or updates a variable
+func (vs *VariableStore) Set(name string, value interface{}) {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	vs.vars[name] = value
+	if vs.writes != nil {
+		vs.writes.keys[name] = struct{}{}
+	}
+}
+
+// CaptureWrites returns the raw bindings written by one execution in this
+// store. Captures on a host may nest and must be completed in stack order.
+func (vs *VariableStore) CaptureWrites() func() map[string]any {
+	vs.mu.Lock()
+	parent := vs.writes
+	current := &variableWrites{keys: make(map[string]struct{})}
+	vs.writes = current
+	vs.mu.Unlock()
+	return func() map[string]any {
+		vs.mu.Lock()
+		defer vs.mu.Unlock()
+		vs.writes = parent
+		writes := make(map[string]any, len(current.keys))
+		for key := range current.keys {
+			if value, exists := vs.vars[key]; exists {
+				writes[key] = value
+				if parent != nil {
+					parent.keys[key] = struct{}{}
+				}
+			}
+		}
+		return writes
+	}
+}
+
+// Get retrieves a variable, returns empty string if not found or if it's a sensitive key.
+// Automatically decrypts if it's a vault value.
+// Supports nested access like "result.stdout_lines[0]" or "result.data.value"
+func (vs *VariableStore) Get(name string) interface{} {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+
+	// Handle nested access (e.g., "result.stdout_lines[0]" or "result.data.value")
+	if strings.Contains(name, ".") || strings.Contains(name, "[") {
+		return vs.getNested(name)
+	}
+
+	val := vs.vars[name]
+
+	// Return empty string for non-existent variables
+	if val == nil {
+		return ""
+	}
+
+	// Check if this is an exact match for a sensitive key (case-insensitive)
+	if isExactSensitiveKey(name) {
+		return ""
+	}
+
+	if str, ok := val.(string); ok && util.IsVaultValue(str) {
+		pass := util.VaultPassword()
+		if decrypted, err := vs.decryptVault(str, pass); err == nil {
+			return decrypted
+		}
+	}
+	return val
+}
+
+// getNested handles nested variable access like "result.stdout_lines[0]" or "result.data.value"
+func (vs *VariableStore) getNested(path string) interface{} {
+	parts := vs.parsePath(path)
+	if len(parts) == 0 {
+		return ""
+	}
+
+	// Get the root variable
+	root := parts[0]
+	val := vs.vars[root]
+	if val == nil {
+		return ""
+	}
+
+	// Traverse the nested path
+	current := val
+	for i := 1; i < len(parts); i++ {
+		part := parts[i]
+
+		// Handle array index access (e.g., "[0]")
+		if strings.HasPrefix(part, "[") && strings.HasSuffix(part, "]") {
+			indexStr := strings.Trim(part, "[]")
+			index, err := strconv.Atoi(indexStr)
+			if err != nil {
+				return ""
+			}
+
+			// Check if current is a slice
+			if slice, ok := current.([]interface{}); ok {
+				if index >= 0 && index < len(slice) {
+					current = slice[index]
+					continue
+				}
+			}
+			return ""
+		}
+
+		// Handle map key access
+		if m, ok := current.(map[string]interface{}); ok {
+			current = m[part]
+			if current == nil {
+				return ""
+			}
+			continue
+		}
+
+		// Handle struct field access using reflection
+		current = getStructField(current, part)
+		if current == nil {
+			return ""
+		}
+	}
+
+	// Check if final value is vault encrypted
+	if str, ok := current.(string); ok && util.IsVaultValue(str) {
+		pass := util.VaultPassword()
+		if decrypted, err := vs.decryptVault(str, pass); err == nil {
+			return decrypted
+		}
+	}
+
+	return current
+}
+
+// getStructField uses reflection to get a field from a struct
+func getStructField(obj interface{}, fieldName string) interface{} {
+	// Use reflection to get struct field
+	// This is a simplified implementation that handles common Result struct
+	// For more complex cases, we'd need full reflection support
+
+	switch v := obj.(type) {
+	case Result:
+		switch fieldName {
+		case "status":
+			return v.Status
+		case "msg":
+			return v.Msg
+		case "data":
+			return v.Data
+		default:
+			// Check if it's a key in the Data map
+			if v.Data != nil {
+				if val, ok := v.Data[fieldName]; ok {
+					return val
+				}
+			}
+			// Check for array access like stdout_lines[0]
+			if strings.Contains(fieldName, "[") {
+				// Handle array access on Data
+				parts := strings.SplitN(fieldName, "[", 2)
+				if len(parts) == 2 {
+					key := parts[0]
+					indexStr := strings.TrimSuffix(parts[1], "]")
+					if idx, err := strconv.Atoi(indexStr); err == nil {
+						if arr, ok := v.Data[key].([]interface{}); ok {
+							if idx >= 0 && idx < len(arr) {
+								return arr[idx]
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback: try to use reflection for generic structs
+	// This handles the basic case where we need to access exported fields
+	return nil
+}
+
+// parsePath parses a nested path like "result.stdout_lines[0]" into ["result", "stdout_lines", "[0]"]
+func (vs *VariableStore) parsePath(path string) []string {
+	var parts []string
+	var current strings.Builder
+
+	i := 0
+	for i < len(path) {
+		ch := path[i]
+
+		if ch == '.' {
+			if current.Len() > 0 {
+				parts = append(parts, current.String())
+				current.Reset()
+			}
+		} else if ch == '[' {
+			// Start of array index
+			if current.Len() > 0 {
+				parts = append(parts, current.String())
+				current.Reset()
+			}
+			// Read until closing bracket
+			for i < len(path) && path[i] != ']' {
+				current.WriteByte(path[i])
+				i++
+			}
+			if i < len(path) {
+				current.WriteByte(path[i]) // Add closing bracket
+				parts = append(parts, current.String())
+				current.Reset()
+			}
+		} else {
+			current.WriteByte(ch)
+		}
+		i++
+	}
+
+	if current.Len() > 0 {
+		parts = append(parts, current.String())
+	}
+
+	return parts
+}
+
+// GetAll returns a copy of all variables, automatically decrypting any vault values.
+func (vs *VariableStore) GetAll() map[string]interface{} {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+	copy := make(map[string]interface{})
+	pass := util.VaultPassword()
+
+	for k, v := range vs.vars {
+		if str, ok := v.(string); ok && util.IsVaultValue(str) {
+			if decrypted, err := vs.decryptVault(str, pass); err == nil {
+				copy[k] = decrypted
+				continue
+			}
+		}
+		copy[k] = v
+	}
+	return copy
+}
+
+// Delete removes a variable from the store
+func (vs *VariableStore) Delete(name string) {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	delete(vs.vars, name)
+}
+
+// Preserve records the raw bindings for temporary overrides. Call the returned
+// function when the scope exits to restore values and remove formerly absent keys.
+func (vs *VariableStore) Preserve(names ...string) func() {
+	vs.mu.RLock()
+	saved := make(map[string]any, len(names))
+	tracker := vs.writes
+	var alreadyWritten map[string]bool
+	if tracker != nil {
+		alreadyWritten = make(map[string]bool, len(names))
+	}
+	for _, name := range names {
+		if value, ok := vs.vars[name]; ok {
+			saved[name] = value
+		}
+		if tracker != nil {
+			_, alreadyWritten[name] = tracker.keys[name]
+		}
+	}
+	vs.mu.RUnlock()
+	return func() {
+		vs.mu.Lock()
+		defer vs.mu.Unlock()
+		for _, name := range names {
+			if value, ok := saved[name]; ok {
+				vs.vars[name] = value
+			} else {
+				delete(vs.vars, name)
+			}
+			if tracker != nil && !alreadyWritten[name] {
+				delete(tracker.keys, name)
+			}
+		}
+	}
+}
+
+// GetAllForLogging returns a copy of all variables with sensitive data masked
+func (vs *VariableStore) GetAllForLogging() map[string]interface{} {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+
+	copy := make(map[string]interface{})
+	for k, v := range vs.vars {
+		if isSensitiveKey(k) {
+			copy[k] = "***MASKED***"
+		} else {
+			copy[k] = v
+		}
+	}
+	return copy
+}
+
+// GetAllForTemplate returns variables for template rendering, with sensitive values masked
+func (vs *VariableStore) GetAllForTemplate() map[string]interface{} {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+
+	copy := make(map[string]interface{})
+	pass := util.VaultPassword()
+
+	for k, v := range vs.vars {
+		// Check if it's a vault value
+		if str, ok := v.(string); ok && util.IsVaultValue(str) {
+			if decrypted, err := vs.decryptVault(str, pass); err == nil {
+				// Even decrypted, mask it for template rendering
+				if isSensitiveKey(k) {
+					copy[k] = "***MASKED***"
+				} else {
+					copy[k] = decrypted
+				}
+				continue
+			}
+		}
+
+		// Mask sensitive keys even if not vaulted
+		if isSensitiveKey(k) {
+			copy[k] = "***MASKED***"
+		} else {
+			copy[k] = v
+		}
+	}
+	return copy
+}
+
+// GetAllForGoTemplate also masks nested variables because Go templates can
+// serialize complete objects without going through the legacy resolver.
+func (vs *VariableStore) GetAllForGoTemplate() map[string]any {
+	values := vs.GetAllForTemplate()
+	return maskTemplateMap(values)
+}
+
+func maskTemplateMap(values map[string]any) map[string]any {
+	masked := make(map[string]any, len(values))
+	for key, value := range values {
+		if isSensitiveKey(key) {
+			masked[key] = "***MASKED***"
+		} else {
+			masked[key] = maskTemplateValue(value)
+		}
+	}
+	return masked
+}
+
+func maskTemplateValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		return maskTemplateMap(v)
+	case []any:
+		values := make([]any, len(v))
+		for i, item := range v {
+			values[i] = maskTemplateValue(item)
+		}
+		return values
+	case string:
+		if util.IsVaultValue(v) {
+			return "***MASKED***"
+		}
+	}
+	return value
+}
+
+// GetSensitive retrieves a sensitive variable's raw value
+// Returns the value and true if found, empty string and false otherwise
+func (vs *VariableStore) GetSensitive(name string) (string, bool) {
+	vs.mu.RLock()
+	defer vs.mu.RUnlock()
+
+	val, ok := vs.vars[name]
+	if !ok {
+		return "", false
+	}
+
+	// Handle vault values
+	if str, ok := val.(string); ok && util.IsVaultValue(str) {
+		pass := util.VaultPassword()
+		if decrypted, err := vs.decryptVault(str, pass); err == nil {
+			return decrypted, true
+		}
+	}
+
+	// Handle plain string values
+	if str, ok := val.(string); ok {
+		return str, true
+	}
+
+	return "", false
+}
+
+// SetSensitive adds a sensitive variable (automatically masks in logs)
+func (vs *VariableStore) SetSensitive(name string, value interface{}) {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	vs.vars[name] = value
+}
+
+// MergeVars merges variables from a map into the store
+func (vs *VariableStore) MergeVars(newVars map[string]interface{}) {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	for k, v := range newVars {
+		vs.vars[k] = v
+		if vs.writes != nil {
+			vs.writes.keys[k] = struct{}{}
+		}
+	}
+}
+
+// IsSensitiveKey reports whether outputs named key require redaction.
+func IsSensitiveKey(key string) bool { return isSensitiveKey(key) }
+
+// isSensitiveKey checks if a variable name indicates sensitive data
+// This is used for GetAllForTemplate, GetAllForLogging, and masking
+func isSensitiveKey(name string) bool {
+	name = strings.ToLower(name)
+
+	sensitiveKeysMutex.RLock()
+	defer sensitiveKeysMutex.RUnlock()
+
+	// Check sensitive keys (exact match)
+	if sensitiveKeysMap[name] {
+		return true
+	}
+
+	// Check for sensitive patterns (substring match)
+	for _, word := range sensitivePatterns {
+		if strings.Contains(name, word) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isExactSensitiveKey checks if a variable name matches a sensitive key
+// Uses case-insensitive matching for predefined sensitive keys
+// This is used for Get() to block sensitive values
+func isExactSensitiveKey(name string) bool {
+	sensitiveKeysMutex.RLock()
+	defer sensitiveKeysMutex.RUnlock()
+
+	// Check exact match first (for performance)
+	if sensitiveKeysMap[name] {
+		return true
+	}
+	// Check lowercase match for predefined keys
+	lowerName := strings.ToLower(name)
+	if sensitiveKeysMap[lowerName] {
+		return true
+	}
+	return false
+}
+
+// MaskSensitiveData masks sensitive data based on key name
+// If the key indicates sensitive data, returns "***MASKED***"
+// Otherwise returns the value unchanged
+func MaskSensitiveData(key string, value string) string {
+	if isSensitiveKey(key) {
+		return "***MASKED***"
+	}
+	return value
+}

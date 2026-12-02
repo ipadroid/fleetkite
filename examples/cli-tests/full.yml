@@ -1,0 +1,118 @@
+# 运行方式见 README.md。连接配置由 cli-example-runner 合并到此文件。
+# 一个 play 内共享 set_fact；分组开关在 connection.local.yml 的 vars 中设置。
+concurrency: 1
+vars:
+  enable_core: true
+  enable_files: true
+  enable_http: true
+  enable_accounts: false
+  enable_become: false
+  enable_services: false
+  enable_packages: false
+  enable_apt_install: false
+  enable_git: false
+  enable_docker: false
+  enable_podman: false
+  container_image: docker.io/library/nginx:latest
+  app_name: demo
+  app_port: 8123
+plays:
+- name: 可复用 CLI 功能回归
+  hosts: all
+  roles:
+  - reuse_smoke
+  tasks:
+  - name: 采集操作系统和硬件事实
+    type: setup
+    args: {}
+  - name: 事实与角色加载正确
+    type: assert
+    args:
+      that:
+      - fleetkite_processor_vcpus > 0
+      - fleetkite_memtotal_mb > 0
+      - fleetkite_os_family != ''
+      - role_marker == 'loaded'
+  - name: 创建本轮唯一的远端目录
+    type: shell
+    args:
+      command: mktemp -d /tmp/ma_cli_XXXXXXXX
+    register: runtime
+  - name: 保存测试目录
+    type: set_fact
+    args:
+      test_dir: '{{runtime.stdout | trim}}'
+  - name: 保存资源名前缀
+    type: set_fact
+    args:
+      test_name: '{{test_dir | basename}}'
+  - name: 设置访问权限和所有权标记
+    type: shell
+    args:
+      command: chmod 711 "{{test_dir}}" && printf "%s\n" fleetkite-cli-fixture > "{{test_dir}}/OWNER"
+  - name: 显示测试资源位置
+    type: debug
+    args:
+      var: test_dir
+  - name: 功能用例及最终清理
+    block:
+    - name: 核心执行流程
+      type: include_tasks
+      args:
+        file: tasks/core.yml
+      when: enable_core
+    - name: 文件插件与传输
+      type: include_tasks
+      args:
+        file: tasks/files.yml
+      when: enable_files
+    - name: 下载、端口等待和交互
+      type: include_tasks
+      args:
+        file: tasks/http.yml
+      when: enable_http
+    - name: 临时用户与计划任务
+      type: include_tasks
+      args:
+        file: tasks/accounts.yml
+      when: enable_accounts
+    - name: 临时 systemd 服务
+      type: include_tasks
+      args:
+        file: tasks/services.yml
+      when: enable_services
+    - name: 系统软件包查询
+      type: include_tasks
+      args:
+        file: tasks/packages.yml
+      when: enable_packages
+    - name: Debian 本地包安装移除
+      type: include_tasks
+      args:
+        file: tasks/apt-install.yml
+      when: enable_apt_install && fleetkite_os_family == 'Debian'
+    - name: 本地 Git 仓库生命周期
+      type: include_tasks
+      args:
+        file: tasks/git.yml
+      when: enable_git
+    - name: Docker 容器生命周期
+      type: include_tasks
+      args:
+        file: tasks/docker.yml
+      when: enable_docker
+    - name: Podman 容器生命周期
+      type: include_tasks
+      args:
+        file: tasks/podman.yml
+      when: enable_podman
+    always:
+    - name: 清理本轮远端资源
+      type: include_tasks
+      args:
+        file: tasks/cleanup.yml
+  handlers:
+  - name: 记录通知已经执行
+    type: debug
+    args:
+      msg: handler notification received

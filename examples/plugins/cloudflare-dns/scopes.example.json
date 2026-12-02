@@ -1,0 +1,16 @@
+{
+  "httpEndpoints": {
+    "lookup": {
+      "method": "GET",
+      "url": "https://api.cloudflare.com/client/v4/zones/EXAMPLE_ZONE_ID/dns_records",
+      "allowAuthorization": true,
+      "appendPathSegment": true
+    },
+    "update": {
+      "method": "PATCH",
+      "url": "https://api.cloudflare.com/client/v4/zones/EXAMPLE_ZONE_ID/dns_records",
+      "allowAuthorization": true,
+      "appendPathSegment": true
+    }
+  }
+}

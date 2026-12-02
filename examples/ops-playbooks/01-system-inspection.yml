@@ -1,0 +1,86 @@
+# ==============================================================================
+# 剧本 1：集群日常自动化巡检与指标评估
+# 适用场景：日常巡检、资源基线评估、合规性检查、状态汇总大盘
+# ==============================================================================
+global:
+  default_user: root
+  default_key_path: /Users/ipadroid/.ssh/id_rsa
+  strict_host_key_check: true
+  known_hosts_path: /Users/ipadroid/.ssh/known_hosts
+  timeout: 60s
+
+servers:
+  - ip: fleetkite-test-noble.orb.local
+    groups: [cluster_nodes, debian_nodes]
+  - ip: fleetkite-test-rocky.orb.local
+    groups: [cluster_nodes, redhat_nodes]
+
+plays:
+  - name: 生产主机健康度与系统指标深度巡检
+    hosts: cluster_nodes
+    vars:
+      min_memory_mb: 256
+      max_disk_usage_pct: 95
+      check_time: "2026-11-22"
+    tasks:
+      - name: 1. 采集受控主机全量系统事实 (setup)
+        type: setup
+
+      - name: 2. 验证操作系统家族合规性 (assert)
+        type: assert
+        args:
+          that:
+            - "fleetkite_os_family == 'Debian' || fleetkite_os_family == 'RedHat'"
+            - "fleetkite_memtotal_mb >= min_memory_mb"
+          success_msg: "操作系统与基础内存容量符合运行基线"
+          fail_msg: "系统环境不符合基线要求！"
+
+      - name: 3. 检查根分区磁盘剩余空间与使用率 (shell)
+        type: shell
+        args:
+          command: "df -k / | awk 'NR==2 {gsub(\"%\", \"\", $5); printf \"%s\", $5}'"
+        register: root_disk_pct
+        changed_when: 'false'
+
+      - name: 4. 采集系统 1/5/15 分钟负载 (shell)
+        type: shell
+        args:
+          command: "cat /proc/loadavg | awk '{printf \"%s %s %s\", $1, $2, $3}'"
+        register: sys_load
+        changed_when: 'false'
+
+      - name: 5. 采集当前系统运行进程总数 (shell)
+        type: shell
+        args:
+          command: "ps aux | wc -l | tr -d ' '"
+        register: proc_count
+        changed_when: 'false'
+
+      - name: 6. 验证根分区磁盘使用率在警戒线以下 (assert)
+        type: assert
+        args:
+          that:
+            - "int(root_disk_pct.stdout_lines[0]) < max_disk_usage_pct"
+          success_msg: "根分区磁盘空间充足"
+          fail_msg: "根分区磁盘空间占用过高，已触发警戒！"
+
+      - name: 7. 动态设置巡检评估结论事实 (set_fact)
+        type: set_fact
+        args:
+          health_status: "HEALTHY"
+          disk_usage: "{{ root_disk_pct.stdout | trim }}%"
+          load_avg: "{{ sys_load.stdout | trim }}"
+          total_processes: "{{ proc_count.stdout | trim }}"
+
+      - name: 8. 输出格式化巡检评估报告 (debug)
+        type: debug
+        args:
+          msg: >-
+            【巡检报表】主机: {{ inventory_hostname }} |
+            系统: {{ fleetkite_os_family }} (内核: {{ fleetkite_kernel }}) |
+            CPU核数: {{ fleetkite_processor_vcpus }} |
+            内存总计: {{ fleetkite_memtotal_mb }}MB (空闲: {{ fleetkite_memfree_mb }}MB) |
+            根分区使用率: {{ disk_usage }} |
+            系统负载: {{ load_avg }} |
+            运行进程数: {{ total_processes }} |
+            综合健康状态: {{ health_status }}

@@ -1,0 +1,15 @@
+# 只用于 -check；本配置没有依赖先前写入结果的断言。
+# 执行后 /tmp/ma_cli_check_shell 和 /tmp/ma_cli_check_directory 均不应被创建。
+plays:
+  - name: CLI dry-run 安全检查
+    hosts: all
+    tasks:
+      - name: shell 应跳过写操作
+        type: shell
+        args:
+          command: touch /tmp/ma_cli_check_shell
+      - name: file 应只预测变更
+        type: file
+        args:
+          path: /tmp/ma_cli_check_directory
+          state: directory

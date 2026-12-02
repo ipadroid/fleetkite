@@ -1,0 +1,67 @@
+.vault-settings.card {
+  max-width: 820px;
+  margin-top: 20px;
+  padding: 24px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.vault-settings-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.vault-settings-header > span {
+  padding: 6px 10px;
+  background: #fef3c7;
+  border-radius: 8px;
+  font-size: 20px;
+}
+
+.vault-settings h3 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 16px;
+}
+
+.vault-settings p {
+  margin: 4px 0 0;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.vault-settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-settings-row input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.vault-encrypt {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.vault-settings textarea {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  resize: vertical;
+}
+
+.vault-output {
+  margin-top: 12px;
+}
+
+.vault-output textarea {
+  font-family: monospace;
+}

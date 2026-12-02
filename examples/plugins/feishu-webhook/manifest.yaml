@@ -1,0 +1,33 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/feishu-webhook
+version: 1.0.0
+title: Feishu Webhook Notifier
+description: Send formatted text notifications to Feishu custom robot webhooks with optional HMAC-SHA256 signature verification.
+runtime: {type: goja, entry: index.js}
+permissions: [http.request]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [text]
+  properties:
+    endpoint:
+      type: string
+      pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'
+      description: Approved HTTP endpoint alias defined in scopes.
+      default: feishu
+    text:
+      type: string
+      minLength: 1
+      maxLength: 4096
+      description: Text message content to send to Feishu custom bot.
+    secret:
+      type: string
+      maxLength: 128
+      x-sensitive: true
+      description: Optional signature secret configured in Feishu robot security settings.
+examples:
+  - name: Send a plain notification
+    args: {endpoint: feishu, text: "Deployment completed successfully"}
+  - name: Send a notification with signature verification
+    args: {endpoint: feishu, text: "Release v1.2.0 deployed", secret: "SEC_EXAMPLE_KEY"}

@@ -1,0 +1,11 @@
+# 预期退出码 1。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：failed-when.yml
+  hosts: all
+  tasks:
+  - name: 成功命令被 failed_when 判为失败
+    type: shell
+    args:
+      command: 'true'
+    register: result
+    failed_when: result.rc == 0

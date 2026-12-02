@@ -1,0 +1,112 @@
+package main
+
+import (
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/ipadroid/fleetkite/sdk"
+	"github.com/ipadroid/fleetkite/sdk/securityaudit"
+)
+
+// TestOrbStackSecurityAuditReadOnly 在本机 OrbStack Linux 虚拟机（Ubuntu 24.04 与 Rocky Linux 10）上
+// 端到端验证 8 项固定只读安全体检、首次指纹核验、不可达主机容错与零远端写入。
+// 仅在显式设置 FLEETKITE_ORBSTACK_TEST=1 时执行。
+func TestOrbStackSecurityAuditReadOnly(t *testing.T) {
+	if os.Getenv("FLEETKITE_ORBSTACK_TEST") != "1" {
+		t.Skip("set FLEETKITE_ORBSTACK_TEST=1 to run OrbStack VM security audit integration checks")
+	}
+	user := os.Getenv("USER")
+	if user == "" {
+		user = "ipadroid"
+	}
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := ""
+	for _, candidate := range []string{"id_ed25519", "id_rsa", "id_ecdsa"} {
+		p := filepath.Join(realHome, ".ssh", candidate)
+		if _, statErr := os.Stat(p); statErr == nil {
+			keyPath = p
+			break
+		}
+	}
+	if keyPath == "" {
+		t.Skip("no local SSH private key found for OrbStack test")
+	}
+
+	isolatedHome := t.TempDir()
+	t.Setenv("HOME", isolatedHome)
+	t.Setenv("USERPROFILE", isolatedHome)
+
+	app, cleanup := setupTestApp(t)
+	defer cleanup()
+
+	nobleID, err := app.CreateHost(&sdk.Host{
+		Name: "fleetkite-test-noble", IP: "fleetkite-test-noble.orb.local", Port: 22,
+		AuthMode: "host", User: user, KeyPath: keyPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rockyID, err := app.CreateHost(&sdk.Host{
+		Name: "fleetkite-test-rocky", IP: "fleetkite-test-rocky.orb.local", Port: 22,
+		AuthMode: "host", User: user, KeyPath: keyPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checks, err := app.CheckReadOnlyInspectionHostKeys([]int64{nobleID, rockyID})
+	if err != nil {
+		t.Fatalf("CheckReadOnlyInspectionHostKeys failed: %v", err)
+	}
+	if len(checks) != 2 || checks[0].Status != "unknown" || checks[1].Status != "unknown" {
+		t.Fatalf("expected unknown host keys on clean known_hosts, got %+v", checks)
+	}
+	if err := app.TrustReadOnlyInspectionHostKeys([]sdk.AssetHostKeyTrustInput{
+		{HostID: checks[0].HostID, Fingerprint: checks[0].Fingerprint},
+		{HostID: checks[1].HostID, Fingerprint: checks[1].Fingerprint},
+	}); err != nil {
+		t.Fatalf("TrustReadOnlyInspectionHostKeys failed: %v", err)
+	}
+
+	closedLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, deadPortStr, _ := net.SplitHostPort(closedLn.Addr().String())
+	deadPort, _ := strconv.Atoi(deadPortStr)
+	_ = closedLn.Close()
+	deadID, err := app.CreateHost(&sdk.Host{
+		Name: "unreachable-node", IP: "127.0.0.1", Port: deadPort,
+		AuthMode: "host", User: user, KeyPath: keyPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := app.RunSecurityAudit([]int64{nobleID, rockyID, deadID})
+	if err != nil {
+		t.Fatalf("RunSecurityAudit failed: %v", err)
+	}
+	if report.TotalHosts != 3 || report.ScannedHosts != 2 || report.UnreachableHosts != 1 || report.Status != securityaudit.ReportStatusPartial {
+		t.Fatalf("unexpected OrbStack security audit summary: %+v", report)
+	}
+	for _, hr := range report.Hosts {
+		if hr.HostID == deadID {
+			if hr.Status != securityaudit.HostStatusUnreachable {
+				t.Fatalf("expected dead host unreachable, got %+v", hr)
+			}
+			continue
+		}
+		if hr.Status != securityaudit.HostStatusScanned || len(hr.Findings) != 8 {
+			t.Fatalf("expected 8 findings on scanned VM %s, got status=%s findings=%d err=%q", hr.Name, hr.Status, len(hr.Findings), hr.Error)
+		}
+		t.Logf("OrbStack VM %s (%s): score=%d grade=%s high=%d med=%d low=%d info=%d pass=%d",
+			hr.Name, hr.OS, hr.Score, hr.Grade, hr.HighCount, hr.MediumCount, hr.LowCount, hr.InfoCount, hr.PassCount)
+	}
+}

@@ -1,0 +1,9 @@
+{
+  "textRoots": [{
+    "target": {"address": "nginx.example.test", "port": 22, "user": "ops"},
+    "become": {"method": "sudo", "user": "root"},
+    "roots": {"sites": "/etc/nginx/fleetkite-sites"}
+  }],
+  "commandProfiles": ["nginx-site"],
+  "serviceUnits": {"nginx.service": ["reload"]}
+}

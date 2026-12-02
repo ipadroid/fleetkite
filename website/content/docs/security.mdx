@@ -1,0 +1,119 @@
+---
+title: 安全实践
+description: 主机密钥校验、传输防护边界、Vault 加密与插件治理。
+---
+
+FleetKite 的安全模型围绕四个边界展开：**你连的是谁**（主机密钥）、**你能写哪里**（传输防护）、**密钥怎么保管**（Vault）、**插件能做什么**（权限与作用域）。
+
+## 强制已知主机验证
+
+`strict_host_key_check` 默认为 `true`，不仅校验目标机器，而且**所有 `ProxyJump` 跳板机同样严格核验 `known_hosts`**（并禁止跳板机自动首次信任）。
+
+首次连接未知主机时，桌面端会展示 SHA-256 指纹供人工核对；CLI 则会直接失败并提示该指纹。核对无误后写入本机 `~/.ssh/known_hosts`（或 `global.known_hosts_path` 指定的路径）。
+
+已登记的主机密钥发生变化时，连接会被拒绝，需要通过服务器控制台核实后更新记录。
+
+## 传输防护边界
+
+- 所有远程 SFTP 上传与下载**默认拒绝路径穿越、拒绝非绝对远程路径**，且默认限制单文件体积不超过 `100 MiB`；
+- 单文件写入通过**临时 sibling + `Chmod` + `PosixRename`** 原子提交，避免半写入损坏线上配置；
+- 递归目录上传限制在工作区安全路径内（最多 4096 项，禁止任何符号链接和他人可写父目录）；
+- 生产环境建议配合配置 `global.transfer_security.allowed_directories` 限定可写入的远程根目录范围。
+
+```yaml
+global:
+  transfer_security:
+    allow_path_traversal: false
+    require_absolute: true
+    max_file_size: 104857600      # 100 MiB
+    allowed_directories:
+      - /etc/nginx/fleetkite-sites
+      - /opt/demoapp
+```
+
+## 凭据保护与 Vault
+
+### 自动脱敏
+
+FleetKite 自动识别两类敏感键：
+
+- **精确键名**：`password`、`root_password`、`secret`、`api_key`、`token`、`private_key`、`auth`（以及 `global.sensitive.keywords` 中配置的键名）；
+- **模糊子串**：变量名包含 `password`、`secret`、`token`、`key`、`auth`、`credential`、`passphrase`、`cookie`（以及 `global.sensitive.patterns`）。
+
+被识别的键在日志、错误消息与 `debug` 输出中替换为 `***MASKED***`；而在 `template`、`expect`、`transfer_file`、`http` 渲染目标文件或凭据头时，会在内存中取出 **Vault 解密后的真实明文**，并立即把该明文注册进日志脱敏器，防止日志与 Diff 意外回显。
+
+需要更严格的边界时，可以在任务上显式声明：
+
+```yaml
+- name: 修改含密钥的配置文件
+  type: template
+  no_log: true                  # 不写日志、不写 Diff、不进桌面明细
+  diff: false                   # 即使全局开了 --diff 也不展示差异
+  args:
+    src: templates/secret.conf.tmpl
+    dest: /etc/demoapp/secret.conf
+```
+
+### Vault 加解密
+
+```sh
+export FLEETKITE_VAULT_PASS="strong-passphrase"
+fleetkite vault encrypt "my-db-secret"
+# 输出形如 $FLEETKITEVAULT$eyJ2IjoidjIi...
+```
+
+把密文写进 `vars` 或 `servers[].password` 后即可照常运行，运行时由安全解析器在内存中解密。
+
+```yaml
+servers:
+  - ip: 192.0.2.10
+    user: ops
+    password: "$FLEETKITEVAULT$eyJ2IjoidjIi..."
+```
+
+桌面端在「全局配置 → FleetKite Vault」设置工作区口令后，生成的密文与 CLI **完全互通**。
+
+## 本地加密工作区
+
+- 主机资产、SSH 凭据、快捷指令、交互宏与工作区均在本地加密保存，无需注册账号、不强制云同步；
+- 「系统设置 → 数据与存储管理」可导出加密 `.fkbackup` 备份（包含数据库、加密密钥、快捷指令、宏、项目素材、角色、执行日志、终端录制及已安装插件与审批），在新设备恢复后一键切换工作区即可继续使用；
+- SSH 私钥与 `known_hosts` 仍由本机独立管理，不进入备份。
+
+## 插件治理闭环
+
+外置插件未经授权**绝不会**被执行。完整的安装、锁定、签名与审批流程见[外部插件](/docs/external-plugins#安全治理闭环安装锁定签名与本地审批)。
+
+核心原则：
+
+- **内容寻址安装** —— 插件以 SHA-256 摘要存入本地缓存，同一份内容在任何机器上都是同一份；
+- **项目锁定** —— `plugins.lock.json` 在项目目录中绑定插件版本与完整摘要；
+- **发布者签名（可选）** —— Ed25519 签名只核验发布者公钥指纹，不代替本机审批；
+- **本机显式审批** —— `trust.json` 记录该摘要与最小作用范围，可随时 `revoke`。
+
+每次版本升级（摘要变化）都必须重新 `lock` 与 `trust`，即使 `id` 与 `version` 字段没有变化。
+
+## 安全体检
+
+桌面端提供独立的「安全体检」工作台，对最多 32 台 Linux 主机执行 **8 项无 Agent 只读基线扫描**：
+
+1. SSH 配置与暴力破解态势
+2. 公网高危端口暴露
+3. 防火墙与 Fail2ban 状态
+4. 高权限账号盘点
+5. 可疑计划任务与进程
+6. 磁盘 / 内存 / 负载健康
+7. 待安装安全更新
+8. 基础安全配置项检查
+
+输出 0–100 健康评分与红 / 黄 / 蓝 / 绿风险单，并可导出离线 HTML 报告。
+
+针对高频风险项（SSH 加固、基础防火墙、Fail2ban），桌面端可一键生成**自带安全前置校验**的标准加固剧本并跳转到「剧本工作台」——剧本绝不静默修改线上配置，你通过「差异预检（`--check --diff`）」确认变更后再执行。
+
+<Callout title="体检只读，加固需确认">
+安全体检的全部采集脚本都是只读的，不在受控端安装任何常驻 Agent 或内核监控模块（eBPF / auditd）。加固剧本同样需要你显式执行并预检。
+</Callout>
+
+## 下一步
+
+- [CLI 与 MCP](/docs/cli) —— `vault` 子命令与退出码约定
+- [外部插件](/docs/external-plugins) —— 权限清单与作用域模型

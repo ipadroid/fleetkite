@@ -1,0 +1,27 @@
+# 复制为 connection.local.yml，填写真实连接信息；路径必须为绝对路径。
+# 若使用密码，可删除 default_key_path 并填写 default_password（推荐 vault 密文）。
+# vars 会覆盖 full.yml 默认值；系统修改类测试默认关闭。192.0.2.10 是文档示例地址。
+global:
+  default_user: root
+  default_key_path: /absolute/path/to/id_ed25519
+  strict_host_key_check: true
+  known_hosts_path: /absolute/path/to/known_hosts
+servers:
+- ip: 192.0.2.10
+  port: 22
+  groups:
+  - cli_test
+concurrency: 1
+vars:
+  enable_core: true
+  enable_files: true
+  enable_http: true
+  enable_accounts: false
+  enable_become: false
+  enable_services: false
+  enable_packages: false
+  enable_apt_install: false
+  enable_git: false
+  enable_docker: false
+  enable_podman: false
+  container_image: docker.io/library/nginx:latest

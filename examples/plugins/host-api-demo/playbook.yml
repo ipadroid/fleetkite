@@ -1,0 +1,20 @@
+global:
+  known_hosts_path: ~/.ssh/known_hosts
+  transfer_security:
+    allowed_directories: [/home/ops/fleetkite-demo]
+servers:
+  - ip: host.example.test
+    user: ops
+    key_path: ~/.ssh/id_rsa
+plays:
+  - name: Host API demonstration
+    hosts: all
+    tasks:
+      - name: Render configuration
+        type: fleetkite/host-api-demo
+        args: {root: demo, label: sample, notify: false}
+        register: managed
+      - name: Confirm rendered content and disk query
+        type: assert
+        args:
+          that: [managed.verified == true, managed.diskRead == true]

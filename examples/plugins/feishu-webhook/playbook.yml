@@ -1,0 +1,15 @@
+global:
+  known_hosts_path: ~/.ssh/known_hosts
+servers:
+  - ip: host.example.test
+    user: ops
+    key_path: ~/.ssh/id_rsa
+plays:
+  - name: Send deployment alert via Feishu
+    hosts: all
+    tasks:
+      - name: Post notification to Feishu
+        type: fleetkite/feishu-webhook
+        args:
+          endpoint: feishu
+          text: "Deployment completed successfully for target hosts."

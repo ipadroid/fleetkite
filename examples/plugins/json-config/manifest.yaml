@@ -1,0 +1,67 @@
+apiVersion: fleetkite.io/v1
+kind: Plugin
+id: fleetkite/json-config
+version: 0.1.0
+title: JSON 配置管理
+description: 在同一个已授权目录下，以可选的共享默认值生成和维护多份 JSON 配置。
+runtime:
+  type: goja
+  entry: index.js
+permissions:
+  - text.ensure
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [root, files]
+  properties:
+    root:
+      type: string
+      title: 授权目录别名
+      description: 本机为当前 SSH 主机、端口和用户批准的目录别名。
+      minLength: 1
+      maxLength: 128
+    defaults:
+      type: object
+      title: 共享默认值
+      description: 可选的 JSON 对象。每份文件的 document 会递归覆盖这些默认值。
+    indent:
+      type: integer
+      title: 每级缩进空格数
+      description: 缺省为 2。设置为 0 可生成紧凑的单行 JSON。
+      minimum: 0
+      maximum: 4
+    files:
+      type: array
+      title: 配置文件
+      description: 填写配置对象列表，每项包含相对路径 path 和 JSON 对象 document。
+      minItems: 1
+      maxItems: 16
+      items:
+        type: object
+        additionalProperties: false
+        required: [path, document]
+        properties:
+          path:
+            type: string
+            title: 相对文件路径
+            description: 所有父目录必须已存在。
+            minLength: 1
+            maxLength: 1024
+          document:
+            type: object
+            title: 文件配置
+            description: 当前文件的配置对象，显式 null、false 和空数组会覆盖默认值。
+examples:
+  - name: 生成 API 和后台任务的配置
+    args:
+      root: test
+      defaults:
+        logging: {format: json, level: info}
+      files:
+        - path: api.json
+          document:
+            http: {port: 8080}
+        - path: worker.json
+          document:
+            logging: {level: warn}
+            concurrency: 4

@@ -1,0 +1,59 @@
+# 显式开启 enable_apt_install 后，仅在 Debian 系统运行；需要 root 和 dpkg-deb。
+# 历史测试在隔离 Debian 容器内执行；本文件用于专用 Debian 测试机。
+- name: 为本轮生成唯一 Debian 包名
+  type: shell
+  args:
+    command: printf "%s" "{{test_name}}" | tr "_A-Z" "-a-z"
+  register: package_name
+- name: 记录包名
+  type: set_fact
+  args:
+    apt_fixture: '{{package_name.stdout}}'
+- name: 构建无依赖、无维护脚本的临时 deb
+  type: shell
+  args:
+    command: |
+      set -eu
+      command -v dpkg-deb
+      ! dpkg-query -W "{{apt_fixture}}" >/dev/null 2>&1
+      printf "%s" "{{apt_fixture}}" > "{{test_dir}}/owned-apt"
+      mkdir -p "{{test_dir}}/deb/DEBIAN" "{{test_dir}}/deb/usr/share/{{apt_fixture}}"
+      cat > "{{test_dir}}/deb/DEBIAN/control" <<'CONTROL'
+      Package: {{apt_fixture}}
+      Version: 1.0
+      Architecture: all
+      Maintainer: Mini Test <mini@example.invalid>
+      Description: disposable CLI integration fixture
+      CONTROL
+      printf fixture > "{{test_dir}}/deb/usr/share/{{apt_fixture}}/data"
+      dpkg-deb --build "{{test_dir}}/deb" "{{test_dir}}/fixture.deb"
+- name: apt 安装本地 deb
+  type: apt
+  args:
+    name: '{{test_dir}}/fixture.deb'
+    state: present
+    update_cache: 'no'
+- name: apt 重复查询
+  type: apt
+  args:
+    name: '{{apt_fixture}}'
+    state: present
+  register: apt_again
+- name: apt 安装后幂等
+  type: assert
+  args:
+    that:
+    - apt_again.status == 'ok'
+- name: 验证包内文件
+  type: shell
+  args:
+    command: test "$(cat "/usr/share/{{apt_fixture}}/data")" = fixture
+- name: apt 移除临时包
+  type: apt
+  args:
+    name: '{{apt_fixture}}'
+    state: absent
+- name: 确认包已移除
+  type: shell
+  args:
+    command: '! dpkg -s "{{apt_fixture}}" >/dev/null 2>&1'

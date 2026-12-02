@@ -1,0 +1,7 @@
+server {
+    listen 127.0.0.1:{{ .port }};
+    server_name {{ .name }};
+    location / {
+        return 204;
+    }
+}

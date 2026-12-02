@@ -1,0 +1,19 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/nginx-site
+version: 1.0.0
+title: Nginx loopback site
+description: Validate and atomically deploy a restricted loopback site and reload an approved unit.
+runtime: {type: goja, entry: index.js}
+permissions: [fs.manage, fs.become, cmd.validate, service.ensure]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [root, port, name]
+  properties:
+    root: {type: string}
+    port: {type: integer, minimum: 1024, maximum: 65535}
+    name: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$'}
+examples:
+  - name: Deploy a loopback health site
+    args: {root: sites, port: 18080, name: localhost}

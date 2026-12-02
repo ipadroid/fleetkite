@@ -1,0 +1,9 @@
+# 预期退出码 1。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：fail.yml
+  hosts: all
+  tasks:
+  - name: fail 必须使 CLI 失败
+    type: fail
+    args:
+      msg: intentional-negative-test

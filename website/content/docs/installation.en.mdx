@@ -1,0 +1,100 @@
+---
+title: Installation and Builds
+description: The three ways to install FleetKite and build it from source.
+---
+
+## Requirements
+
+| Component | Requirements |
+| --- | --- |
+| Desktop app | macOS / Windows / Linux; the desktop app uses the web view the system already provides (macOS WKWebView, Windows WebView2, Linux WebKitGTK) |
+| CLI controller | Go 1.25+ |
+| CLI managed host | A Linux host with OpenSSH enabled; file transfers need SFTP; privilege escalation and some plugins need the matching commands on the target (`sudo` / `su`, `stat`, `tar`, `systemctl`, `dpkg` / `rpm`, …) |
+| Building the desktop app from source | Go 1.25+, Node.js 22+, the Wails v2 CLI |
+
+## Option 1: the desktop workbench (recommended)
+
+The desktop app is the workbench you open every day, and the authoring surface when you need to operate at scale. See the [download page](/download) for the binaries.
+
+Build it from source:
+
+```sh
+cd wails-app
+wails build
+# the build lands in wails-app/build/bin/ (FleetKite.app on macOS)
+```
+
+Three steps after opening it:
+
+1. Under Assets → More actions → Import host inventory, pick or drop in your `~/.ssh/config` (or an Ansible Inventory);
+2. Select any Linux host and click "Read-only inspection" to verify connectivity and check the host key fingerprint, or switch to the Terminal and double-click a host to get to work;
+3. Save the commands you repeat into the quick-command library; when you need them at scale, tick several to generate a playbook, or head to the playbook workbench to author and preview one.
+
+## Option 2: the single-file CLI
+
+The CLI shares one executor with the desktop app, which makes it the right fit for CI/CD, jump hosts and any machine with Go 1.25+.
+
+```sh
+# build the command line executable
+go build -o ./fleetkite ./cmd
+
+# list the built-in plugins and the full parameters of one of them
+./fleetkite plugins list
+./fleetkite plugins show shell
+
+# validate syntax, host matching and arguments offline (no SSH connection)
+./fleetkite validate --config examples/ops-playbooks/01-system-inspection.yml --strict
+./fleetkite inspect  --config examples/ops-playbooks/01-system-inspection.yml
+
+# render a playbook draft from a built-in read-only template
+./fleetkite templates render facts --host 192.0.2.10 --user ops > facts.yml
+
+# preview the changes and their diff (dry run) before running for real
+./fleetkite run --config facts.yml --check --diff
+./fleetkite run --config facts.yml --format json
+```
+
+A project authored on the desktop exports to a CLI config bundle: "Export CLI config" in the playbook detail packs `playbook.yml`, the inventory in effect, the referenced roles, variable files and resolvable local task dependencies into a ZIP that the single-file `fleetkite` runs directly.
+
+<Callout title="Sensitive data in an export">
+The export omits connection and escalation passwords from the inventory and the global configuration by default. If you tick "include passwords", saved plain passwords are written into the YAML as clear text — check the task arguments and variable files for sensitive values.
+</Callout>
+
+## Option 3: let an AI assistant write and validate the playbook
+
+Register the built `fleetkite` as a read-only MCP tool (any standard stdio MCP client works, including Claude Desktop, Cursor and Claude Code):
+
+```json
+{
+  "mcpServers": {
+    "fleetkite": {
+      "command": "/absolute/path/to/fleetkite",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The MCP service exposes 7 strictly read-only offline tools and **never opens an SSH connection or changes a remote host on its own**. See [CLI and MCP](/docs/cli#the-read-only-mcp-service).
+
+## Repository layout
+
+```
+mini-ansible/
+├── cmd/                 CLI entry points (run / validate / inspect / diagnose / plugins / mcp / vault …)
+├── config/              playbook parsing, inventory, variables, templates and task controls
+├── executor/            the execution engine (scheduling, batching, events, reports)
+├── plugins/             the 27 built-in plugins
+├── pkg/                 plugin runtimes (Goja / WASI), errors and utilities
+├── sdk/                 the Go SDK (its own module); the team web console lives in sdk/cmd/fleetkite-web
+├── plugin-sdk/          the Wasm plugin SDK (its own module)
+├── wails-app/           the desktop app (its own Go module plus a React frontend)
+├── examples/            playbooks, regression suites and plugin samples
+├── scripts/             live-host drivers and helper scripts
+└── docs/                requirements and topic documents
+```
+
+## Next steps
+
+- [Core concepts](/docs/concepts) — the six core objects and the execution order
+- [CLI and MCP](/docs/cli) — every subcommand and the exit code contract

@@ -1,0 +1,143 @@
+# 18081 仅绑定远端 127.0.0.1；若已占用会失败，不接管已有服务。
+# 更换端口时请同时替换本文件中的全部 18081。端口探测需要 SSH AllowTcpForwarding。
+- name: 上传 HTTP 测试服务
+  type: transfer_file
+  args:
+    local_path: ../fixtures/web_fixture.py
+    remote_path: '{{test_dir}}/web_fixture.py'
+- name: 启动远端回环 HTTP 服务（固定测试端口 18081）
+  type: shell
+  args:
+    command: python3 "{{test_dir}}/web_fixture.py" start "{{test_dir}}" 18081
+- name: 等待回环端口
+  type: wait_for
+  args:
+    host: 127.0.0.1
+    port: 18081
+    timeout: 5
+- name: 等待文件和内容
+  type: wait_for
+  args:
+    path: '{{test_dir}}/http.ready'
+    search_regex: ready
+    timeout: 5
+- name: 带请求头和校验和下载
+  type: get_url
+  args:
+    url: http://127.0.0.1:18081/private
+    dest: '{{test_dir}}/downloaded'
+    headers:
+      X-Test: live
+    checksum: sha256:fb2131a7587eac684e1e7e72cfc9af2702264f1aa0c64195bf510e811545daa7
+- name: 重复下载
+  type: get_url
+  args:
+    url: http://127.0.0.1:18081/private
+    dest: '{{test_dir}}/downloaded'
+    headers:
+      X-Test: live
+    checksum: sha256:fb2131a7587eac684e1e7e72cfc9af2702264f1aa0c64195bf510e811545daa7
+  register: url_again
+- name: 下载幂等
+  type: assert
+  args:
+    that:
+    - url_again.status == 'ok'
+- name: 校验失败必须保留原文件
+  block:
+  - name: 错误摘要下载应失败
+    type: get_url
+    args:
+      url: http://127.0.0.1:18081/private
+      dest: '{{test_dir}}/downloaded'
+      headers:
+        X-Test: live
+      checksum: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      force: true
+  - name: 标记错误摘要被错误接受
+    type: set_fact
+    args:
+      checksum_unexpected: true
+  rescue:
+  - name: 标记摘要拒绝
+    type: set_fact
+    args:
+      checksum_unexpected: false
+- name: 错误摘要确实被拒绝
+  type: assert
+  args:
+    that:
+    - checksum_unexpected == false
+- name: 原下载内容未被覆盖
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/downloaded")" = "live download"
+- name: 未授权请求应失败
+  block:
+  - name: 缺少请求头应返回 403
+    type: get_url
+    args:
+      url: http://127.0.0.1:18081/private
+      dest: '{{test_dir}}/forbidden'
+  - name: 标记未授权请求被错误接受
+    type: set_fact
+    args:
+      http_unexpected: true
+  rescue:
+  - name: 标记请求被拒绝
+    type: set_fact
+    args:
+      http_unexpected: false
+- name: 403 确实被拒绝
+  type: assert
+  args:
+    that:
+    - http_unexpected == false
+- name: 失败请求未留下目标文件
+  type: shell
+  args:
+    command: test ! -e "{{test_dir}}/forbidden"
+- name: 上传交互脚本
+  type: transfer_file
+  args:
+    local_path: ../fixtures/dialog.py
+    remote_path: '{{test_dir}}/dialog.py'
+- name: shell 自动应答
+  type: shell
+  args:
+    command: python3 "{{test_dir}}/dialog.py"
+    expect_pairs:
+    - prompt: 'Enter token:'
+      answer: live-answer
+    end_prompt: ANSWER=live-answer
+  register: shell_dialog
+- name: 校验 shell 交互结果
+  type: assert
+  args:
+    that:
+    - shell_dialog.stdout.contains('ANSWER=live-answer')
+- name: expect 自动应答
+  type: expect
+  args:
+    command: python3 "{{test_dir}}/dialog.py"
+    responses:
+      'Enter token:': live-answer
+    end_prompt: ANSWER=live-answer
+    timeout: 3
+  register: expect_dialog
+- name: 校验 expect 交互结果
+  type: assert
+  args:
+    that:
+    - expect_dialog.output.contains('ANSWER=live-answer')
+- name: 停止 HTTP 服务
+  type: shell
+  args:
+    command: python3 "{{test_dir}}/web_fixture.py" stop "{{test_dir}}"
+- name: 等待端口停止
+  type: wait_for
+  args:
+    host: 127.0.0.1
+    port: 18081
+    state: stopped
+    timeout: 5

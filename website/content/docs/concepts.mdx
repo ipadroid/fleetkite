@@ -1,0 +1,90 @@
+---
+title: 核心概念
+description: 六个核心对象、端到端执行顺序与单个任务的执行流水线。
+---
+
+FleetKite 的剧本围绕六个核心层次组织。理解这六个对象之后，剩下的就是字段级的细节。
+
+## 核心对象与关系
+
+<ConceptsDiagram lang="zh" />
+
+- **Inventory / Servers（主机清单）**：定义受控目标机器的地址、SSH 端口 / 账号 / 认证、跳板机、分组归属及主机 / 分组变量；支持静态清单、`group_vars/`、`host_vars/` 以及外部动态清单脚本。
+- **Playbook（剧本）**：一个 YAML 或 JSON 配置文件，包含全局运行设置（`concurrency`、`global`）、顶层变量（`vars`）、主机清单，以及一组有序的 `plays`。若省略 `plays` 而直接填写顶层 `tasks` / `roles` / `handlers`，加载器会自动将其封装为名为 `Default Play`、目标是 `all` 的单个 Play。
+- **Play（编排阶段）**：将一组角色和任务映射到特定目标主机子集（`hosts`），控制该阶段的批次滚动策略（`serial`）、局部连接方式（`connection`）、是否自动采集主机事实（`gather_facts`）以及该阶段变量（`vars`）。
+- **Roles（角色）**：可复用的目录化运维单元（`roles/<name>/`），包含 `tasks/`、`handlers/`、`vars/`、`templates/` 等资产。角色既可以在 Play 的 `roles:` 中静态加载，也可以作为任务在运行时通过 `include_role` 动态调用。
+- **Tasks（任务）**：最小执行单元。通过 `type` 指定要调用的内置插件、外部扩展插件（`publisher/name`）或运行时包含指令（`include_tasks` / `include_vars` / `include_role`）；或通过 `block` / `rescue` / `always` 构成结构化异常块。
+- **Handlers（事件处理器）**：声明在 `handlers:` 下的命名任务。仅当同一 Play 内有任务最终状态为 `changed` 且通过 `notify` 指定了其名称时才会被激活，并在该 Play 的全部任务成功完成后集中触发。
+- **VariableStore（主机变量库）**：每个 `(Play, Host)` 隔离的运行时键值存储，承载全局 / 清单 / Play / 命令行变量、Facts、`register` 结果与 `set_fact`。
+
+## 端到端执行顺序
+
+从命令行或 SDK 启动一次运行，FleetKite 严格按以下步骤执行。
+
+### 1. 配置加载与静态展开
+
+- 读取剧本，若有外部动态清单脚本则执行并合并主机与分组；加载剧本同级目录下的 `group_vars/` 和 `host_vars/`。
+- 展开 `servers` 中的 IP 括号区间及 `inventory` 中的连字符范围、嵌套子组。
+- 若剧本包含 `plays`，直接采用；若使用顶层平铺 `tasks` / `roles` / `handlers`，自动生成 `Default Play`（`hosts: all`，继承顶层 `gather_facts`）。
+- 解析各 Play 的静态 `roles` 列表：按声明顺序读取每个角色的 `vars/main.yml` 合入全局 `vars`，并**将角色的 `tasks` 与 `handlers` 前置拼接到该 Play 自身 `tasks` / `handlers` 之前**。
+- 检查项目目录的 `plugins.lock.json` 与本机 `trust.json`（存在外置插件任务时强制校验指纹与授权）。
+
+### 2. Play 间串行推进
+
+- 剧本中的多个 `plays` 严格**按列表顺序串行执行**（`Play 1` 全部批次完成 → `Play 2`）。
+- 在每个 Play 启动前，执行器会生成一份上一阶段留存的全局 `hostvars` 与本机缓存事实的只读快照。
+- 根据 `play.hosts` 与 CLI 或桌面的目标限制取交集。完整清单仍可用于 `delegate_to` 和 `hostvars`。IPv6 地址与其他选择器混用时，请用逗号分隔。若整个剧本没有任何 Play 匹配到主机，CLI 返回 `3`（`no_targets`）。
+
+### 3. Play 内 `serial` 分批与并发控制
+
+- 若配置了 `serial`（整数、百分比或渐进批次列表），目标主机按批次顺序推进。**批间熔断规则**：任一主机执行失败或不可达时，当前批次结算后，后续批次标记为已中止。失败、不可达及熔断未执行的主机从后续 Play 的目标移除，其他健康目标仍可继续。
+- 同批主机并发执行，受顶层 `concurrency` 或 CLI `--concurrency` 限制（默认 `5`）。当 Play 包含 `run_once` 或动态任务 / 角色包含时，同批主机按顶层任务对齐推进。
+
+### 4. 单台主机在单个 Play 内的执行步骤
+
+- 为当前主机创建全新的 `VariableStore`，按优先级注入静态变量、前置 Play 留存的事实、`play.vars`、CLI 变量、内置连接变量及 `hostvars` 快照。
+- **自动采集事实（`gather_facts`）**：当 `play.gather_facts` 为 `true`（默认开启）且未被 `--skip-tags always` 排除时，在任何角色任务与 Play 任务之前自动运行只读 `setup`（在 `--check` 预演模式和 `connection: local` 下同样正常运行）。
+- **顺序执行任务**：依次执行前置的角色任务与 Play 自身 `tasks`。遇到 `include_tasks` / `include_vars` / `include_role` 时在当前位置实时读取文件并就地展开。
+- **触发 `handlers`**：仅当当前主机在该 Play 内全部任务（含 `block/rescue/always`）最终成功时，按 Play 内 `handlers` 定义顺序（包括 `include_role` 动态追加的 handler）依次检查通知标记；被通知且未匹配 `--skip-tags` 的 handler **每名至多执行一次**。
+- **失败回滚 `compensate`**：若该主机在 Play 内最终失败，且非外部取消（`Ctrl+C`）或 `--check` 预演模式，执行器会按 **LIFO（后完成先补偿）** 顺序依次执行此前成功任务所登记的 `compensate` 动作。
+
+## 单个任务的执行流水线
+
+每执行一条任务，执行器按固定顺序处理各控制字段：
+
+1. **标签筛选（`tags` / `--tags` / `--skip-tags`）**：决定当前任务（或块）是否进入执行；父级 `block`、`include_tasks`、`include_role` 的标签会向下继承到子任务。
+2. **循环展开（`loop`）与条件评估（`when`）**：
+   - 普通非循环任务先评估 `when`，不满足时跳过，保留已有的 `register` 值。
+   - 有 `loop` 时先将集合解析为元素列表，然后对每一轮注入 `item`（及可选 `loop_control.indexed_items` 的 `index` / `value`）后再逐轮评估 `when`；循环完成或提前退出时恢复原有的 `item`、`index`、`value` 绑定。字典按键排序。
+3. **`run_once` 检查** —— 每批按目标顺序选首台仍参与该任务的主机，使用该主机的变量求值 `when` 和 `loop`。同批其他参与主机等待并接收注册结果和任务写入的事实。首台条件为假时整批跳过该任务。若声明了 `register`，共享结果中会标记 `skipped: true`。未忽略的失败传给同批参与主机。
+4. **连接与路由解析**：按 `task.connection` → `play.connection` → `server.connection` → 默认 `ssh` 决定走 SSH 还是控制端本机 `local`；若指定 `delegate_to`，从清单查找目标主机并临时切换 `ip` / `user` 与 SSH 连接。
+5. **参数模板渲染与敏感脱敏** —— 展开 `args` 中的模板并登记敏感字段用于日志脱敏。
+6. **提权（`become`）** —— 按任务或继承配置设置提权，使用渲染后的命令构造提权包装。控制端 `connection: local` 的任务开启提权时会报错。
+7. **插件执行与重试 / 异步**：
+   - 若配置 `async > 0`：启动远端 `nohup setsid` 后台任务；`poll == 0` 立即返回 `fleetkite_job_id`；`poll > 0` 周期性轮询直到完成或超时。
+   - 配置 `until` 时按 `retries`（默认 `3`）和 `delay`（默认 `5` 秒）重试，条件读取本次尝试的结果字段。未写 `register` 时，`result` 只在该条件里临时绑定。
+   - 每次同步动作使用任务级 `timeout`、启动时默认任务超时或原有连接 / 任务默认值。委托和异步可以与 `loop` 组合，每项先求值条件再执行。
+   - `--check` 模式下：支持安全预测的插件执行只读对比并返回 `ok` / `changed`（不真正修改目标）；不支持安全预测的插件或异步任务自动跳过（`status: skipped`）。
+8. **结果注册与状态覆写**：
+   - 将返回 `status`、`msg` 与插件 `Data` 展平写入 `register` 变量。
+   - 若该任务未跳过、未失败且非预演模式，将其附带的 `compensate` 闭包压入本机 Play 补偿栈。
+   - 若定义了 `failed_when` / `changed_when`，在上下文中注入 `result.*` 和 `result_<field>` 后重新求值，并**再次刷新 `register` 变量**以保留最终状态。
+9. **事件通知与错误处理**：
+   - 仅当最终状态为 `changed` 且任务成功时，记录其 `notify` 中的 handler 名称。
+   - 若失败且 `ignore_errors: true`，记录警告并继续；否则向上返回错误（触发外层 `block` 的 `rescue` / `always` 或触发 Play 级 `compensate` 回滚）。
+
+## 与 Ansible 的关键差异
+
+| 对比维度 | Ansible 常见用法 | FleetKite 真实实现 |
+| --- | --- | --- |
+| **任务写法** | `shell: echo hi` 或 `ansible.builtin.file:` | 必须写明 `name`、`type`、`args` 三个固定结构键 |
+| **条件语言** | Jinja2（`ansible_os_family == 'Debian'`、`res is failed`） | **CEL 表达式**（`fleetkite_os_family == 'Debian'`、`res.status == 'failed'`） |
+| **模板语法** | 完整 Jinja2 + `{% if %}` + 丰富 Python filters | 默认仅做 `{{ var \| filter }}` 有限过滤器插值（不含 `{% if %}`）；需要条件 / 循环请使用 `template` 插件的 `engine: gotmpl` |
+| **结果对象** | `stat` 返回 `res.stat.exists`；`loop` 返回 `res.results[]` | 所有字段直接展平（`res.exists`、`res.rc`）。循环另提供 `res.results`，顶层保留最后一次实际执行的结果字段 |
+| **本地执行** | `delegate_to: localhost` / `local_action` | 设置 Play 或任务级的 `connection: local`（无需目标主机在清单存在） |
+| **扩展机制** | Python 模块与 Galaxy Collection | 内置 27 插件 + 沙箱化 **JavaScript 脚本插件（Goja）** / **Go 编译 Wasm 插件（WASI）** |
+
+## 下一步
+
+- [剧本结构](/docs/playbook) —— 顶层字段、Play 与任务的完整参考
+- [变量与模板](/docs/variables) —— 变量优先级、主机事实与表达式

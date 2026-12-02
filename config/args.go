@@ -1,0 +1,140 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+)
+
+// GetIntArg safely extracts an integer argument from action args
+func GetIntArg(args map[string]interface{}, key string, defaultValue int) (int, error) {
+	if val, ok := args[key]; ok {
+		switch v := val.(type) {
+		case int:
+			return v, nil
+		case float64:
+			return int(v), nil
+		default:
+			return 0, fmt.Errorf("argument '%s' must be an integer", key)
+		}
+	}
+	return defaultValue, nil
+}
+
+// GetStringArg safely extracts a string argument from action args
+func GetStringArg(args map[string]interface{}, key string, defaultValue string) (string, error) {
+	if val, ok := args[key]; ok {
+		if str, ok := val.(string); ok {
+			return str, nil
+		}
+		return "", fmt.Errorf("argument '%s' must be a string", key)
+	}
+	return defaultValue, nil
+}
+
+// GetMapSliceArg safely extracts a slice of maps from action args
+func GetMapSliceArg(args map[string]interface{}, key string) ([]map[string]interface{}, error) {
+	if val, ok := args[key]; ok {
+		if slice, ok := val.([]interface{}); ok {
+			result := make([]map[string]interface{}, len(slice))
+			for i, item := range slice {
+				if m, ok := item.(map[string]interface{}); ok {
+					result[i] = m
+				} else {
+					return nil, fmt.Errorf("argument '%s' contains non-map element at index %d", key, i)
+				}
+			}
+			return result, nil
+		}
+		return nil, fmt.Errorf("argument '%s' must be a slice of maps", key)
+	}
+	return nil, fmt.Errorf("argument '%s' not found", key)
+}
+
+// ParseDuration 解析时间字符串 (如 "5m", "1h") 为秒
+func ParseDuration(durationStr string) (int64, error) {
+	if durationStr == "" {
+		return 0, fmt.Errorf("empty duration string")
+	}
+
+	// 移除空格
+	durationStr = strings.TrimSpace(durationStr)
+
+	// 提取数字和单位
+	var value int64
+	var unit string
+
+	// 简单解析: 数字 + 单位
+	for i, ch := range durationStr {
+		if ch >= '0' && ch <= '9' {
+			value = value*10 + int64(ch-'0')
+		} else {
+			unit = durationStr[i:]
+			break
+		}
+	}
+
+	if unit == "" {
+		return 0, fmt.Errorf("invalid duration format: %s", durationStr)
+	}
+
+	switch unit {
+	case "s", "sec", "second", "seconds":
+		return value, nil
+	case "m", "min", "minute", "minutes":
+		return value * 60, nil
+	case "h", "hour", "hours":
+		return value * 3600, nil
+	case "d", "day", "days":
+		return value * 86400, nil
+	default:
+		return 0, fmt.Errorf("unknown time unit: %s in %s", unit, durationStr)
+	}
+}
+
+// GetBoolArg safely extracts a boolean argument from action args
+func GetBoolArg(args map[string]interface{}, key string, defaultValue bool) (bool, error) {
+	if val, ok := args[key]; ok {
+		if b, ok := val.(bool); ok {
+			return b, nil
+		}
+		if value, ok := val.(string); ok {
+			switch strings.ToLower(value) {
+			case "true", "yes", "1":
+				return true, nil
+			case "false", "no", "0":
+				return false, nil
+			}
+		}
+		return false, fmt.Errorf("argument '%s' must be a boolean", key)
+	}
+	return defaultValue, nil
+}
+
+// GetStringSliceArg safely extracts a string slice argument from action args
+func GetStringSliceArg(args map[string]interface{}, key string) ([]string, error) {
+	if val, ok := args[key]; ok {
+		if values, ok := val.([]string); ok {
+			return append([]string(nil), values...), nil
+		}
+		if slice, ok := val.([]interface{}); ok {
+			var result []string
+			for _, item := range slice {
+				result = append(result, fmt.Sprint(item))
+			}
+			return result, nil
+		}
+		return nil, fmt.Errorf("argument '%s' must be a slice", key)
+	}
+	return nil, nil
+}
+
+// GetMapArg safely extracts a map argument from action args
+func GetMapArg(args map[string]interface{}, key string) (map[string]interface{}, error) {
+	if val, ok := args[key]; ok {
+		if m, ok := val.(map[string]interface{}); ok {
+			return m, nil
+		}
+		return nil, fmt.Errorf("argument '%s' must be a map", key)
+	}
+	return nil, nil
+}

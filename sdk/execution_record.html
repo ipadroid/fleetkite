@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>{{.Project}} · 执行记录 #{{.ID}}</title>
+<style>
+:root{color-scheme:light;--ink:#182337;--muted:#4d5b6f;--edge:#dce4ee;--red:#972623;--link:#234abe}
+*{box-sizing:border-box}body{margin:0;background:#f4f7fb;color:var(--ink);font:14px/1.55 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:32px 20px 56px}
+header,section{background:#fff;border:1px solid var(--edge);border-radius:12px;margin:0 0 18px;padding:20px}
+header{border-top:4px solid var(--link)}h1,h2,h3,p{margin:0 0 10px}h1{font-size:clamp(22px,4vw,32px)}h2{font-size:19px}h3{font-size:15px}
+a{color:var(--link);overflow-wrap:anywhere}nav,.metrics,.meta{display:flex;flex-wrap:wrap;gap:8px 16px}.meta,.muted,small{color:var(--muted)}
+.metrics{margin:14px 0}.metric{min-width:110px;border:1px solid var(--edge);border-radius:8px;padding:8px 12px}.metric strong{display:block;font-size:22px}
+.badge{display:inline-block;white-space:nowrap;padding:2px 8px;border-radius:6px;background:#e9eef5;color:#384a62;font-size:12px;font-weight:650}
+.badge[data-status=failed]{color:var(--red);background:#fee9e7}.badge[data-status=ok],.badge[data-status=success]{color:#146347;background:#e5f6ec}
+.badge[data-status=changed]{color:#744608;background:#fff2cd}.badge[data-status=running]{color:#1d4da7;background:#e9f0ff}
+details{border:1px solid var(--edge);border-radius:8px;margin:8px 0}summary{cursor:pointer;padding:11px 12px;overflow-wrap:anywhere}
+.host-body,.task-body{padding:0 12px 12px}.task:target{border-color:var(--link)}.task-name{font-weight:650}
+.task-time{white-space:nowrap}.error{color:var(--red)}.task small{display:inline-block;margin-left:6px}
+code,pre{font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}pre{padding:12px;background:#f5f7fa;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 12px}
+pre.log{background:#132035;color:#e2e8f0;max-height:36rem;overflow:auto}
+ol,ul{padding-left:20px}li+li{margin-top:5px}
+@media print{body{background:#fff}main{padding:0}header,section{border:0;padding:0}pre.log{max-height:none;background:#fff;color:#000}}
+</style>
+</head>
+<body><main>
+<header>
+<h1>{{.Project}} <span class="badge" data-status="{{.Report.Status}}">{{status .Report.Status}}</span></h1>
+<p class="meta"><span>执行记录 #{{.ID}}</span><span>{{.Mode}}</span><span>用时 {{.Duration}}</span></p>
+<p class="meta"><span>开始 {{.Started}}</span><span>结束 {{.Ended}}</span></p>
+<div class="metrics">
+<div class="metric"><strong>{{.Report.TotalServers}}</strong>目标主机</div>
+<div class="metric"><strong>{{.Report.SuccessServers}}</strong>成功主机</div>
+<div class="metric"><strong>{{.Report.FailedServers}}</strong>失败主机</div>
+<div class="metric"><strong>{{.Report.Unreachable}}</strong>连接失败</div>
+<div class="metric"><strong>{{.Report.StoppedServers}}</strong>已中止</div>
+</div>
+<p>任务事件 · 成功 {{.Report.Tasks.OK}} · 变更 {{.Report.Tasks.Changed}} · {{if and (eq .Report.Status "success") .Report.Tasks.Failed}}已处理失败{{else}}失败{{end}} {{.Report.Tasks.Failed}} · 跳过 {{.Report.Tasks.Skipped}} · 中止 {{.Report.Tasks.Stopped}}</p>
+{{with .Report.Tasks}}{{if or .CompensationOK .CompensationFailed .CompensationSkipped .CompensationStopped}}<p>补偿事件 · 成功 {{.CompensationOK}} · 失败 {{.CompensationFailed}} · 跳过 {{.CompensationSkipped}} · 中止 {{.CompensationStopped}}</p>{{end}}{{end}}
+<nav aria-label="执行记录目录">{{if .Failures}}<a href="#failures">{{if eq .Report.Status "success"}}已处理失败事件{{else}}失败步骤{{end}}</a>{{end}}<a href="#hosts">主机任务</a><a href="#logs">执行日志</a></nav>
+</header>
+{{if .Failures}}<section id="failures">
+{{if eq .Report.Status "success"}}
+<h2>已处理失败事件</h2><p class="muted">本次执行成功。以下步骤的失败已由剧本恢复或忽略。</p>
+{{else}}
+<h2>失败步骤</h2><p class="muted">包含已恢复的失败和上层任务汇报。最终结果见主机状态。</p>
+{{end}}
+<ol>{{range .Failures}}<li><a href="#{{.Task.Anchor}}">{{.Task.Task}}</a> <span class="muted">· {{.Host}} · {{.Task.Ended}}</span></li>{{end}}</ol>
+</section>{{end}}
+<section id="hosts">
+<h2>主机与任务明细{{if .TaskCount}}（{{.TaskCount}}）{{end}}</h2>
+{{if .Partial}}<p class="muted">这次执行只保存了部分进度。</p>{{end}}
+{{if .Truncated}}<p class="muted">已达任务记录或内容保留上限，部分明细已截断。</p>{{end}}
+{{if not .TaskCount}}<p class="muted">没有可回放的任务事件。可继续查看已有的主机结果与执行日志。</p>{{end}}
+{{if and .TaskCount (not .HasDiff)}}<p class="muted">这次执行没有保存变更差异。</p>{{end}}
+{{range .Hosts}}
+<details class="host" open>
+<summary><strong>{{.Summary.Label}}</strong> <span class="badge" data-status="{{.Summary.Status}}">{{status .Summary.Status}}</span>{{if .Summary.Unreachable}} <span class="error">连接失败</span>{{end}} <span class="muted">· {{len .Tasks}} 条任务</span></summary>
+<div class="host-body">
+{{with .Summary.Plays}}<p class="muted">{{range .}}{{.Index}}. {{.Name}}（{{status .Status}}）　{{end}}</p>{{end}}
+{{range .Summary.Errors}}<pre class="error">{{.Play}} · {{.Error}}</pre>{{end}}
+{{range .Tasks}}
+<details class="task" id="{{.Anchor}}"{{if eq .Status "failed"}} open{{end}}>
+<summary><span class="badge" data-status="{{.Status}}">{{status .Status}}</span> <span class="task-name">{{.Task}}</span> <small>{{.Play}}</small>{{if eq .Phase "compensation"}} <small>补偿</small>{{end}}{{if .Ended}} <small class="task-time">{{.Ended}}</small>{{else if .Started}} <small class="task-time">{{.Started}}</small>{{end}}</summary>
+<div class="task-body">
+{{if and .Started .Ended}}<p class="muted">开始 {{.Started}} · 结束 {{.Ended}}</p>{{end}}
+{{if .Err}}<h3>错误</h3><pre class="error">{{.Err}}</pre>{{end}}
+{{if .Line}}<h3>任务输出</h3><pre>{{.Line}}</pre>{{end}}
+{{if .Diff}}<h3>变更差异</h3><pre>{{.Diff}}</pre>{{end}}
+{{if not (or .Err .Line .Diff)}}<p class="muted">该步骤的过程输出可在执行日志中查阅。</p>{{end}}
+</div></details>
+{{end}}
+</div></details>
+{{end}}
+</section>
+<section id="logs"><h2>执行日志</h2>
+{{if .LogUnavailable}}<p class="muted">日志文件不可用。</p>{{else}}<pre class="log">{{.Log}}</pre>{{end}}
+</section>
+</main></body>
+</html>

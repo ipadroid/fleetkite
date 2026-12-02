@@ -1,0 +1,29 @@
+# Pin and approve fleetkite/json-config, then use this play with your inventory.
+plays:
+  - name: 生成 API 和后台任务配置
+    hosts: all
+    tasks:
+      - name: 管理应用 JSON 配置
+        type: fleetkite/json-config
+        become: false
+        args:
+          root: test
+          defaults:
+            logging:
+              format: json
+              level: info
+            telemetry:
+              enabled: true
+          files:
+            - path: api.json
+              document:
+                http:
+                  port: 8080
+            - path: worker.json
+              document:
+                concurrency: 4
+                logging:
+                  level: warn
+                telemetry:
+                  enabled: false
+        register: json_config

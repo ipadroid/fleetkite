@@ -1,0 +1,232 @@
+package securityaudit
+
+import "strings"
+
+type auditCheckSnippet struct {
+	id       string
+	taskName string
+	script   string
+}
+
+const auditMetaSnippet = `echo "===FK_AUDIT:meta==="
+echo "HOSTNAME=$(hostname 2>/dev/null || uname -n 2>/dev/null || echo unknown)"
+if [ -r /etc/os-release ]; then
+  grep -E "^(PRETTY_NAME|NAME|VERSION_ID)=" /etc/os-release 2>/dev/null || true
+else
+  echo "PRETTY_NAME=$(uname -srm 2>/dev/null || echo Linux)"
+fi
+echo "NPROC=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"`
+
+var builtinAuditSnippets = []auditCheckSnippet{
+	{
+		id:       FindingSSHConfig,
+		taskName: "采集 SSH 服务安全配置 (ssh_config)",
+		script: `echo "===FK_AUDIT:ssh_config==="
+if [ -r /etc/ssh/sshd_config ]; then
+  grep -iE "^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PermitEmptyPasswords|Port)[[:space:]]+" /etc/ssh/sshd_config 2>/dev/null || true
+  for f in /etc/ssh/sshd_config.d/*.conf; do
+    [ -r "$f" ] && [ -f "$f" ] && grep -iE "^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PermitEmptyPasswords|Port)[[:space:]]+" "$f" 2>/dev/null || true
+  done
+else
+  echo "SSHD_UNREADABLE"
+fi
+ak_user=0
+if [ -n "${HOME:-}" ] && [ -r "$HOME/.ssh/authorized_keys" ]; then
+  ak_user=$(grep -E "^[[:space:]]*(ssh-|ecdsa-|sk-)" "$HOME/.ssh/authorized_keys" 2>/dev/null | wc -l | tr -d " ")
+fi
+ak_root="UNREADABLE"
+if [ -r /root/.ssh/authorized_keys ]; then
+  ak_root=$(grep -E "^[[:space:]]*(ssh-|ecdsa-|sk-)" /root/.ssh/authorized_keys 2>/dev/null | wc -l | tr -d " ")
+fi
+echo "AUTHORIZED_KEYS_USER=$ak_user"
+echo "AUTHORIZED_KEYS_ROOT=$ak_root"`,
+	},
+	{
+		id:       FindingSSHBruteforce,
+		taskName: "采集 SSH 暴力破解与认证失败日志 (ssh_bruteforce)",
+		script: `echo "===FK_AUDIT:ssh_bruteforce==="
+auth_source=""
+auth_lines=""
+if command -v journalctl >/dev/null 2>&1; then
+  jout=$(timeout 4 journalctl -u ssh -u sshd --since "24 hours ago" --no-pager 2>&1 || true)
+  if ! printf "%s" "$jout" | grep -qiE "not seeing messages|Insufficient permissions|No journal files"; then
+    auth_source="journalctl"
+    auth_lines=$(printf "%s\n" "$jout" | grep -E "Failed password|Invalid user" 2>/dev/null || true)
+  fi
+fi
+if [ -z "$auth_source" ]; then
+  if [ -r /var/log/auth.log ]; then
+    auth_source="/var/log/auth.log"
+    auth_lines=$(tail -n 5000 /var/log/auth.log 2>/dev/null | grep -E "Failed password|Invalid user" 2>/dev/null || true)
+  elif [ -r /var/log/secure ]; then
+    auth_source="/var/log/secure"
+    auth_lines=$(tail -n 5000 /var/log/secure 2>/dev/null | grep -E "Failed password|Invalid user" 2>/dev/null || true)
+  fi
+fi
+if [ -z "$auth_source" ]; then
+  echo "UNREADABLE"
+else
+  echo "SOURCE=$auth_source"
+  if [ -z "$auth_lines" ]; then
+    echo "TOTAL_FAILED=0"
+  else
+    cnt=$(printf "%s\n" "$auth_lines" | wc -l | tr -d " ")
+    echo "TOTAL_FAILED=$cnt"
+    printf "%s\n" "$auth_lines" | tail -n 500
+  fi
+fi`,
+	},
+	{
+		id:       FindingExposedPorts,
+		taskName: "采集全网卡监听端口暴露情况 (exposed_ports)",
+		script: `echo "===FK_AUDIT:exposed_ports==="
+if command -v ss >/dev/null 2>&1; then
+  ss -tulnp 2>/dev/null || ss -tuln 2>/dev/null || true
+elif command -v netstat >/dev/null 2>&1; then
+  netstat -tuln 2>/dev/null || true
+else
+  echo "UNAVAILABLE"
+fi`,
+	},
+	{
+		id:       FindingFirewallFail2ban,
+		taskName: "采集主机防火墙与 Fail2Ban 状态 (firewall_fail2ban)",
+		script: `echo "===FK_AUDIT:firewall_fail2ban==="
+if command -v ufw >/dev/null 2>&1; then
+  echo "UFW_OUT=$(ufw status 2>&1 | tr "\n" ";" || true)"
+else
+  echo "UFW_OUT=NOT_INSTALLED"
+fi
+if command -v firewall-cmd >/dev/null 2>&1; then
+  echo "FIREWALLD_OUT=$(firewall-cmd --state 2>&1 | tr "\n" ";" || true)"
+else
+  echo "FIREWALLD_OUT=NOT_INSTALLED"
+fi
+for svc in ufw firewalld nftables fail2ban; do
+  if command -v systemctl >/dev/null 2>&1; then
+    st=$(systemctl is-active "$svc" 2>/dev/null || true)
+  else
+    st="unknown"
+  fi
+  [ -z "$st" ] && st="unknown"
+  echo "SVC_${svc}=$st"
+done
+if pgrep -x fail2ban-server >/dev/null 2>&1; then
+  echo "FAIL2BAN_PROC=running"
+else
+  echo "FAIL2BAN_PROC=stopped"
+fi`,
+	},
+	{
+		id:       FindingPrivilegedAccounts,
+		taskName: "采集特权账号与 Sudo 配置 (privileged_accounts)",
+		script: `echo "===FK_AUDIT:privileged_accounts==="
+if [ -r /etc/passwd ]; then
+  echo "UID0=$(awk -F: "\$3 == 0 {print \$1}" /etc/passwd 2>/dev/null | tr "\n" "," || true)"
+else
+  echo "UID0=UNREADABLE"
+fi
+if command -v sudo >/dev/null 2>&1; then
+  echo "SUDO_CHECK_BEGIN"
+  sudo -l -n 2>&1 | head -n 40 || true
+  echo "SUDO_CHECK_END"
+fi`,
+	},
+	{
+		id:       FindingPersistenceCheck,
+		taskName: "采集计划任务持久化与高 CPU 进程 (persistence_check)",
+		script: `echo "===FK_AUDIT:persistence_check==="
+(
+  [ -r /etc/crontab ] && grep -vE "^[[:space:]]*(#|$)" /etc/crontab 2>/dev/null || true
+  for f in /etc/cron.d/*; do
+    [ -r "$f" ] && [ -f "$f" ] && grep -vE "^[[:space:]]*(#|$)" "$f" 2>/dev/null || true
+  done
+  crontab -l 2>/dev/null | grep -vE "^[[:space:]]*(#|$)" || true
+) | head -n 200
+echo "---TOP_PROCS---"
+ps -eo pid,pcpu,comm --sort=-pcpu 2>/dev/null | head -n 6 || ps -eo pid,pcpu,comm 2>/dev/null | head -n 6 || true`,
+	},
+	{
+		id:       FindingSystemHealth,
+		taskName: "采集磁盘容量、内存与系统负载 (system_health)",
+		script: `echo "===FK_AUDIT:system_health==="
+echo "---DF---"
+df -P -T 2>/dev/null || df -P 2>/dev/null || true
+echo "---MEM---"
+free -m 2>/dev/null || true
+echo "---LOAD---"
+cat /proc/loadavg 2>/dev/null || uptime 2>/dev/null || true`,
+	},
+	{
+		id:       FindingPendingUpdates,
+		taskName: "采集系统待修复安全更新 (pending_updates)",
+		script: `echo "===FK_AUDIT:pending_updates==="
+if [ -r /var/lib/update-notifier/updates-available ]; then
+  echo "SOURCE=update-notifier"
+  cat /var/lib/update-notifier/updates-available 2>/dev/null || true
+elif command -v apt-get >/dev/null 2>&1; then
+  out=$(timeout 5 apt-get -s upgrade 2>/dev/null)
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "SOURCE=apt"
+    total=$(printf "%s\n" "$out" | grep -E "^Inst " | wc -l | tr -d " ")
+    sec=$(printf "%s\n" "$out" | grep -E "^Inst " | grep -i "security" | wc -l | tr -d " ")
+    echo "TOTAL=$total"
+    echo "SECURITY=$sec"
+  else
+    echo "UNAVAILABLE"
+  fi
+elif command -v dnf >/dev/null 2>&1; then
+  all_out=$(timeout 5 dnf -C check-update -q 2>/dev/null)
+  all_rc=$?
+  if [ "$all_rc" -eq 0 ] || [ "$all_rc" -eq 100 ]; then
+    sec_out=$(timeout 5 dnf -C check-update --security -q 2>/dev/null)
+    sec_rc=$?
+    total=$(printf "%s\n" "$all_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
+    sec=0
+    if [ "$sec_rc" -eq 0 ] || [ "$sec_rc" -eq 100 ]; then
+      sec=$(printf "%s\n" "$sec_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
+    fi
+    echo "SOURCE=dnf"
+    echo "TOTAL=$total"
+    echo "SECURITY=$sec"
+  else
+    echo "UNAVAILABLE"
+  fi
+elif command -v yum >/dev/null 2>&1; then
+  all_out=$(timeout 5 yum -C check-update -q 2>/dev/null)
+  all_rc=$?
+  if [ "$all_rc" -eq 0 ] || [ "$all_rc" -eq 100 ]; then
+    sec_out=$(timeout 5 yum -C check-update --security -q 2>/dev/null)
+    sec_rc=$?
+    total=$(printf "%s\n" "$all_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
+    sec=0
+    if [ "$sec_rc" -eq 0 ] || [ "$sec_rc" -eq 100 ]; then
+      sec=$(printf "%s\n" "$sec_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
+    fi
+    echo "SOURCE=yum"
+    echo "TOTAL=$total"
+    echo "SECURITY=$sec"
+  else
+    echo "UNAVAILABLE"
+  fi
+else
+  echo "UNAVAILABLE"
+fi`,
+	},
+}
+
+// BuildCollectScript 返回硬编码的 POSIX sh 固定只读采集脚本。
+// 严禁拼接任何用户输入；严禁修改远端文件；严禁读取私钥正文、公钥正文或 /etc/shadow 哈希。
+func BuildCollectScript() string {
+	var b strings.Builder
+	b.WriteString("sh -c '\n")
+	b.WriteString(auditMetaSnippet)
+	b.WriteString("\n\n")
+	for _, item := range builtinAuditSnippets {
+		b.WriteString(item.script)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("echo \"===FK_AUDIT:end===\"\n'")
+	return b.String()
+}

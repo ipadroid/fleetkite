@@ -1,0 +1,107 @@
+# ==============================================================================
+# 剧本 5：高可用编排、容灾恢复与事务回滚机制
+# 适用场景：高危操作事务保护、block/rescue/always 故障自愈回滚、异步任务、重试轮询
+# ==============================================================================
+global:
+  default_user: root
+  default_key_path: /Users/ipadroid/.ssh/id_rsa
+  strict_host_key_check: true
+  known_hosts_path: /Users/ipadroid/.ssh/known_hosts
+  timeout: 60s
+
+servers:
+  - ip: fleetkite-test-noble.orb.local
+    groups: [resilience_cluster]
+  - ip: fleetkite-test-rocky.orb.local
+    groups: [resilience_cluster]
+
+plays:
+  - name: 自动化运维故障自愈与事务回滚保障
+    hosts: resilience_cluster
+    tasks:
+      - name: 1. 创建基线生产配置文件与部署排他锁 (shell)
+        type: shell
+        args:
+          command: |
+            echo "DATABASE_HOST=10.0.0.1:5432" > /tmp/production_config.ini
+            touch /tmp/deploy.lock
+
+      - name: 2. 事务保护块：执行危险变更并在出错时自动回滚 (block/rescue/always)
+        block:
+          - name: 2.1 创建生产配置原象备份 (shell)
+            type: shell
+            args:
+              command: "cp /tmp/production_config.ini /tmp/production_config.ini.bak"
+
+          - name: 2.2 模拟注入损坏的配置 (shell)
+            type: shell
+            args:
+              command: "echo 'INVALID_SYNTAX_CORRUPTED' > /tmp/production_config.ini"
+
+          - name: 2.3 模拟配置完整性校验失败触发熔断 (fail)
+            type: fail
+            args:
+              msg: "FATAL: Configuration sanity verification failed! Rolling back immediately."
+
+        rescue:
+          - name: 2.4 [RESCUE] 捕获故障，执行自愈回滚 (shell)
+            type: shell
+            args:
+              command: "cp /tmp/production_config.ini.bak /tmp/production_config.ini"
+
+          - name: 2.5 [RESCUE] 验证回滚后配置完整性 (shell)
+            type: shell
+            args:
+              command: "cat /tmp/production_config.ini"
+            register: restored_cfg
+            changed_when: 'false'
+
+          - name: 2.6 [RESCUE] 确认配置已恢复为基线内容 (assert)
+            type: assert
+            args:
+              that:
+                - "restored_cfg.stdout.contains('DATABASE_HOST=10.0.0.1:5432')"
+              success_msg: "配置自愈回滚完成，生产基线完好！"
+
+        always:
+          - name: 2.7 [ALWAYS] 确保释放部署排他锁与临时备份 (file)
+            type: file
+            args:
+              path: "{{ item }}"
+              state: absent
+            loop:
+              - /tmp/deploy.lock
+              - /tmp/production_config.ini.bak
+
+      - name: 3. 轮询重试机制验证 (until/retries/delay)
+        type: shell
+        args:
+          command: "test -f /tmp/production_config.ini"
+        register: file_check
+        changed_when: 'false'
+        until: "file_check.rc == 0"
+        retries: 3
+        delay: 1
+
+      - name: 4. 异步长时间批处理命令与状态轮询 (async/poll)
+        type: shell
+        args:
+          command: "sleep 2; echo 'OPS_ASYNC_SUCCESS'"
+        async: 10
+        poll: 1
+        register: async_job
+
+      - name: 5. 校验异步任务执行状态与返回值 (assert)
+        type: assert
+        args:
+          that:
+            - "async_job.finished == true"
+            - "async_job.rc == 0"
+            - "async_job.stdout.contains('OPS_ASYNC_SUCCESS')"
+          success_msg: "异步任务调度与结果回收完全正常"
+
+      - name: 6. 清理测试资源
+        type: file
+        args:
+          path: /tmp/production_config.ini
+          state: absent

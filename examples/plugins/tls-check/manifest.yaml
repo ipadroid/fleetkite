@@ -1,0 +1,31 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/tls-check
+version: 1.0.0
+title: TLS Certificate Checker
+description: Probe TLS endpoints and inspect certificate validity, expiration, issuer, and SAN.
+runtime: {type: goja, entry: index.js}
+permissions: [net.probe]
+argsSchema:
+  type: object
+  additionalProperties: false
+  properties:
+    endpoint:
+      type: string
+      pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'
+      description: Approved probe endpoint alias defined in scopes.
+      default: cert
+    warnDays:
+      type: integer
+      minimum: 0
+      description: Warning threshold in days for certificate expiration.
+      default: 30
+    failOnExpiring:
+      type: boolean
+      description: Fail the task if the certificate has expired or expires within warnDays.
+      default: false
+examples:
+  - name: Inspect TLS certificate with default settings
+    args: {endpoint: cert}
+  - name: Warn and fail if expiring within 15 days
+    args: {endpoint: cert, warnDays: 15, failOnExpiring: true}

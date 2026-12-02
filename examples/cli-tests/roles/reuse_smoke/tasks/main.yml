@@ -1,0 +1,4 @@
+- name: 验证相对路径角色
+  type: set_fact
+  args:
+    role_marker: loaded

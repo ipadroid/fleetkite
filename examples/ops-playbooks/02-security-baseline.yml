@@ -1,0 +1,113 @@
+# ==============================================================================
+# 剧本 2：服务器安全基线与环境初始化加固
+# 适用场景：主机安全初始化、创建受限运维用户、调整系统资源限制、计划审计任务
+# ==============================================================================
+global:
+  default_user: root
+  default_key_path: /Users/ipadroid/.ssh/id_rsa
+  strict_host_key_check: true
+  known_hosts_path: /Users/ipadroid/.ssh/known_hosts
+  timeout: 60s
+
+servers:
+  - ip: fleetkite-test-noble.orb.local
+    groups: [cluster_nodes]
+  - ip: fleetkite-test-rocky.orb.local
+    groups: [cluster_nodes]
+
+plays:
+  - name: 主机安全基线初始化与加固
+    hosts: cluster_nodes
+    vars:
+      ops_user: "ops_sec_admin"
+      ops_uid: 1888
+      audit_cron_job: "/usr/bin/find /tmp -type f -name '*.tmp' -mtime +3 -delete"
+    tasks:
+      - name: 1. 采集系统事实
+        type: setup
+
+      - name: 2. 创建受限运维管理用户 (user)
+        type: user
+        args:
+          name: "{{ ops_user }}"
+          uid: "{{ ops_uid }}"
+          shell: "/bin/bash"
+          state: present
+          create_home: true
+          comment: "FleetKite Security Ops Admin"
+
+      - name: 3. 严格设置运维用户 .ssh 目录权限 (file)
+        type: file
+        args:
+          path: "/home/{{ ops_user }}/.ssh"
+          state: directory
+          owner: "{{ ops_user }}"
+          mode: '0700'
+
+      - name: 4. 部署安全登录欢迎提示横幅 (template)
+        type: template
+        args:
+          src: "fixtures/motd.tpl"
+          dest: "/etc/motd"
+          mode: '0644'
+
+      - name: 5. 调优内核与系统资源句柄限制 limits.conf (lineinfile)
+        type: lineinfile
+        args:
+          path: "/etc/security/limits.conf"
+          line: "* soft nofile 65536"
+          create: true
+
+      - name: 6. 增加进程句柄硬上限设置 (lineinfile)
+        type: lineinfile
+        args:
+          path: "/etc/security/limits.conf"
+          line: "* hard nofile 65536"
+
+      - name: 7. 禁用 Core Dump 生成 (lineinfile)
+        type: lineinfile
+        args:
+          path: "/etc/security/limits.conf"
+          line: "* hard core 0"
+
+      - name: 8. 配置每日定时安全审计与临时清理任务 (cron)
+        type: cron
+        args:
+          name: "fleetkite-audit-cleanup"
+          user: "root"
+          minute: "30"
+          hour: "3"
+          job: "{{ audit_cron_job }}"
+          state: present
+
+      - name: 9. 测试禁用定时任务条目 (cron)
+        type: cron
+        args:
+          name: "fleetkite-audit-cleanup"
+          user: "root"
+          job: "{{ audit_cron_job }}"
+          disabled: true
+
+      - name: 10. 恢复定时任务启用状态 (cron)
+        type: cron
+        args:
+          name: "fleetkite-audit-cleanup"
+          user: "root"
+          job: "{{ audit_cron_job }}"
+          disabled: false
+
+      - name: 11. 验证 limits.conf 文件状态与指纹计算 (stat)
+        type: stat
+        args:
+          path: "/etc/security/limits.conf"
+          get_checksum: true
+        register: limits_stat
+
+      - name: 12. 断言安全加固文件合规性 (assert)
+        type: assert
+        args:
+          that:
+            - "limits_stat.exists == true"
+            - "limits_stat.isreg == true"
+            - "limits_stat.checksum != ''"
+          success_msg: "安全基线与资源配置审计合格"

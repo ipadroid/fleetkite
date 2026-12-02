@@ -1,0 +1,18 @@
+{
+  "textRoots": [{
+    "target": {"address": "host.example.test", "port": 22, "user": "ops"},
+    "become": {"method": "sudo", "user": "root"},
+    "roots": {"bin": "/opt/fleetkite-node-exporter"}
+  }],
+  "artifactSources": {
+    "release": {
+      "url": "https://github.com/prometheus/node_exporter/releases/download/v1.8.2/node_exporter-1.8.2.linux-amd64.tar.gz",
+      "sha256": "6809dd0b3ec45fd6e992c19071d6b5253aed3ead7bf0686885a51d85c6643c66",
+      "format": "tar.gz",
+      "redirectHosts": ["release-assets.githubusercontent.com"]
+    }
+  },
+  "serviceUnits": {
+    "node_exporter.service": ["start", "restart"]
+  }
+}

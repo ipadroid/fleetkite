@@ -1,0 +1,4 @@
+{
+  "commandProfiles": ["ufw-status", "ufw-allow-port"],
+  "firewallPorts": [{"port": 8443, "protocol": "tcp"}]
+}

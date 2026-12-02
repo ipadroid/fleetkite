@@ -1,0 +1,110 @@
+# ==============================================================================
+# 剧本 3：企业级应用栈部署、配置渲染与生命周期管理
+# 适用场景：标准化微服务发布、配置变更管理、systemd 服务控制、端口探针、Handlers 触发
+# ==============================================================================
+global:
+  default_user: root
+  default_key_path: /Users/ipadroid/.ssh/id_rsa
+  strict_host_key_check: true
+  known_hosts_path: /Users/ipadroid/.ssh/known_hosts
+  timeout: 60s
+
+servers:
+  - ip: fleetkite-test-noble.orb.local
+    groups: [web_cluster]
+  - ip: fleetkite-test-rocky.orb.local
+    groups: [web_cluster]
+
+plays:
+  - name: 自动化微服务应用生命周期发布与治理
+    hosts: web_cluster
+    vars:
+      app_name: "demoapp"
+      app_port: 19090
+      env: "production"
+      release_version: "v1.2.0"
+    tasks:
+      - name: 1. 采集系统事实
+        type: setup
+
+      - name: 2. 创建应用运行目录、配置目录与日志目录 (file)
+        type: file
+        args:
+          path: "{{ item }}"
+          state: directory
+          mode: '0755'
+        loop:
+          - /opt/demoapp
+          - /etc/demoapp
+          - /var/log/demoapp
+
+      - name: 3. 上传应用发布压缩包 (transfer_file)
+        type: transfer_file
+        args:
+          local_path: "fixtures/demoapp-pkg.tar.gz"
+          remote_path: "/tmp/demoapp-pkg.tar.gz"
+          direction: upload
+
+      - name: 4. 解压发布包到目标运行目录 (unarchive)
+        type: unarchive
+        args:
+          src: "/tmp/demoapp-pkg.tar.gz"
+          dest: "/opt/demoapp"
+          remote_src: true
+          creates: "/opt/demoapp/healthz"
+
+      - name: 5. 动态渲染多环境微服务配置文件 (template)
+        type: template
+        args:
+          src: "fixtures/app.conf.tpl"
+          dest: "/etc/demoapp/app.conf"
+          mode: '0640'
+        notify:
+          - reload demoapp service
+
+      - name: 6. 部署 systemd 服务单元描述文件 (template)
+        type: template
+        args:
+          src: "fixtures/demoapp.service.tpl"
+          dest: "/etc/systemd/system/demoapp.service"
+          mode: '0644'
+
+      - name: 7. 加载 systemd 配置并启动开机自启服务 (systemd)
+        type: systemd
+        args:
+          name: demoapp
+          daemon_reload: true
+          state: started
+          enabled: true
+
+      - name: 8. 等待微服务监听端口就绪探测 (wait_for)
+        type: wait_for
+        args:
+          port: 19090
+          state: started
+          timeout: 15
+          delay: 1
+
+      - name: 9. 探测服务健康检查 HTTP 端点 (shell)
+        type: shell
+        args:
+          command: "curl -sS --fail http://127.0.0.1:19090/healthz"
+        register: health_resp
+        changed_when: 'false'
+
+      - name: 10. 校验健康检查返回的数据完整性 (assert)
+        type: assert
+        args:
+          that:
+            - "health_resp.rc == 0"
+            - "health_resp.stdout.contains('\"status\":\"ok\"')"
+            - "health_resp.stdout.contains('\"version\":\"1.2.0\"')"
+          success_msg: "微服务健康检查完全通过，服务上线成功！"
+          fail_msg: "微服务健康检查未达到预期！"
+
+    handlers:
+      - name: reload demoapp service
+        type: systemd
+        args:
+          name: demoapp
+          state: restarted

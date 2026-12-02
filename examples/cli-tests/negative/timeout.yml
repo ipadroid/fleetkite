@@ -1,0 +1,9 @@
+# 额外传入 -timeout 2s；预期退出码 1。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：timeout.yml
+  hosts: all
+  tasks:
+  - name: 任务超时
+    type: shell
+    args:
+      command: sleep 10

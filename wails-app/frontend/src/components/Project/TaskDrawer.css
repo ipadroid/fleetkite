@@ -1,0 +1,76 @@
+.task-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  justify-content: flex-end;
+  background: rgb(15 23 42 / 45%);
+}
+.task-drawer {
+  width: min(560px, 100vw);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  color: #0f172a;
+  box-shadow: -8px 0 32px rgb(15 23 42 / 15%);
+}
+.task-drawer header, .task-drawer footer {
+  padding: 16px 24px;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.task-drawer header { justify-content: space-between; border-bottom: 1px solid #e2e8f0; }
+.task-drawer header h2 { margin: 0; font-size: 18px; }
+.task-drawer header span, .task-drawer small { color: #475569; }
+.task-drawer footer { justify-content: flex-end; border-top: 1px solid #e2e8f0; }
+.task-drawer-body {
+  flex: 1;
+  padding: 20px 24px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.task-drawer-body label { display: grid; gap: 6px; font-size: 13px; }
+.task-drawer-error { margin: 8px 24px; color: #b91c1c; overflow-wrap: anywhere; }
+.task-drawer .task-yaml-input { font-family: ui-monospace, monospace; resize: vertical; }
+.task-block-section { min-width: 0; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px 12px; }
+.task-block-section legend { padding: 0 5px; font-size: 13px; font-weight: 600; }
+.task-block-section ul { margin: 0; padding: 0; list-style: none; }
+.task-block-section li { display: flex; gap: 6px; margin-bottom: 8px; }
+.task-block-open { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.task-drawer-error { white-space: pre-line; }
+.task-plugin-list, .task-plugin-list-row, .task-plugin-examples {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #dbe3ee;
+  border-radius: 8px;
+}
+.task-plugin-list { display: grid; gap: 10px; margin: 0; }
+.task-plugin-list legend { padding: 0 6px; font-size: 13px; font-weight: 600; }
+.task-plugin-list button { justify-self: start; }
+.task-plugin-list-row {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  background: #f7f9fc;
+}
+.task-plugin-list-row label { min-width: 0; }
+.task-plugin-list-row .form-input { min-width: 0; width: 100%; }
+.task-plugin-examples { background: #f7f9fc; }
+.task-plugin-examples summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.task-plugin-example { margin-top: 12px; }
+.task-plugin-example pre {
+  margin: 6px 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #fff;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 440px) {
+  .task-plugin-list-row { grid-template-columns: 1fr; }
+}

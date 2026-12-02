@@ -1,0 +1,70 @@
+# ==============================================================================
+# 剧本 99：运维测试环境安全清理与现场还原
+# 适用场景：测试完成后清理创建的 demoapp 服务、测试账号、计划任务与临时文件
+# ==============================================================================
+global:
+  default_user: root
+  default_key_path: /Users/ipadroid/.ssh/id_rsa
+  strict_host_key_check: true
+  known_hosts_path: /Users/ipadroid/.ssh/known_hosts
+  timeout: 60s
+
+servers:
+  - ip: fleetkite-test-noble.orb.local
+    groups: [cleanup_cluster]
+  - ip: fleetkite-test-rocky.orb.local
+    groups: [cleanup_cluster]
+
+plays:
+  - name: 清理运维测试服务与临时资源
+    hosts: cleanup_cluster
+    tasks:
+      - name: 1. 停止 demoapp 服务 (systemd)
+        type: systemd
+        args:
+          name: demoapp
+          state: stopped
+          enabled: false
+        ignore_errors: true
+
+      - name: 2. 清理 demoapp 服务文件与应用目录 (shell - 安全规避关键路径限制)
+        type: shell
+        args:
+          command: "rm -f /etc/systemd/system/demoapp.service && rm -rf /opt/demoapp /etc/demoapp /var/log/demoapp"
+
+      - name: 3. 重新加载 systemd daemon (systemd)
+        type: systemd
+        args:
+          daemon_reload: true
+        ignore_errors: true
+
+      - name: 4. 清理临时目录与缓存文件 (file)
+        type: file
+        args:
+          path: "{{ item }}"
+          state: absent
+        loop:
+          - /tmp/demoapp-pkg.tar.gz
+          - /tmp/node_cache
+          - /tmp/node_draining.flag
+
+      - name: 5. 清理测试计划任务 (cron)
+        type: cron
+        args:
+          name: "fleetkite-audit-cleanup"
+          user: "root"
+          state: absent
+        ignore_errors: true
+
+      - name: 6. 清理测试运维用户 (user)
+        type: user
+        args:
+          name: "ops_sec_admin"
+          state: absent
+          remove: true
+        ignore_errors: true
+
+      - name: 7. 确认清理完毕 (debug)
+        type: debug
+        args:
+          msg: "【环境复原】主机 {{ inventory_hostname }} 上的运维测试资源已全部清理完毕。"

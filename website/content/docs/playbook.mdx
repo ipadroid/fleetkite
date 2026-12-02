@@ -1,0 +1,269 @@
+---
+title: 剧本结构
+description: 顶层写法、主机清单、Play、角色目录与任务公共字段的全字段参考。
+---
+
+FleetKite 支持 YAML 和 JSON 两种剧本格式，提供三种顶层写法：
+
+1. **标准多 Play 剧本（推荐）**：顶层映射包含 `servers` / `inventory`、`global`、`vars`、`plays[]`。
+2. **单阶段平铺简化写法**：顶层直接写 `roles`、`tasks`、`handlers`（省略 `plays`），引擎会自动组装成单个名为 `Default Play`、选择器为 `all` 的 Play。
+3. **纯 Play 列表**：顶层直接写 `- name: ... / hosts: ... / tasks: ...` 列表（需配合清单 / 默认目标或 `connection: local` 使用）。
+
+## 顶层配置字段
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `concurrency` | `integer` | `5` | 同一批次内允许同时执行的主机协程上限；`<= 0` 时自动取 `5`。CLI `--concurrency` 可覆盖 |
+| `gather_facts` | `boolean` | `true` | 仅用于简化平铺写法（无 `plays` 时），透传给自动创建的 `Default Play` |
+| `global` | `object` | `{}` | 全局默认连接、SSH 安全、提权、日志、传输安全、清单脚本与敏感脱敏规则 |
+| `vars` | `object` | `{}` | 剧本级全局变量（会被 `inventory`、`play.vars`、CLI `-e` 等更高优先级变量覆盖） |
+| `servers` | `array` | `[]` | 主机清单数组，支持 IP 括号区间展开（如 `192.0.2.[1-10]`） |
+| `inventory` | `object` | `{}` | 按组组织的清单映射（`组名 -> { hosts, vars }`），组 `all` 可设置全量默认组变量 |
+| `roles` | `array<string>` | `[]` | 平铺写法下为默认 Play 静态加载的角色名列表（当存在 `plays` 时请写在每个 `play.roles` 内） |
+| `tasks` | `array<Task>` | `[]` | 平铺写法下的主任务列表 |
+| `handlers` | `array<Task>` | `[]` | 平铺写法下的处理器列表 |
+| `plays` | `array<Play>` | `[]` | 有序 Play 列表 |
+
+```yaml
+concurrency: 5
+global:
+  default_user: ops
+  default_key_path: /home/ops/.ssh/id_ed25519
+  known_hosts_path: /home/ops/.ssh/known_hosts
+  strict_host_key_check: true
+
+vars:
+  app_env: prod
+
+inventory:
+  web:
+    hosts:
+      - 192.0.2.10-12
+    vars:
+      http_port: 8080
+
+plays:
+  - name: 部署应用
+    hosts: web
+    serial: 1
+    gather_facts: true
+    roles:
+      - common
+    tasks:
+      - name: 输出主机系统信息
+        type: debug
+        args:
+          msg: "Deploying to {{ ip }} ({{ fleetkite_os_family }})"
+```
+
+## `global` 全局配置
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `default_port` | `integer` | `22` | 默认 SSH 端口（`1–65535`） |
+| `default_user` | `string` | `root` | 默认 SSH 登录用户名 |
+| `default_password` | `string` | `""` | 默认 SSH 登录密码（支持 Vault `$FLEETKITEVAULT$...` 密文） |
+| `default_key_path` | `string` | `""` | 默认 SSH 私钥文件路径 |
+| `default_key_passphrase` | `string` | `""` | 默认私钥口令（支持 Vault 密文） |
+| `default_root_password` | `string` | `""` | 默认提权 / Root 密码（同时作为 `become_password` 兜底；支持 Vault） |
+| `use_ssh_agent` | `boolean` | `false` | 是否启用本机 `SSH_AUTH_SOCK` Agent 签名 |
+| `proxy_jump` | `array` | `[]` | 全局跳板机链路（最多 **8 跳**）。每项可写 `"user@host:port"` 字符串，或 `{ host, port, user, password, key_path, key_passphrase, use_ssh_agent, known_hosts_path }` 对象 |
+| `strict_host_key_check` | `boolean` | `true` | 是否严格校验目标主机及跳板机 SSH 公钥指纹 |
+| `known_hosts_path` | `string` | `~/.ssh/known_hosts` | 指定 `known_hosts` 文件路径 |
+| `become` | `boolean` | `false` | 全局默认是否开启提权 |
+| `become_method` | `string` | `sudo` | 提权方式：`sudo` 或 `su` |
+| `become_user` | `string` | `root` | 提权目标账号 |
+| `become_password` | `string` | `""` | 提权密码（支持 Vault 密文；`sudo` 未配置时可回退 `default_root_password` / `server.root_password`） |
+| `log_file` | `string` | `""` | 持久化日志文件路径（默认轮转压缩） |
+| `log_level` | `string` | `info` | 日志级别：`debug`、`info`、`warn`、`error` |
+| `max_log_size` | `integer` | `100` | 单日志文件最大体积（MB） |
+| `max_log_files` | `integer` | `10` | 最多保留的历史日志文件数 |
+| `transfer_security` | `object` | 见下 | 文件传输与外置插件目录安全限制 |
+| `inventory_script` | `object` | 见下 | 动态清单脚本安全限制 |
+| `connection_pool` | `object` | 见下 | SSH 连接池配置 |
+| `sensitive` | `object` | `{}` | 扩展敏感日志脱敏规则：`keywords`（精确键名列表）、`patterns`（模糊子串匹配列表） |
+
+`transfer_security` 的字段：`allow_path_traversal`（`false`）、`require_absolute`（`true`）、`max_file_size`（默认 `104857600` 即 `100 MiB`）、`allowed_directories`（远端允许写入 / 下载路径白名单列表）。
+
+`inventory_script` 的字段：`timeout`（秒，默认 `30`）、`max_output_size`（字节，默认 `1 MiB`）、`allow_subdirs`（`false`）、`allowed_dirs`（允许脚本所在目录列表）、`require_executable`。
+
+`connection_pool` 的字段：`max_idle_time`（默认 `"5m"`）、`max_pool_size`（默认 `100`）、`cleanup_interval`（默认 `"1m"`）。
+
+## 主机清单
+
+### `servers[]` 单机配置字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ip` | `string` | 目标 IP 或主机名；支持括号范围简写，例如 `192.0.2.[1-5]`（单条配置递归深度上限 5 层，最多展开 1000 个 IP） |
+| `port` | `integer` | 覆盖全局默认端口 |
+| `user` | `string` | 覆盖全局默认登录用户 |
+| `password` | `string` | 覆盖登录密码（支持 Vault） |
+| `key_path` | `string` | 覆盖私钥路径 |
+| `key_passphrase` | `string` | 覆盖私钥口令（支持 Vault） |
+| `root_password` | `string` | 覆盖提权 / Root 密码（支持 Vault） |
+| `use_ssh_agent` | `boolean` | 覆盖是否使用 SSH Agent |
+| `proxy_jump` | `array` / `null` | 覆盖全局跳板机；显式设为 `[]` 可禁用继承全局跳板机 |
+| `connection` | `string` | 该主机默认连接方式：`ssh`（默认）或 `local` |
+| `explicit_ssh_auth` | `boolean` | 显式禁止继续回退继承全局默认凭证 |
+| `groups` | `array<string>` | 该主机所属分组名称列表 |
+| `vars` | `object` | 该主机内联变量 |
+
+### `inventory` 分组格式
+
+```yaml
+inventory:
+  all:
+    vars:
+      env_name: staging
+  web:
+    hosts:
+      - 192.0.2.10                          # 单 IP 或主机名
+      - 192.0.2.20-25                       # 同网段简写区间
+      - 192.0.2.30-192.0.2.32               # 起止完整 IP 区间
+      - "192.0.2.40":                       # 内联主机专属变量
+          user: deploy
+          http_port: 9000
+    vars:
+      role: web-node
+  prod:
+    hosts:
+      - web                                 # 引用另一个组名（会自动展开并做环路检测）
+```
+
+在与 `inventory` 共存时，通过组变量或 `host_vars` 也可以直接配置连接键名：`user` / `default_user`、`port` / `default_port`、`password` / `default_password`、`key_path` / `default_key_path`、`key_passphrase` / `default_key_passphrase`、`root_password` / `default_root_password`、`connection`、`use_ssh_agent`。
+
+### `group_vars/` 与 `host_vars/`
+
+如果剧本所在目录（或 `--base-dir`）下存在 `group_vars/` 和 `host_vars/` 目录，FleetKite 会自动加载对应 YAML / JSON 文件（按 `<name>.yml` → `<name>.yaml` → `<name>.json` 顺序读取；也支持同名目录下的多个变量文件）：
+
+- `group_vars/all.yml`：自动作用于所有主机；
+- `group_vars/<group_name>.yml`：作用于该分组成员；
+- `host_vars/<ip>.yml`（或资产名）：作用于特定主机。
+
+当同一主机同时属于多个分组且定义了同名冲突变量时，FleetKite 按**组名字母序**后者覆盖前者，并在 `validate` / `inspect` 的 `warnings` 中给出冲突提示。
+
+### 动态清单脚本（`inventory_script`）
+
+如果 `global.inventory_script.allowed_dirs` 启用并配置了脚本，FleetKite 支持执行本地清单脚本（如 Python / Shell 输出 JSON），受 `timeout`（默认 30s）与 `max_output_size`（默认 1 MiB）保护。
+
+### 主机选择器语法
+
+Play 的 `hosts` 字段与 CLI `--limit` 共享同一套选择器语法：
+
+- 全选：`all` 或 `*`
+- 并集（逗号或冒号分隔）：`web,db` 或 `web:192.0.2.10`
+- 交集（`&`）：`prod:&web`（同时属于 `prod` 与 `web` 的主机）
+- 排除（`!`）：`all:!canary`、`web:!192.0.2.12`
+- 通配符与端口精确匹配：`web*`、`192.0.2.*`、`192.0.2.10:2222`
+
+## `plays` 编排阶段字段
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `name` | `string` | — | Play 名称（展示在日志、摘要与 HTML 报告中） |
+| `hosts` | `string` | — | 必填。主机选择器模式（如 `all`、`web,&prod`） |
+| `connection` | `string` | `""` | 该 Play 默认连接方式：`ssh` 或 `local` |
+| `gather_facts` | `boolean` | `true` | 是否在执行 `roles` / `tasks` 前自动采集主机事实（等价前置只读 `setup`，带隐式 `always` 标签） |
+| `serial` | `int` / `string` / `array` | 无限制 | 滚动分批数量：整数（如 `2`）、百分比（如 `"25%"`，向下取整至少 1 台）、或渐进列表（如 `[1, "20%", "100%"]`）。任意批次存在失败主机时中止后续批次 |
+| `vars` | `object` | `{}` | Play 级变量，仅在当前 Play 执行期有效 |
+| `roles` | `array<string>` | `[]` | 静态引入的角色名称列表 |
+| `tasks` | `array<Task>` | `[]` | 该 Play 的任务列表（会拼接在静态 `roles` 任务之后执行） |
+| `handlers` | `array<Task>` | `[]` | 该 Play 的事件处理器列表（会拼接在静态 `roles` handlers 之后） |
+
+## `roles` 目录规范与路径解析
+
+标准角色目录位于剧本目录（或项目私有工作空间）下的 `roles/<role_name>/`：
+
+```text
+roles/nginx_proxy/
+├── tasks/
+│   ├── main.yml       # 静态引用或默认 include_role 入口（不可缺失）
+│   └── reload.yml     # 拆分的子任务文件
+├── handlers/
+│   └── main.yml       # 默认加载（存在则加入 Play）
+├── vars/
+│   └── main.yml       # 默认角色变量
+├── templates/
+│   └── site.conf.tpl  # 模板文件
+└── files/
+    └── cert.pem       # 静态上传文件
+```
+
+**关键查找规则**：
+
+1. **角色目录优先级**：存在项目私有角色空间时，优先查找项目私有 `roles/<name>/`，未命中再回退到工作区公共 `roles/<name>/`。
+2. **变量作用域差异**：
+   - 静态写在 Play `roles:` 中时，`vars/main.yml` 在加载阶段合入全局 `vars`，`tasks` 和 `handlers` 前置注入 Play；
+   - 通过任务 `include_role` 动态调用时，角色变量在**执行到该步骤时**才合入当前主机 `VariableStore`，角色 handlers 也会在此时动态注册到当前 Play，随后执行该角色的 `tasks`。
+3. **角色内部相对路径差异**：
+   - 在角色内部调用 `include_tasks` 时，路径按顺序查找：**当前任务文件所在目录** → **`roles/<name>/tasks/`** → **角色根目录**；
+   - 在角色内部调用 `include_vars` 时，路径按顺序查找：**`roles/<name>/vars/`** → **当前任务文件所在目录** → **角色根目录**；
+   - **本地文件与模板（`template.src`、`transfer_file.local_path`、本地 `unarchive.src`）始终相对于角色根目录 `roles/<name>/` 解析**。
+
+## 任务（`tasks` / `handlers`）公共字段
+
+以下字段写在任务对象根层级（**与 `name` / `type` / `args` 平级，不要放进 `args` 内**）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `name` | `string` | 任务描述名称（日志与报表展示名；handler 通过它匹配 `notify`） |
+| `type` | `string` | 插件名（如 `shell`、`file`、`publisher/tls-check`）或包含指令（`include_tasks` / `include_vars` / `include_role`）；使用 `block` 块时可省略 `type` |
+| `args` | `object` | 传递给插件或指令的参数字典 |
+| `when` | `string` / `array<string>` | CEL 条件表达式或条件列表（列表各项之间为逻辑与 `AND`） |
+| `tags` | `array<string>` | 任务标签；支持内置特殊标签 `always`（普通 `--tags` 下仍运行，除非 `--skip-tags always`）和 `never`（仅显式选中时才运行） |
+| `loop` | `array` / `object` / `string` | 循环列表、映射字典，或引用列表 / 字典变量的模板字符串（如 `"{{ sites }}"`） |
+| `loop_control` | `object` | `{ indexed_items: true, label: "..." }`。开启 `indexed_items` 后可获取索引 `index` 与元素 `value` |
+| `register` | `string` | 将任务执行结果注册到指定变量名 |
+| `ignore_errors` | `boolean` | 为 `true` 时，当前任务失败不会终止整个 Play（仅打印警告） |
+| `changed_when` | `string` | CEL 表达式字符串，覆盖任务 `changed` / `ok` 状态汇报（如 `changed_when: "false"`） |
+| `failed_when` | `string` | CEL 表达式字符串，自定义失败判定（可用 `result.*` 与 `result_<field>`） |
+| `until` | `string` | 轮询重试结束条件（CEL 表达式）；搭配 `retries`、`delay` 使用 |
+| `retries` | `integer` | `until` 最大尝试次数（默认 `3`） |
+| `delay` | `integer` | `until` 每次重试等待秒数（默认 `5`） |
+| `async` | `integer` | 远端后台异步超时秒数（`> 0` 时启用，目前配合含 `command` 的 `shell` 任务）；`--check` 模式下跳过 |
+| `poll` | `integer` | 异步轮询间隔秒数；`0` 表示发射后立即返回 `fleetkite_job_id`（fire-and-forget） |
+| `notify` | `array<string>` | 当前任务最终状态为 `changed` 时要通知执行的 handler 名称列表 |
+| `diff` | `boolean` | 当 CLI 启用 `--diff` 时，单个任务可设为 `false` 以屏蔽差异展示（建议含密钥任务同步配合 `no_log: true`） |
+| `no_log` | `boolean` | 为 `true` 时屏蔽日志输出、差异与桌面明细记录，且结果不写入跨 Play 事实缓存 |
+| `run_once` | `boolean` | 每个 `serial` 批次由首台可用主机执行一次，结果与事实共享给同批参与主机 |
+| `timeout` | `string` / `integer` | 单次任务动作的时限，如 `500ms`、`2m` 或整数秒。优先于运行默认任务超时 |
+| `delegate_to` | `string` | 将本任务委托到清单中另一台主机 IP 执行（使用该主机的连接并临时替换 `ip` / `user`） |
+| `connection` | `string` | 覆盖连接模式：`ssh` 或 `local` |
+| `become` | `boolean` | 覆盖全局提权开关（`true` / `false`） |
+| `become_method` | `string` | 覆盖提权方式：`sudo` 或 `su` |
+| `become_user` | `string` | 覆盖提权目标用户名 |
+| `become_password` | `string` | 覆盖提权密码（支持 Vault） |
+| `block` | `array<Task>` | 主任务块可嵌套。子任务继承标签、提权、连接、委托和 `ignore_errors` 等设置，可显式覆盖。块本身禁用 `loop` |
+| `rescue` | `array<Task>` | 当 `block` 内有任务失败时执行；若 `rescue` 全部成功，异常被捕获恢复，Play 继续执行 |
+| `always` | `array<Task>` | 无论 `block` 与 `rescue` 成功或失败，离开该块前必然执行的清理任务 |
+| `compensate` | `array<Task>` | 附着在普通任务上的回滚步骤列表；若该任务成功执行后当前 Play 在后续步骤失败，将按 LIFO 逆序执行已注册的补偿任务 |
+
+### `run_once` 与 `serial` 的关系
+
+未设置 `serial` 时整个 Play 是一批。设置 `serial: 2` 时，例如四台主机会分成两批，任务最多实际执行两次。每批的首台可用主机决定是否执行，后续任务可以在同批任一主机读取注册值。
+
+```yaml
+- name: 读取本批发布标识
+  type: shell
+  run_once: true
+  args:
+    command: "printf '%s' release-2026"
+  register: release_marker
+
+- name: 验证本批发布标识
+  type: assert
+  args:
+    that: ['release_marker.stdout == "release-2026"']
+```
+
+只允许整个 Play 执行一次的动作应绑定到一个明确的清单主机，或放入单独面向该主机的 Play。
+
+### 任务超时
+
+任务超时可在桌面任务表单设置，或在运行项目时设置本次运行的默认值。CLI 使用 `--task-timeout 2m`，旧 `--timeout` 仍作为 SSH 连接时限与同步动作的后备值。任务级超时适用于每次动作尝试。外置插件继续受 60 秒上限保护。
+
+## 下一步
+
+- [变量与模板](/docs/variables) —— 变量优先级、主机事实与表达式
+- [内置插件](/docs/plugins) —— 每个 `type` 的完整参数参考

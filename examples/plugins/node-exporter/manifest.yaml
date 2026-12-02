@@ -1,0 +1,49 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/node-exporter
+version: 1.0.0
+title: Node Exporter Installer
+description: Fetch verified Prometheus node_exporter binary archive, safely extract to approved root, and manage preconfigured systemd service.
+runtime: {type: goja, entry: index.js}
+permissions: [artifact.fetch, archive.extract, fs.become, service.ensure]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [member, root]
+  properties:
+    source:
+      type: string
+      pattern: '^[A-Za-z][A-Za-z0-9_-]{0,63}$'
+      default: release
+      description: Approved artifact source alias in scopes.
+    member:
+      type: string
+      minLength: 1
+      description: Relative path of the node_exporter executable inside the archive.
+    root:
+      type: string
+      minLength: 1
+      description: Approved remote text root alias for installation directory.
+    path:
+      type: string
+      minLength: 1
+      default: node_exporter
+      description: Destination relative path under the approved root.
+    serviceUnit:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,247}\.service$'
+      description: Optional preconfigured systemd unit name to trigger upon binary installation.
+    serviceAction:
+      type: string
+      enum: [start, restart]
+      default: restart
+      description: Action to perform on the service unit when binary is applied or would change.
+examples:
+  - name: Install node_exporter binary and restart service
+    args:
+      source: release
+      member: node_exporter-1.8.2.linux-amd64/node_exporter
+      root: bin
+      path: node_exporter
+      serviceUnit: node_exporter.service
+      serviceAction: restart

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FleetKite SSH Terminal</title>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 id="terminal-title">FleetKite SSH</h1>
+      <p id="terminal-status" role="status"></p>
+    </div>
+    <div class="actions">
+      <button id="terminal-reconnect" type="button"></button>
+      <button id="terminal-disconnect" type="button"></button>
+    </div>
+  </header>
+  <div id="terminal-search" hidden>
+    <input type="search">
+    <button type="button" id="find-prev" title="Previous" aria-label="Previous">↑</button>
+    <button type="button" id="find-next" title="Next" aria-label="Next">↓</button>
+    <button type="button" id="find-close" title="Close" aria-label="Close">×</button>
+  </div>
+  <dialog id="terminal-paste">
+    <strong></strong>
+    <pre></pre>
+    <div class="actions">
+      <button type="button" id="cancel-paste"></button>
+      <button type="button" id="confirm-paste"></button>
+    </div>
+  </dialog>
+  <main id="terminal-screen" aria-labelledby="terminal-title"></main>
+  <div id="terminal-context-menu" class="terminal-context-menu" role="menu" hidden>
+    <button type="button" role="menuitem" data-cmd="copy"></button>
+    <button type="button" role="menuitem" data-cmd="paste"></button>
+    <button type="button" role="menuitem" data-cmd="copy-line"></button>
+    <hr>
+    <button type="button" role="menuitem" data-cmd="search"></button>
+    <button type="button" role="menuitem" data-cmd="select-all"></button>
+    <button type="button" role="menuitem" data-cmd="clear"></button>
+    <hr>
+    <button type="button" role="menuitem" data-cmd="export-log"></button>
+  </div>
+  <script type="module" src="./src/terminal.ts"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+apiVersion: fleetkite.io/v2
+kind: Plugin
+id: fleetkite/wasm-config
+version: 1.0.0
+title: Wasm JSON configuration
+description: Validate and atomically apply a JSON configuration in an approved directory
+runtime: {type: wasm-wasi, entry: plugin.wasm}
+permissions: [fs.manage]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [root, path, label]
+  properties:
+    root: {type: string, minLength: 1}
+    path: {type: string, minLength: 1}
+    label: {type: string}
+examples:
+  - name: Manage JSON configuration
+    args: {root: config, path: demo.json, label: demo}

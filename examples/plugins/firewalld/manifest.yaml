@@ -1,0 +1,25 @@
+apiVersion: fleetkite.io/v1.5
+kind: Plugin
+id: fleetkite/firewalld
+version: 1.0.0
+title: Firewalld Runtime Port Manager
+description: Query firewalld running state and add approved runtime firewall port rules using fixed profiles.
+runtime: {type: goja, entry: index.js}
+permissions: [cmd.query, cmd.change]
+argsSchema:
+  type: object
+  additionalProperties: false
+  required: [port, protocol]
+  properties:
+    port:
+      type: integer
+      minimum: 1
+      maximum: 65535
+      description: Exact numeric TCP/UDP port number.
+    protocol:
+      type: string
+      enum: [tcp, udp]
+      description: Network protocol for the port rule.
+examples:
+  - name: Allow runtime port 8443/tcp in firewalld
+    args: {port: 8443, protocol: tcp}

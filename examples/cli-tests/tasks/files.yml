@@ -1,0 +1,167 @@
+- name: 创建目录并设置模式
+  type: file
+  args:
+    path: '{{test_dir}}/data'
+    state: directory
+    mode: '0750'
+- name: 重复目录操作
+  type: file
+  args:
+    path: '{{test_dir}}/data'
+    state: directory
+    mode: '0750'
+  register: directory_again
+- name: 目录操作幂等
+  type: assert
+  args:
+    that:
+    - directory_again.status == 'ok'
+- name: 上传文本
+  type: transfer_file
+  args:
+    local_path: ../fixtures/payload.txt
+    remote_path: '{{test_dir}}/payload.txt'
+- name: 重复上传
+  type: transfer_file
+  args:
+    local_path: ../fixtures/payload.txt
+    remote_path: '{{test_dir}}/payload.txt'
+  register: upload_again
+- name: 上传幂等
+  type: assert
+  args:
+    that:
+    - upload_again.status == 'ok'
+- name: 下载到本地 artifacts 目录
+  type: transfer_file
+  args:
+    local_path: ../artifacts/{{test_name}}/download.txt
+    remote_path: '{{test_dir}}/payload.txt'
+    direction: download
+- name: 重复下载
+  type: transfer_file
+  args:
+    local_path: ../artifacts/{{test_name}}/download.txt
+    remote_path: '{{test_dir}}/payload.txt'
+    direction: download
+  register: download_again
+- name: 下载幂等
+  type: assert
+  args:
+    that:
+    - download_again.status == 'ok'
+- name: 读取元数据和摘要
+  type: stat
+  args:
+    path: '{{test_dir}}/payload.txt'
+    get_checksum: true
+    get_md5: true
+  register: info
+- name: 校验上传内容
+  type: assert
+  args:
+    that:
+    - info.exists
+    - info.isreg
+    - info.checksum == 'afdc26dbfad8c6df5eb10519699434ab5fb0f8ae6f18acae8bb71d154d32de84'
+    - info.md5 == '4783e619486fbe9153982128397de481'
+- name: 查询不存在的文件
+  type: stat
+  args:
+    path: '{{test_dir}}/not-present'
+  register: missing
+- name: stat 缺失文件返回 false
+  type: assert
+  args:
+    that:
+    - missing.exists == false
+- name: 渲染模板
+  type: template
+  args:
+    src: ../fixtures/config.tpl
+    dest: '{{test_dir}}/app.conf'
+    mode: '0640'
+- name: 重复渲染
+  type: template
+  args:
+    src: ../fixtures/config.tpl
+    dest: '{{test_dir}}/app.conf'
+    mode: '0640'
+  register: template_again
+- name: 模板幂等
+  type: assert
+  args:
+    that:
+    - template_again.status == 'ok'
+- name: 只修改模板文件权限
+  type: template
+  args:
+    src: ../fixtures/config.tpl
+    dest: '{{test_dir}}/app.conf'
+    mode: '0600'
+- name: 校验模板内容和权限
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/app.conf")" = "$(printf "app=DEMO\nport=8123")" && test "$(stat -c %a "{{test_dir}}/app.conf")"
+      = 600
+- name: 创建配置行
+  type: lineinfile
+  args:
+    path: '{{test_dir}}/lines.conf'
+    line: alpha=1
+    create: true
+- name: 重复添加行
+  type: lineinfile
+  args:
+    path: '{{test_dir}}/lines.conf'
+    line: alpha=1
+    create: true
+  register: line_again
+- name: 配置行幂等
+  type: assert
+  args:
+    that:
+    - line_again.status == 'ok'
+- name: 替换、备份并输出 diff
+  type: lineinfile
+  args:
+    path: '{{test_dir}}/lines.conf'
+    regexp: ^alpha=
+    line: alpha=2
+    backup: true
+- name: 校验替换和备份
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/lines.conf")" = alpha=2 && ls "{{test_dir}}"/lines.conf.*.bak >/dev/null
+- name: 删除匹配行
+  type: lineinfile
+  args:
+    path: '{{test_dir}}/lines.conf'
+    regexp: ^alpha=
+    state: absent
+- name: 校验删除行
+  type: shell
+  args:
+    command: test ! -s "{{test_dir}}/lines.conf"
+- name: 解压本地 tar.gz
+  type: unarchive
+  args:
+    src: ../fixtures/bundle.tar.gz
+    dest: '{{test_dir}}/unpacked'
+    creates: '{{test_dir}}/unpacked/nested/content.txt'
+- name: 重复解压由 creates 阻止
+  type: unarchive
+  args:
+    src: ../fixtures/bundle.tar.gz
+    dest: '{{test_dir}}/unpacked'
+    creates: '{{test_dir}}/unpacked/nested/content.txt'
+  register: archive_again
+- name: 解压幂等
+  type: assert
+  args:
+    that:
+    - archive_again.status == 'ok'
+- name: 校验归档内容
+  type: shell
+  args:
+    command: test "$(cat "{{test_dir}}/unpacked/nested/content.txt")" = "archive content"

@@ -1,0 +1,188 @@
+.global-settings-layout {
+  max-width: 820px;
+}
+
+.global-settings-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.global-settings-header > div {
+  flex: 1 1 320px;
+}
+
+.global-settings-header .btn {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.global-settings-card.card {
+  padding: 0;
+  border-color: var(--border-default, #e2e8f0);
+}
+
+.global-settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border-default, #e2e8f0);
+  border-radius: 12px 12px 0 0;
+  background: var(--bg-canvas, #f6f8fb);
+}
+
+.global-settings-tabs [role="tab"] {
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.global-settings-tabs [role="tab"]:hover,
+.global-settings-tabs [aria-selected="true"] {
+  color: var(--primary-600, #2563eb);
+  background: #fff;
+}
+
+.global-settings-tabs [aria-selected="true"] {
+  border-color: var(--border-default, #e2e8f0);
+}
+
+.global-settings-tabs [role="tab"]:focus-visible {
+  outline: 2px solid var(--primary-600, #2563eb);
+  outline-offset: -2px;
+}
+
+.global-settings-card [role="tabpanel"] {
+  padding: 16px 20px 18px;
+}
+
+.global-settings-description,
+.global-settings-hint,
+.global-settings-workspace-hint {
+  color: var(--text-muted, #64748b);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.global-settings-description {
+  margin: 0 0 12px;
+}
+
+.global-settings-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.global-settings-fields + .global-settings-fields {
+  margin-top: 12px;
+}
+
+.global-settings-engine-fields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.global-settings-engine-fields .form-input {
+  height: 36px;
+}
+
+.global-settings-select {
+  position: relative;
+}
+
+.global-settings-select select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 30px;
+  cursor: pointer;
+}
+
+.global-settings-select::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 13px;
+  width: 7px;
+  height: 7px;
+  border: solid var(--text-muted, #64748b);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+.global-settings-method {
+  min-width: 0;
+  border: 0;
+}
+
+.global-settings-method-options,
+.global-settings-method-options label {
+  display: flex;
+  align-items: center;
+}
+
+.global-settings-method-options {
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  min-height: 36px;
+}
+
+.global-settings-method-options label {
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.global-settings-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.global-settings-workspace-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.global-settings-workspace-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-family: monospace;
+}
+
+.global-settings-workspace-hint {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.global-settings-workspace-hint span {
+  display: block;
+}
+
+@media (max-width: 740px) {
+  .global-settings-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .global-settings-engine-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

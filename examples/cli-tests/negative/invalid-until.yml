@@ -1,0 +1,13 @@
+# 预期退出码 1。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：invalid-until.yml
+  hosts: all
+  tasks:
+  - name: until 无效表达式应失败
+    type: shell
+    args:
+      command: 'true'
+    register: r
+    until: missing_variable == true
+    retries: 2
+    delay: 1

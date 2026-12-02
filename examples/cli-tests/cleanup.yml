@@ -1,0 +1,13 @@
+# 将 vars 中的目录与名称改成失败日志中的真实值，再用同一 connection.local.yml 运行。
+# 校验目录前缀、长度、OWNER 标记后才清理；不支持通配符清理。
+vars:
+  test_dir: /tmp/ma_cli_REPLACE1
+  test_name: ma_cli_REPLACE1
+plays:
+- name: 手动恢复被中断的测试
+  hosts: all
+  tasks:
+  - name: 恢复清理
+    type: include_tasks
+    args:
+      file: tasks/cleanup.yml

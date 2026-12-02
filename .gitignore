@@ -1,0 +1,42 @@
+# Go binaries
+/fleetkite
+/mini-ansible
+/wails-app/fleetkite-desktop
+/wails-app/mini-ansible-web
+bin/
+*.exe
+*.exe~
+*.test
+
+# Logs
+*.log
+logs/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Vendor (if any)
+vendor/
+
+# Temporary files
+tmp/
+temp/
+/wails-app/.wails-version-build/
+
+# Reusable CLI test profiles, generated merged configs and downloaded artifacts
+examples/cli-tests/connection.local.yml
+examples/cli-tests/**/.cli-test-*.yml
+examples/cli-tests/artifacts/
+
+# Private CLI configurations shown in the documentation
+/*.local.yml
+/*.local.yaml
+/*.local.json

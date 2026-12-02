@@ -1,0 +1,54 @@
+{
+  "playbook": {
+    "concurrency": 1,
+    "servers": [
+      {"ip": "leader", "connection": "local"},
+      {"ip": "follower", "connection": "local"},
+      {"ip": "pending", "connection": "local"}
+    ],
+    "plays": [{
+      "name": "Rollout",
+      "hosts": "all",
+      "serial": 2,
+      "gather_facts": false,
+      "tasks": [
+        {"name": "Publish", "type": "shell", "run_once": true, "register": "release", "args": {"command": "printf ready"}},
+        {"name": "Verify shared result", "type": "assert", "args": {"that": ["release.stdout == 'ready'"]}},
+        {"name": "Loop with retry", "type": "shell", "when": "inventory_hostname == 'leader'", "loop": ["first", "second"], "until": "result.stdout == item", "retries": 1, "args": {"command": "printf %s {{ item }}"}},
+        {"name": "Apply", "type": "shell", "when": "inventory_hostname == 'leader'", "args": {"command": "true"}, "compensate": [
+          {"name": "Undo", "type": "shell", "args": {"command": "true"}},
+          {"name": "Verify rollback failure", "type": "fail", "args": {"msg": "fixture failure"}},
+          {"name": "Optional undo", "type": "debug", "when": false, "args": {"msg": "fixture skip"}}
+        ]},
+        {"name": "Stop rollout", "type": "fail", "when": "inventory_hostname == 'leader'", "args": {"msg": "fixture failure"}}
+      ]
+    }]
+  },
+  "tasks": {
+    "ok": 2,
+    "changed": 3,
+    "failed": 1,
+    "skipped": 4,
+    "stopped": 0,
+    "compensation_ok": 1,
+    "compensation_failed": 1,
+    "compensation_skipped": 1,
+    "compensation_stopped": 0
+  },
+  "events": [
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/0", "task": "Publish", "status": "changed"},
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/1", "task": "Verify shared result", "status": "ok"},
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/2", "task": "Loop with retry", "status": "changed"},
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/3", "task": "Apply", "status": "changed"},
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/4", "task": "Stop rollout", "status": "failed"},
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/3/compensate/0", "task": "Compensate: Undo", "status": "changed", "phase": "compensation"},
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/3/compensate/1", "task": "Compensate: Verify rollback failure", "status": "failed", "phase": "compensation"},
+    {"type": "task_end", "host": "leader", "task_id": "play/0/tasks/3/compensate/2", "task": "Compensate: Optional undo", "status": "skipped", "phase": "compensation"},
+    {"type": "task_end", "host": "follower", "task_id": "play/0/tasks/0", "task": "Publish", "status": "skipped"},
+    {"type": "task_end", "host": "follower", "task_id": "play/0/tasks/1", "task": "Verify shared result", "status": "ok"},
+    {"type": "task_end", "host": "follower", "task_id": "play/0/tasks/2", "task": "Loop with retry", "status": "skipped"},
+    {"type": "task_end", "host": "follower", "task_id": "play/0/tasks/3", "task": "Apply", "status": "skipped"},
+    {"type": "task_end", "host": "follower", "task_id": "play/0/tasks/4", "task": "Stop rollout", "status": "skipped"},
+    {"type": "host_end", "host": "pending", "status": "stopped", "line": "Not run after an earlier batch failed"}
+  ]
+}

@@ -1,0 +1,323 @@
+# Builds the FleetKite desktop app and the single-file CLI for every supported
+# platform, and publishes them as a GitHub release.
+#
+# The macOS packages are built on a Mac, the Windows one on a Windows runner and
+# the Linux one on Ubuntu. Each job builds the app natively rather than
+# cross-compiling, because the desktop app links against the platform's web
+# view and the packaging steps are platform-specific.
+#
+# The tag is the trigger: pushing v* builds every platform and attaches the
+# artifacts to a draft release, which stays a draft until a human publishes it.
+# The CLI is built for all five targets in one job, because it is a single Go
+# module with no platform-specific code.
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag to build, e.g. v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # The toolchain the repository builds with. AGENTS.md pins these two, and the
+  # Wails CLI has to match the wails/v2 version in wails-app/go.mod.
+  GO_VERSION: "1.26"
+  NODE_VERSION: "26"
+  WAILS_VERSION: "v2.12.0"
+
+jobs:
+  resolve-tag:
+    name: Resolve release tag
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    outputs:
+      tag: ${{ steps.revision.outputs.tag }}
+      sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - name: Validate release tag
+        run: |
+          if [[ "$TAG" != v* ]] || ! git check-ref-format "refs/tags/$TAG"; then
+            echo "Expected a valid release tag beginning with v." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Record the commit
+        id: revision
+        env:
+          PUSH_SHA: ${{ github.event_name == 'push' && github.event.after || '' }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse --verify 'HEAD^{commit}')
+          tag_object=$(git rev-parse --verify "refs/tags/$TAG")
+          if [[ -n "$PUSH_SHA" && "$PUSH_SHA" != "$sha" && "$PUSH_SHA" != "$tag_object" ]]; then
+            echo "Release tag changed since the push: $TAG" >&2
+            exit 1
+          fi
+          bash scripts/release-version.sh "$TAG"
+          printf 'tag=%s\nsha=%s\n' "$TAG" "$sha" >> "$GITHUB_OUTPUT"
+
+  cli:
+    name: CLI
+    needs: resolve-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-tag.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.sum
+
+      # The CLI is pure Go, so all five targets come out of one module. The
+      # names match what the download page links to.
+      - name: Build the CLI for every platform
+        env:
+          FLEETKITE_RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ./build.sh linux   amd64 dist/fleetkite-linux-amd64
+          ./build.sh linux   arm64 dist/fleetkite-linux-arm64
+          ./build.sh macos   amd64 dist/fleetkite-macos-amd64
+          ./build.sh macos   arm64 dist/fleetkite-macos-arm64
+          ./build.sh windows amd64 dist/fleetkite-windows-amd64.exe
+      - name: Checksum the CLI binaries
+        working-directory: dist
+        run: sha256sum fleetkite-* > fleetkite-SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleetkite-cli
+          path: dist/
+          if-no-files-found: error
+
+  desktop-macos:
+    name: Desktop (macOS)
+    needs: resolve-tag
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-tag.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: wails-app/go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: wails-app/frontend/package-lock.json
+
+      - name: Install the Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: Install the frontend dependencies
+        working-directory: wails-app/frontend
+        run: npm ci
+
+      # Both architectures come out of one invocation. Two separate builds would
+      # each name their bundle FleetKite.app, and the second would overwrite
+      # the first; this way the bundles are wails-app-amd64.app and
+      # wails-app-arm64.app.
+      - name: Build both apps
+        env:
+          FLEETKITE_RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          # The frontend build is the memory-hungry part of the wails build.
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: bash scripts/build-desktop.sh -platform darwin/amd64,darwin/arm64 -clean
+
+      - name: Package the apps
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          mv wails-app/build/bin/wails-app-arm64.app dist/FleetKite-macos-arm64.app
+          mv wails-app/build/bin/wails-app-amd64.app dist/FleetKite-macos-amd64.app
+          cd dist
+          # ditto keeps the symlinks inside the bundle intact; the zip command
+          # would flatten them and macOS would refuse to launch the app.
+          ditto -c -k --sequesterRsrc --keepParent FleetKite-macos-arm64.app FleetKite-macos-arm64.app.zip
+          ditto -c -k --sequesterRsrc --keepParent FleetKite-macos-amd64.app FleetKite-macos-amd64.app.zip
+          shasum -a 256 FleetKite-macos-arm64.app.zip FleetKite-macos-amd64.app.zip > FleetKite-macos-SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleetkite-desktop-macos
+          path: |
+            dist/*.zip
+            dist/*SHA256SUMS
+          if-no-files-found: error
+
+  desktop-windows:
+    name: Desktop (Windows)
+    needs: resolve-tag
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-tag.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: wails-app/go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: wails-app/frontend/package-lock.json
+
+      - name: Install the Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: Install the frontend dependencies
+        working-directory: wails-app/frontend
+        run: npm ci
+
+      - name: Build the app
+        shell: bash
+        env:
+          FLEETKITE_RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: bash scripts/build-desktop.sh -platform windows/amd64 -clean -o FleetKite-windows-amd64.exe
+
+      - name: Package the app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item wails-app/build/bin/FleetKite-windows-amd64.exe dist/FleetKite-windows-amd64.exe
+          Compress-Archive -Path dist/FleetKite-windows-amd64.exe -DestinationPath dist/FleetKite-windows-amd64.zip
+          $hash = (Get-FileHash dist/FleetKite-windows-amd64.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  FleetKite-windows-amd64.exe" | Out-File -Encoding ascii dist/FleetKite-windows-SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleetkite-desktop-windows
+          path: dist/
+          if-no-files-found: error
+
+  desktop-linux:
+    name: Desktop (Linux)
+    needs: resolve-tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-tag.outputs.sha }}
+          persist-credentials: false
+
+      # Wails v2 links against WebKitGTK and GTK through cgo. Ubuntu 24.04
+      # ships only the 4.1 series, so the webkit2_41 build tag selects the
+      # matching pkg-config package; without it the build fails to link.
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config build-essential \
+            libgtk-3-dev libglib2.0-dev libwebkit2gtk-4.1-dev
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: wails-app/go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: wails-app/frontend/package-lock.json
+
+      - name: Install the Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: Install the frontend dependencies
+        working-directory: wails-app/frontend
+        run: npm ci
+
+      - name: Build the app
+        env:
+          FLEETKITE_RELEASE_TAG: ${{ needs.resolve-tag.outputs.tag }}
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: bash scripts/build-desktop.sh -platform linux/amd64 -tags webkit2_41 -clean -o FleetKite-linux-amd64
+
+      - name: Package the app
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp wails-app/build/bin/FleetKite-linux-amd64 dist/FleetKite-linux-amd64
+          tar -czf dist/FleetKite-linux-amd64.tar.gz -C dist FleetKite-linux-amd64
+          cd dist
+          sha256sum FleetKite-linux-amd64 FleetKite-linux-amd64.tar.gz > FleetKite-linux-SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleetkite-desktop-linux
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [resolve-tag, cli, desktop-macos, desktop-windows, desktop-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Collect the artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Recheck the tag before attaching assets built from the resolved commit.
+      # Use a separate path so checkout leaves the collected assets alone.
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.resolve-tag.outputs.tag }}
+          persist-credentials: false
+          path: release-tag
+
+      - name: Upload artifacts to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+          BUILD_SHA: ${{ needs.resolve-tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git -C release-tag rev-parse --verify 'HEAD^{commit}')" != "$BUILD_SHA" ]]; then
+            echo "Release tag no longer points to the built commit: $TAG" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != true ]]; then
+              echo "Refusing to overwrite a published release: $TAG" >&2
+              exit 1
+            fi
+          else
+            gh release create "$TAG" --verify-tag --repo "$GITHUB_REPOSITORY" --draft --title "FleetKite $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber dist/*

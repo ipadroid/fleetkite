@@ -1,0 +1,10 @@
+# 预期退出码 1。 用相同连接配置运行，勿并入正常成功用例。
+plays:
+- name: 预期失败：assert.yml
+  hosts: all
+  tasks:
+  - name: 断言失败必须使 CLI 失败
+    type: assert
+    args:
+      that:
+      - 1 == 2

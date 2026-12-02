@@ -1,0 +1,123 @@
+---
+title: 快速开始
+description: 从导入主机到执行第一个剧本的完整路径。
+---
+
+<figure>
+  <a href="/images/docs/desktop-workbench.gif">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcSet="/images/docs/terminal-split.webp" />
+      <img src="/images/docs/desktop-workbench.gif" width={1536} height={878}
+        className="h-auto w-full rounded-lg" alt="FleetKite 桌面端依次展示资产管理、终端、安全体检、剧本工作台、角色管理、插件管理、定时任务、执行审计、全局配置和系统设置" />
+    </picture>
+  </a>
+  <figcaption>按左侧菜单顺序展示 10 个功能页。点击图片查看原尺寸 GIF。</figcaption>
+</figure>
+
+大多数用户使用 FleetKite 的自然路径并不是一上来手写复杂的 YAML，而是**先把它作为每天都会打开的本地 SSH + SFTP 工作台，再在需要批量操作时自然启用巡检、指令库和声明式剧本**。
+
+下面这条路径可以在十分钟内走完。
+
+## 第 1 步：导入主机清单
+
+进入「资产管理 → 主机列表 → 更多操作 → 导入主机清单」，选择或拖入本机的 OpenSSH 配置文件（如 `~/.ssh/config`）或静态 Ansible YAML / INI 清单。
+
+在预览列表里勾选要导入的主机并确认。已有相同地址与端口的记录会自动保留；导入沿用清单中指定的 SSH 端口，未指定时使用 22。
+
+只想要一台临时机器的话不必入库：在终端页按 `⌘/Ctrl+K` 输入 `user@host[:port]` 即可直连，内存凭据在会话关闭时自动擦除。
+
+![包含四台演示主机的资产列表，右上角更多操作中显示导入主机清单](/images/docs/host-inventory.webp)
+
+## 第 2 步：集中管理 SSH 凭据
+
+在「资产管理 → SSH 凭证」中保存可复用的用户名、密码或本地私钥路径。密码在本地 SQLite 中加密保存，也支持在编辑凭证时选一台关联主机直接「试连」。随后可在主机列表勾选多台主机「批量关联凭证」。
+
+![SSH 凭证库中的演示密钥条目已关联两台主机](/images/docs/ssh-credentials.webp)
+
+## 第 3 步：只读巡检与首次主机密钥核对
+
+勾选最多 32 台 Linux 主机并点击「只读巡检」。
+
+首次遇到未知主机密钥时，界面会展示 SHA-256 指纹。核对无误后勾选信任，密钥才写入本机 `~/.ssh/known_hosts`；选择跳过时，已经受信任的主机仍会运行，其他主机则在结果中显示连接失败。
+
+![首次巡检前核对两台演示主机的 SSH 公钥指纹](/images/docs/host-keys.webp)
+
+巡检完成后可以看到各台机器的主机名、操作系统、负载与磁盘用量。
+
+![只读巡检成功后的双主机结果，显示系统、负载与磁盘信息](/images/docs/read-only-inspection.webp)
+
+<Callout title="为什么要核对指纹">
+指纹核对是唯一能确认「我连上的确实是我以为的那台机器」的环节。跳过它意味着把主机的身份完全交给网络路径，因此 FleetKite 默认开启 `strict_host_key_check`，并且对跳板机同样严格核验。
+</Callout>
+
+## 第 4 步：日常终端工作流
+
+进入「终端」页面开始日常运维：
+
+- **多标签与混合分屏**：双击分组树中的主机新建标签，也可点击「本机终端」与 SSH 标签混合使用；支持左右 / 上下分屏原地切换、双击标签克隆会话、在终端上方标签栏中右键点击会话标签，绑定 5 种环境色标（生产红 / 预发橙 / 测试蓝 / 开发绿 / 运维紫）。
+- **快速切换**：`⌘/Ctrl+K` 快速切换标签、主机、快捷指令与交互宏。
+- **非阻塞 SFTP 与 ZMODEM**：点击右侧工具栏「SFTP 文件」管理远端目录；大文件或目录的拖放上传 / 下载自动启用独立 SSH 通道并支持断点续传，不阻塞当前终端输入。可开启「跟随终端目录（Follow CWD）」，双击普通文本文件（`<= 1 MiB`）在线修改并 `⌘/Ctrl+S` 写回，也支持终端内原生 `rz` / `sz`（ZMODEM）收发。
+- **状态感知与安全排障**：
+  - 点击状态栏波形图标展开轻量资源监控条，每 5 秒通过独立短生命周期只读会话采集 CPU、内存、Load、根分区磁盘与网卡吞吐，绝不向交互 PTY 注入命令；
+  - 在外观抽屉开启关键词实时高亮（如 `ERROR/FATAL`、`WARN`、`IPv4`、`HTTP 4xx/5xx`）、心跳保活与自动重连，以及去 ANSI 实时会话录制；
+  - 若需穿过堡垒机、跳板选单或自动 `sudo`，可在右侧「快捷指令」抽屉配置多步交互宏（Send-Expect）或自动应答（仅在远端停在提示行静默等待时触发，防滚动输出误触）；按主机配置 SOCKS5 / HTTP / HTTPS 代理与持久端口转发（`-L` / `-D` / `-R`）。
+
+![快速启动器列出本机终端、已打开标签、主机和快捷指令](/images/docs/quick-launcher.webp)
+
+![SSH 会话旁的 SFTP 面板列出远端服务目录和 README 文件](/images/docs/sftp-directory.webp)
+
+## 第 5 步：过渡到批量自动化
+
+当你发现同样的排查或部署步骤需要在多台机器上反复执行时，可以沿下面 4 步平滑升级：
+
+### 1. 多机广播
+
+在终端底栏点击「广播」勾选 2 台及以上已连接会话，即可同步向多台主机发送命令。
+
+### 2. 快捷指令一键生成剧本
+
+把常用命令沉淀到「快捷指令 → 指令库」（支持全局 / 分组 / 主机作用域与 `{{param:default|a|b}}` 参数占位符），勾选一条或多条指令即可一键生成剧本草稿。
+
+### 3. 可视化编排与差异预检
+
+进入「剧本工作台」，用表格和任务抽屉编辑步骤，也可以随时切到 YAML 源码视图编辑，或让 AI 助手通过 [MCP 服务](/docs/cli#mcp-只读-ai--mcp-服务) 生成并离线校验。
+
+点击右上角「差异预检」先以 `--check --diff` 确认实际变更，再点击「立即执行」。运行弹窗可多选「指定标签」和「跳过标签」，同一标签只能选在一侧。
+
+![差异预检弹窗中已启用 Check Mode 和 Diff Mode，并将目标限制到 staging 分组](/images/docs/diff-preview.webp)
+
+### 4. 执行审计与失败直连终端
+
+所有剧本与即席命令运行都会进入「执行审计」，支持按项目 / 状态筛选、逐主机事件、变更 Diff 与离线 HTML 报告导出。如果某台主机执行失败，直接在审计详情的「主机进展」中点击该主机即可打开 SSH 终端排查。
+
+![在执行审计的变更差异标签查看预检预测的配置变化](/images/docs/execution-audit.webp)
+
+## 用 CLI 走同一条路
+
+同样的剧本也能直接在命令行执行：
+
+```sh
+# 构建单文件 CLI
+go build -o ./fleetkite ./cmd
+
+# 查看内置插件目录与指定插件的完整参数说明
+./fleetkite plugins list
+./fleetkite plugins show shell
+
+# 离线校验剧本语法、主机匹配与参数（不建立 SSH 连接）
+./fleetkite validate --config examples/ops-playbooks/01-system-inspection.yml --strict
+
+# 预演变更与差异（dry-run），确认无误后再正式运行
+./fleetkite run --config facts.yml --check --diff
+./fleetkite run --config facts.yml --format json
+```
+
+<Callout type="warn" title="执行远程剧本前">
+请确认默认开启的 `strict_host_key_check: true` 能够从 `~/.ssh/known_hosts`（或 `global.known_hosts_path`）匹配到目标主机的公钥指纹。若剧本暂不连接远程主机，可在 Play 中设置 `connection: local` 或将 `gather_facts: false`。
+</Callout>
+
+## 下一步
+
+- [安装与构建](/docs/installation) —— 三种安装方式的完整说明
+- [核心概念](/docs/concepts) —— 理解六个核心对象与执行顺序
+- [内置插件](/docs/plugins) —— 27 个插件的完整参数参考

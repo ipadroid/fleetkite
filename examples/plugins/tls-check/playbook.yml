@@ -1,0 +1,16 @@
+global:
+  known_hosts_path: ~/.ssh/known_hosts
+servers:
+  - ip: host.example.test
+    user: ops
+    key_path: ~/.ssh/id_rsa
+plays:
+  - name: Verify TLS certificate status
+    hosts: all
+    tasks:
+      - name: Check API TLS expiration
+        type: fleetkite/tls-check
+        args:
+          endpoint: cert
+          warnDays: 30
+          failOnExpiring: false
