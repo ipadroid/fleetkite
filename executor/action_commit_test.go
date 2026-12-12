@@ -46,3 +46,28 @@ func TestDebugMasksBeforeRegister(t *testing.T) {
 		t.Fatalf("expected masked register, err=%v", err)
 	}
 }
+
+func TestDebugDictionaryLabelsAndSecrets(t *testing.T) {
+	tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	for _, tc := range []struct{ key, value, want string }{
+		{"a", "public", "a public"}, {"password", "sentinel", "password ***MASKED***"},
+	} {
+		vs := plugin.NewVariableStore()
+		task := config.Task{Type: "debug", Connection: "local", Loop: map[string]any{tc.key: tc.value}, Args: map[string]any{"msg": "{{ item.key }} {{ item.value }}"}}
+		result, err := tr.executeTaskContext(t.Context(), nil, config.Server{}, task, vs, nil)
+		if err != nil || result == nil || result.Msg != tc.want {
+			t.Fatalf("dictionary output %q was not handled correctly: %v", tc.key, err)
+		}
+	}
+}
+
+func TestDebugIndexedDictionaryAndUserKey(t *testing.T) {
+	tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	vs := plugin.NewVariableStore()
+	vs.Set("profile", map[string]any{"key": "sentinel"})
+	task := config.Task{Type: "debug", Connection: "local", Loop: map[string]any{"password": "sentinel"}, LoopControl: &config.LoopControl{IndexedItems: true}, Args: map[string]any{"msg": "{{ item.value.key }} {{ value.value }} {{ profile.key }}"}}
+	result, err := tr.executeTaskContext(t.Context(), nil, config.Server{}, task, vs, nil)
+	if err != nil || result == nil || result.Msg != "password ***MASKED*** ***MASKED***" {
+		t.Fatalf("indexed dictionary mask failed: %v", err)
+	}
+}

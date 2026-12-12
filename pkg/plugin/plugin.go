@@ -32,6 +32,7 @@ const (
 	ContextKeyTransferSecurity ContextKey = "transfer_security"
 	ContextKeyTimeout          ContextKey = "timeout"
 	ContextKeyVars             ContextKey = "vars"
+	ContextKeyLoggingVars      ContextKey = "logging_vars"
 	ContextKeySSHUser          ContextKey = "ssh_user"
 	ContextKeyWorkspace        ContextKey = "workspace"
 	ContextKeyCheckMode        ContextKey = "check_mode"

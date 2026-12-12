@@ -28,10 +28,13 @@ func (p *DebugPlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *DebugPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	// Get VariableStore from context
-	vs, ok := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
+	values, ok := ctx.Value(plugin.ContextKeyLoggingVars).(plugin.LoggingVariables)
 	if !ok {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("variable store not available")
+		vs, ok := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
+		if !ok || vs == nil {
+			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("variable store not available")
+		}
+		values = vs.GetAllForLogging()
 	}
 
 	// Extract parameters
@@ -52,7 +55,7 @@ func (p *DebugPlugin) Execute(ctx context.Context, conn plugin.ServerConnection,
 
 	if varName != "" {
 		// Display variable value
-		value := vs.GetForLogging(varName)
+		value := values.Lookup(varName)
 		output = fmt.Sprintf("%s: %v", varName, value)
 		resultData = map[string]interface{}{
 			"var":   varName,
@@ -60,14 +63,14 @@ func (p *DebugPlugin) Execute(ctx context.Context, conn plugin.ServerConnection,
 		}
 	} else if msg != "" {
 		// Display message with variable substitution
-		renderedMsg := plugin.RenderString(msg, vs.GetAllForLogging())
+		renderedMsg := plugin.RenderString(msg, values)
 		output = renderedMsg
 		resultData = map[string]interface{}{
 			"msg": renderedMsg,
 		}
 	} else {
 		// No msg or var specified, show all variables
-		allVars := vs.GetAllForLogging()
+		allVars := map[string]any(values)
 		var lines []string
 		for k, v := range allVars {
 			lines = append(lines, fmt.Sprintf("%s: %v", k, v))

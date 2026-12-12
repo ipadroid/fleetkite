@@ -173,17 +173,23 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 
 	// Render Args before execution
 	variables := vs.GetAll()
+	binding, _ := ctx.Value(dictionaryLoopSourceKey{}).(*dictionaryBinding)
 	renderVars := variables
 	if task.Type == "debug" {
 		// Redact before substitution, including values copied into register.
 		renderVars = vs.GetAllForLogging()
+		if binding != nil {
+			binding.maskDebugItem(renderVars)
+		}
+		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, plugin.LoggingVariables(renderVars))
 	}
 	renderedArgs := tr.applyBecomeLogic(task, renderVars)
 	tr.logger.AddSecrets(plugin.SensitiveValues(renderedArgs)...)
-	if source, ok := ctx.Value(dictionaryLoopSourceKey{}).(map[string]interface{}); ok {
+	if binding != nil {
+		source := map[string]any{binding.key: binding.value}
 		// Scan the original dictionary entry instead of treating the generated item.key as a credential.
 		variables["item"] = source
-		if task.LoopControl != nil && task.LoopControl.IndexedItems {
+		if binding.indexed {
 			variables["value"] = source
 		}
 	}
@@ -255,5 +261,27 @@ func taskSSHConnection(ctx context.Context, client *util.SSHClient) (plugin.Serv
 			_ = client.Close()
 		}
 		release()
+	}
+}
+
+// A dictionary loop synthesizes a key/value pair. "key" names the source
+// field, while the sensitivity of "value" depends on that original name.
+func (binding *dictionaryBinding) maskDebugItem(values map[string]any) {
+	restore := func(entry any) {
+		pair, ok := entry.(map[string]any)
+		if !ok {
+			return
+		}
+		pair["key"] = binding.key
+		if plugin.IsSensitiveKey(binding.key) {
+			pair["value"] = "***MASKED***"
+		}
+	}
+	if binding.indexed {
+		item, _ := values["item"].(map[string]any)
+		restore(item["value"])
+		restore(values["value"])
+	} else {
+		restore(values["item"])
 	}
 }

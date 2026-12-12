@@ -405,28 +405,11 @@ func (vs *VariableStore) GetAllForLogging() map[string]interface{} {
 	return maskTemplateMap(vs.vars)
 }
 
-// GetForLogging masks the root before traversing it so a nested lookup cannot
-// reveal a sensitive parent or decrypt a vaulted leaf.
-func (vs *VariableStore) GetForLogging(name string) any {
-	parts := vs.parsePath(name)
-	if len(parts) == 0 {
-		return ""
-	}
-	root := parts[0]
-	vs.mu.RLock()
-	value, exists := vs.vars[root]
-	vs.mu.RUnlock()
-	if !exists {
-		return ""
-	}
-	if isSensitiveKey(root) {
-		return "***MASKED***"
-	}
-	masked := maskTemplateValue(value)
-	if len(parts) == 1 {
-		return masked
-	}
-	snapshot := VariableStore{vars: map[string]any{root: masked}}
+// LoggingVariables is a detached, already masked snapshot for debug output.
+type LoggingVariables map[string]any
+
+func (values LoggingVariables) Lookup(name string) any {
+	snapshot := VariableStore{vars: values}
 	return snapshot.getNested(name)
 }
 

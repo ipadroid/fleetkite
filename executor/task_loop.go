@@ -10,6 +10,12 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
+type dictionaryBinding struct {
+	key     string
+	value   any
+	indexed bool
+}
+
 func (tr *TaskRunner) executeLoop(ctx context.Context, client *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, handlers map[string]bool) (*plugin.Result, map[string]any, error) {
 	defer vs.Preserve("item", "index", "value")()
 	items, dictionary := tr.resolveLoopItems(task.Loop, vs)
@@ -25,7 +31,10 @@ func (tr *TaskRunner) executeLoop(ctx context.Context, client *util.SSHClient, s
 		itemCtx := ctx
 		if dictionary {
 			entry := item.(map[string]any)
-			itemCtx = context.WithValue(ctx, dictionaryLoopSourceKey{}, map[string]any{entry["key"].(string): entry["value"]})
+			itemCtx = context.WithValue(ctx, dictionaryLoopSourceKey{}, &dictionaryBinding{key: entry["key"].(string), value: entry["value"], indexed: indexed})
+		} else if ctx.Value(dictionaryLoopSourceKey{}) != nil {
+			// A nested list replaces the outer dictionary's item binding.
+			itemCtx = context.WithValue(ctx, dictionaryLoopSourceKey{}, (*dictionaryBinding)(nil))
 		}
 		if indexed {
 			vs.Set("item", map[string]any{"index": index, "value": item})
