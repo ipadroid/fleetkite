@@ -1528,6 +1528,8 @@ Manage a service and its startup state.
 
 Manage a systemd unit and reload its definitions.
 
+Arguments are validated before an optional daemon reload. As with `service`, all required active and enabled queries must succeed before unit changes begin. A failed query stops the task and leaves any completed daemon reload in effect. Explicit restart and reload requests do not depend on the current active state.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -1554,7 +1556,7 @@ Manage a systemd unit and reload its definitions.
 
 #### `git`
 
-Clone or update a Git checkout on the target.
+Clone or update a Git checkout on the target. An unexpected directory probe result or a failure to read the existing origin stops the task.
 
 **Arguments**:
 

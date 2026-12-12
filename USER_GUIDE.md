@@ -1291,6 +1291,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 
 #### 27. `systemd` — Systemd 单元与 `daemon-reload` 管理
 - **用途**：专用于 systemd Linux 主机，支持先执行 `systemctl daemon-reload` 再管理具体 `.service` 单元状态和自启。
+- **执行顺序**：先校验参数，再按需重载单元定义。与 `service` 共用状态判断，启动、停止和开机自启所需的查询全部成功后才执行单元变更。查询失败会终止任务，已完成的 `daemon-reload` 不会撤销。显式重启和重载服务始终请求执行。
 - **特性**：`--check` 跳过；仅 SSH。**注意**：当前 `systemd` 插件执行 `systemctl` 命令时不自动拼接 `become` 包装，操作需要特权的单元时请以 `root` 连接目标机。
 - **输入参数**：
   - `name`（`string`，**必填**）：systemd 单元名（如 `nginx.service`）。
@@ -1314,7 +1315,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 ### 4.8 代码与容器部署插件（3 个）
 
 #### 28. `git` — 在受控机克隆或更新 Git 仓库
-- **用途**：检查远端 `.git` 目录后执行 `git clone` 或 `git fetch`/`checkout`，并在工作区有本地脏改动且 `force: false` 时安全拒绝覆盖。
+- **用途**：检查远端 `.git` 目录后执行 `git clone` 或 `git fetch`/`checkout`，并在工作区有本地脏改动且 `force: false` 时安全拒绝覆盖。目录探测命令异常、返回非预期输出或无法读取已有仓库的 origin 时，任务会失败。
 - **特性**：`--check` 跳过；仅 SSH。
 - **输入参数**：
   - `repo`（`string`，**必填**）：仓库远端 URL 或受控机本地 bare/seed 路径。

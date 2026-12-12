@@ -271,6 +271,7 @@ FleetKite **借鉴** Ansible 的部分概念（inventory、group_vars、host_var
 
 ### 5.9 插件系统（概述）
 
+- [内置插件公共逻辑收敛](CORE_PLUGIN_AUDIT.md#shared-plugin-operations)统一远端命令、软件包操作和服务状态判断。
 - [Docker / Podman 重建失败恢复](CORE_PLUGIN_AUDIT.md#container-recovery)要求先保留原实例，新实例运行后再清理旧实例。
 - [执行器职责与插件生命周期](CORE_PLUGIN_AUDIT.md#action-lifecycle)已完成。批次调度、单次执行、重试和最终状态提交分离，内置动作及外置插件共用限时调用和清理机制。
 - [核心执行与插件审计](CORE_PLUGIN_AUDIT.md)记录任务校验、连接隔离、重试结果、插件状态探测、调用限额与取消回收的要求和验收依据。

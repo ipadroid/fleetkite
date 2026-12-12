@@ -208,3 +208,19 @@ func (s Selected) Execute(ctx context.Context, input Invocation, host HostAPI) (
 
 - `go test -race -count=1 ./pkg/plugin ./plugins ./executor ./cmd` 和同范围 `go vet` 通过。两种引擎各 15 个重建用例覆盖快照变化、异常 ID、启动后退出、恢复和清理失败等。
 - 在 Ubuntu 24.04 克隆 `fleetkite-test-recreate-1213-7b4` 内使用 Docker 29.1.3 和 Podman 4.9.3。临时 Go 测试通过 SSH 测试夹具把插件命令交给克隆内的真实引擎执行。用本地 BusyBox 镜像验证端口冲突、入口程序缺失、运行和停止状态恢复、自动删除保护、成功替换、重复执行及临时容器清理。失败恢复前后比对原名对应的完整 ID 和状态。测试通过，克隆已删除。
+
+<a id="shared-plugin-operations"></a>
+
+## 内置插件公共逻辑收敛
+
+状态：已完成。实现见 `5ef8d58`。保留现有插件注册方式、参数名及结果结构。
+
+- `plugins/remote_command.go` 中的 `runRemote` 负责一次非交互 SSH 会话及关闭，原样返回合并输出。`queryRemote` 只修剪首尾空白，`hasRemoteExitStatus` 排除信号终止，`applyRemoteChange` 封装原本就返回命令输出的变更操作。Git、setup、file 及以下五个插件复用相应路径。Git 仅在目录测试返回 1 且没有诊断输出时尝试克隆。需要区分标准输出和标准错误的容器探测、交互式命令、流式传输维持各自的会话管理。
+- `plugins/package.go` 统一包参数校验、目标状态判断、预演、缓存刷新、提权和安装卸载。APT 保留 dpkg 中间状态、本地包和版本选择器处理。YUM 与 DNF 保留 RPM 探测、优先使用 DNF 的选择及兼容消息。
+- `plugins/service_plan.go` 统一参数与状态查询。所有必要查询通过后才执行单元变更，异常退出、缺失单元或未识别的输出会中止操作。`service` 继续支持预演和提权，`systemd` 在预演时跳过，实际执行时先校验参数，再按需执行 daemon-reload，之后查询和变更单元。后续失败不撤销已经执行的 daemon-reload。显式 restart/reload 无须判断当前运行态。
+
+验收依据：
+
+- `go test -race -count=1 ./plugins ./pkg/plugin ./executor ./config ./cmd` 和同范围 `go vet` 通过。共享回归覆盖会话错误、退出码、输出、预演、提权、命令顺序、Git 分支回退和服务查询失败后禁止写入。
+- 临时 Go 测试通过 SSH 测试夹具将命令交给真实工具。Ubuntu 24.04 克隆 `fleetkite-test-shared-1213-94c` 内安装和移除空白测试 deb 包，验证重复执行；用临时 systemd 单元验证两个插件的启动、重复启动、停止和缺失单元错误。已删除克隆。
+- Rocky Linux 10 上仅执行 RPM 查询，验证 YUM 和 DNF 对已安装、未安装包的预演，恢复原停机状态。临时本地 Git 仓库验证克隆、重复执行、标签和分支解析，无外部网络操作。
