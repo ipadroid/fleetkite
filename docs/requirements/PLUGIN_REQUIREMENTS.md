@@ -384,6 +384,7 @@ ABI 版本字符串为 `"1"`。请求、响应与输出的 JSON 载荷上限各 
 
 ### 11.1 已完成
 
+- [同步插件调用生命周期](CORE_PLUGIN_AUDIT.md#action-lifecycle)已统一。宿主管理每次尝试的连接、超时和取消回收。Goja 与 Wasm 共用运行前校验，按次隔离执行状态，复用 Wasm 编译缓存。现有插件接口、协议和审批格式保持兼容。验收见 `TestPluginInvocationLeaseLifetime`、`TestExtensionInvocationLifecycle`、`TestWasmSDKContract` 和 `TestContextConnectionJoinsCancellation`。
 - [核心执行与插件审计](CORE_PLUGIN_AUDIT.md)覆盖运行时、项目锁和 SDK 取消。Goja 直接执行先检查运行时、审批和参数，每次执行共享 256 次 Host 调用额度，预取 facts 计一次。原有细分限额仍然适用。解析器固定创建时的 pin 映射，非法 pin 不得写入。
 - stdio 子调用取消后释放本地槽位。已发送请求仍计入 8 个未应答请求的上限，允许一次迟到回复。验收见 `TestGojaHostCallBudget`、`TestResolverCapturesProjectPins`、`TestProjectLockRejectsInvalidPinWrites`、`TestServeIOCancelledHostCallsReleaseSlots` 和 `TestUnansweredCallsRespectWireLimit`。
 

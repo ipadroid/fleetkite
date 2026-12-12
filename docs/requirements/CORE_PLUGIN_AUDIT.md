@@ -94,36 +94,30 @@ type HostAPI interface {
 }
 ```
 
-生命周期由宿主控制。以下为可选的包内适配器定义，供后续需要统一观测或故障注入时使用，本轮未增加新的公开接口或强制插件实现钩子。绑定现有方法即可，Close 用于本次调用的资源回收，不能在这里卸载包、撤销审批或关闭共享编译缓存。
+生命周期由宿主控制。后续重构已接入以下生产入口，签名按包分组。插件实现继续使用原有的 `Plugin` 和 `PluginRuntime` 接口。
+
+`executor`
 
 ```go
-package extension
-
-import (
-    "context"
-    "errors"
-)
-
-type invocationHooks struct {
-    Resolve func(string) (Selected, error)
-    Invoke  func(context.Context, Selected, Invocation, HostAPI) (Output, error)
-    Close   func() error
+type pluginInvocation struct {
+    server  config.Server
+    client  *util.SSHClient
+    local   *plugin.LocalConnection
+    timeout time.Duration
 }
 
-func (h invocationHooks) run(ctx context.Context, id string, in Invocation, host HostAPI) (out Output, err error) {
-    defer func() { err = errors.Join(err, h.Close()) }()
-    if err = ctx.Err(); err != nil {
-        return Output{}, err
-    }
-    selected, err := h.Resolve(id)
-    if err != nil {
-        return Output{}, err
-    }
-    return h.Invoke(ctx, selected, in, host)
-}
+func (tr *TaskRunner) invokePlugin(ctx context.Context, call pluginInvocation, run func(context.Context, plugin.ServerConnection) actionExecution) actionExecution
 ```
 
-构造时三个函数都必须非空，资源已由调用方取得。生产路径先 Resolve 再创建连接包装，取得包装后立即 defer 释放。Wasm 继续按摘要缓存编译结果、按调用创建实例并归还引用。安装、审批、撤销与卸载保持在 Store 边界，正在运行的快照不会因撤销自动中断。
+`pkg/extension`
+
+```go
+const MaxInvocationDuration = 60 * time.Second
+
+func (s Selected) Execute(ctx context.Context, input Invocation, host HostAPI) (Output, error)
+```
+
+安装、审批、撤销与卸载仍归 Store。正在运行的快照不会因撤销自动中断。每次尝试的创建与回收顺序见[执行器职责与插件生命周期](#action-lifecycle)。
 
 ### 兼容与迁移
 
@@ -178,3 +172,24 @@ func (h invocationHooks) run(ctx context.Context, id string, in Invocation, host
 - SDK 模块运行 `go test -race -count=1 .` 与 `go vet .`。插件 SDK 运行 `go test -race -count=1 ./fkplugin ./protocol` 和对应 vet，另对取消与未答请求限额运行 50 轮竞态测试。protocol 包自身无测试文件。
 - CLI 的六组校验覆盖无镜像 Docker、无镜像停止 Podman、无效 yum 状态、字符串 no_log、非 shell 异步和合法 shell 异步。另运行本地 debug → register → assert。
 - Ubuntu 24.04 实查 dpkg 缺包及 systemctl 缺失单元，Rocky Linux 10 实查 rpm 已安装及缺包。仅核对原生命令输出与退出码。容器启停、包变更与服务修改使用 SSH 测试夹具，未执行真实变更。
+
+<a id="action-lifecycle"></a>
+### 后续重构 · 执行器职责与插件生命周期
+
+已完成。代码提交为 `7a0f4c0` 和 `e6bf71a`。
+
+| 边界 | 入口与约束 |
+| --- | --- |
+| 批次调度 | `executor/play_batch.go` 的 `runPlayBatches` 负责 serial 和失败后停止后续批次。普通主机独立推进，`coordinatedBatch.stage` 区分普通片段、协调任务和最终 Handler，等待 run_once 时仍释放并发名额。 |
+| 单次执行 | `executor/task_action.go` 的 `executeAttempt` 选择内置或外置动作。`builtin_task.go` 负责内置参数、脱敏和路径，`extension_task.go` 负责解析授权、准备 Host 和转换结果。 |
+| 条件与重试 | `executor/action_result.go` 先提供本次 register，再应用 failed_when 和 changed_when，随后刷新 register。引擎错误不能被上述条件或 ignore_errors 消除。`executor/retry_logic.go` 的 `runAttempts` 通过回调执行，不持有连接或 Handler。单次超时可按 until 重试，父上下文取消后不启动下一次尝试。 |
+| 最终提交 | `commitAction` 只接收无错误的 ok 或 changed。no_log 不写跨 Play 事实，只有 changed 才通知 Handler。异步 shell 继续使用原有作业协议。 |
+| 调用资源 | 参数通过后才按需借用本次尝试的 SSH 连接。Play 预连接与委托租约仍由外层持有。拨号有独立超时。正常结束先解除取消回调并关闭会话，再取消子上下文，最后归还本次借用的连接。取消已开始时等待回调结束，失效连接不可复用。 |
+| 运行时 | `pkg/extension/invocation.go` 按类型选择运行时，直接调用 Goja 或 Wasm 同样经过 `runInvocation`。检查运行时、审批、实参和宿主能力后，为调用创建分派表和最长 60 秒的上下文。更短的父期限优先。Goja 使用新虚拟机，Wasm 按次关闭实例并归还编译缓存引用。 |
+
+验收使用 Go 1.26.0。根模块执行 `go test -race -count=1 ./config ./executor ./pkg/plugin ./pkg/extension ./pkg/util ./plugins ./cmd` 和相同范围的 `go vet`。SDK 根包、插件 SDK 的 fkplugin 和 protocol 同样通过竞态测试与 vet，protocol 无独立测试文件。
+
+- `TestRetryExhaustion`、`TestRetryDecisions`、`TestRetryStopsDuringDelay` 使用虚拟时钟调用生产重试逻辑。重试和调用生命周期专项在竞态检测下连续通过 10 轮。
+- `TestContextConnectionJoinsCancellation` 在修复前复现释放早于回调结束，修复后与正常解绑用例在竞态检测下通过 50 轮。`TestPluginInvocationLeaseLifetime` 覆盖成功、业务错误和外层租约归属。
+- `TestExtensionInvocationLifecycle` 通过临时插件库、SSH 测试服务和真实 Goja 验证错误输入、超时后恢复、业务错误覆盖和实例隔离。`TestWasmSDKContract` 验证分派、并发隔离及调用结束后缓存引用为零。
+- `TestTransportOrbStack` 在 Ubuntu 24.04 和 Rocky Linux 10 实测提权模板、超时重连、同步与异步取消、临时作业清理和本地时限。最终复测时 Rocky 主机名解析与当前地址不一致，使用临时 Go 测试覆盖文件指定 OrbStack 当前地址，沿用原主机密钥严格校验。未改仓库测试目标和系统解析配置。
