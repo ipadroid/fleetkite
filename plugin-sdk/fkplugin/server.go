@@ -492,6 +492,13 @@ func (s *server) CallHost(ctx context.Context, method string, params any, out an
 		<-s.slots
 		return err
 	}
+	// A cancelled caller no longer occupies a local slot, but the peer may
+	// still be processing its request. Never exceed the wire limit.
+	if len(s.pending)+len(s.abandoned) >= protocol.MaxInFlight {
+		s.mu.Unlock()
+		<-s.slots
+		return &HostRPCError{Code: ErrCodeInvalidRequest, Message: "too many unanswered Host requests"}
+	}
 	if err := s.reserve(); err != nil {
 		s.mu.Unlock()
 		<-s.slots

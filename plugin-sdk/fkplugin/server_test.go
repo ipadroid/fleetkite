@@ -114,3 +114,16 @@ func TestServeIOCancelledHostCallsReleaseSlots(t *testing.T) {
 		})
 	}
 }
+
+func TestUnansweredCallsRespectWireLimit(t *testing.T) {
+	s := &server{ioCtx: t.Context(), runCtx: t.Context(), accepting: true, out: io.Discard, slots: make(chan struct{}, 1), abandoned: make(map[string]struct{}), pending: make(map[string]chan protocol.Message)}
+	for i := range protocol.MaxInFlight {
+		s.abandoned[fmt.Sprintf("s:h-%d", i)] = struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var rpcErr *HostRPCError
+	if err := s.CallHost(ctx, "host.facts", struct{}{}, nil); !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeInvalidRequest || len(s.slots) != 0 || s.calls != 0 {
+		t.Fatalf("wire limit did not reject cleanly: %v", err)
+	}
+}
