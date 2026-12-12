@@ -149,6 +149,7 @@ type Task struct {
 	invalidCompensate bool
 	ignoreErrorsSet   bool
 	invalidTimeout    bool
+	invalidControl    string
 	Timeout           string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	SourceDir         string `yaml:"-" json:"-"`
 	RoleDir           string `yaml:"-" json:"-"`
@@ -280,17 +281,19 @@ func parseConfigDocument(data []byte, isJSON bool) (*Config, error) {
 		if err := json.Unmarshal(data, &root); err != nil {
 			return nil, err
 		}
+		// Normalize JSON numbers into Go integers where possible. YAML already
+		// preserves scalar types and must keep explicit floats such as 1.0.
+		normalized, err := yaml.Marshal(root)
+		if err != nil {
+			return nil, err
+		}
+		if err := yaml.Unmarshal(normalized, &root); err != nil {
+			return nil, err
+		}
 	} else {
 		if err := yaml.Unmarshal(data, &root); err != nil {
 			return nil, err
 		}
-	}
-	normalized, err := yaml.Marshal(root)
-	if err != nil {
-		return nil, err
-	}
-	if err = yaml.Unmarshal(normalized, &root); err != nil {
-		return nil, err
 	}
 	if plays, ok := root.([]interface{}); ok {
 		root = map[string]interface{}{"plays": plays}
@@ -505,9 +508,7 @@ func parseServer(data map[string]interface{}) Server {
 
 func parseTask(data map[string]interface{}) Task {
 	task := Task{Connection: ReadConnection(data)}
-	if v, ok := data["no_log"].(bool); ok {
-		task.NoLog = v
-	}
+	task.readExecutionControls(data)
 	if v, ok := data["diff"].(bool); ok {
 		task.Diff = &v
 	}
@@ -572,23 +573,11 @@ func parseTask(data map[string]interface{}) Task {
 	if v, ok := data["delegate_to"].(string); ok {
 		task.DelegateTo = v
 	}
-	if v, ok := data["run_once"].(bool); ok {
-		task.RunOnce = v
-	}
-	if v, ok := data["async"].(int); ok {
-		task.Async = v
-	}
-	if v, ok := data["poll"].(int); ok {
-		task.Poll = v
-	}
 	if v, ok := data["args"].(map[string]interface{}); ok {
 		task.Args = v
 	}
 
 	// Handle become
-	if v, ok := data["become"].(bool); ok {
-		task.Become = &v
-	}
 	if v, ok := data["become_method"].(string); ok {
 		task.BecomeMethod = v
 	}
@@ -1061,13 +1050,7 @@ func CalculateBatches(servers []Server, serial interface{}) [][]Server {
 		if patternIdx < len(batchSizes)-1 {
 			patternIdx++
 		}
-		if size <= 0 {
-			size = 1
-		}
-		end := idx + size
-		if end > total {
-			end = total
-		}
+		end := idx + min(size, total-idx)
 		batches = append(batches, servers[idx:end])
 		idx = end
 	}
@@ -1123,7 +1106,7 @@ func LoadConfigWithRoleWorkspace(text, baseDir, roleWorkspace string) (*Config, 
 func validateTasks(tasks []Task, plugins map[string]extension.Selected) error {
 	for i := range tasks {
 		task := &tasks[i]
-		if err := task.ValidateExecutionControls(); err != nil {
+		if err := task.validateExecutionControls(); err != nil {
 			return err
 		}
 		if err := ValidateConnection(task.Connection); err != nil {

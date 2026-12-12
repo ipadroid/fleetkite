@@ -15,6 +15,44 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const maxDynamicIncludeDepth = 64
+
+type includeChainKey struct{}
+
+// Each value is an immutable frame local to the active include call.
+type includeFrame struct {
+	path   string
+	parent *includeFrame
+}
+
+func enterDynamicInclude(ctx context.Context, taskName, path string) (context.Context, error) {
+	absolute := path
+	var err error
+	if !filepath.IsAbs(absolute) {
+		absolute, err = filepath.Abs(path)
+		if err != nil {
+			return nil, fmt.Errorf("task '%s': failed to resolve include path '%s': %w", taskName, path, err)
+		}
+	}
+	canonical, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return nil, fmt.Errorf("task '%s': failed to resolve include path '%s': %w", taskName, path, err)
+	}
+
+	parent, _ := ctx.Value(includeChainKey{}).(*includeFrame)
+	depth := 0
+	for frame := parent; frame != nil; frame = frame.parent {
+		if frame.path == canonical {
+			return nil, fmt.Errorf("task '%s': dynamic include cycle at '%s'", taskName, canonical)
+		}
+		depth++
+	}
+	if depth >= maxDynamicIncludeDepth {
+		return nil, fmt.Errorf("task '%s': dynamic include depth limit (%d) exceeded at '%s'", taskName, maxDynamicIncludeDepth, canonical)
+	}
+	return context.WithValue(ctx, includeChainKey{}, &includeFrame{path: canonical, parent: parent}), nil
+}
+
 // executeIncludeVars loads variables from a YAML file and merges them into the VariableStore
 func (tr *TaskRunner) executeIncludeVars(task config.Task, vs *plugin.VariableStore) error {
 	// Get the file path from args
@@ -64,6 +102,10 @@ func (tr *TaskRunner) executeIncludeTasksContext(ctx context.Context, sshClient 
 	// Resolve template variables in the file path
 	resolvedPath := plugin.RenderString(filePath, vs.GetAll())
 	resolvedPath = tr.resolveIncludePath(task, resolvedPath, false)
+	ctx, err := enterDynamicInclude(ctx, task.Name, resolvedPath)
+	if err != nil {
+		return err
+	}
 
 	tr.logger.Debugf("  Task '%s': including tasks from %s", task.Name, resolvedPath)
 
@@ -302,6 +344,10 @@ func (tr *TaskRunner) executeIncludeRoleContext(ctx context.Context, sshClient *
 	tasksPath, err := resolveRoleOptionFile(task, roleDir, "tasks", vars, true)
 	if err != nil {
 		return fmt.Errorf("task '%s': %w", task.Name, err)
+	}
+	ctx, err = enterDynamicInclude(ctx, task.Name, tasksPath)
+	if err != nil {
+		return err
 	}
 
 	varsPath, err := resolveRoleOptionFile(task, roleDir, "vars", vars, false)

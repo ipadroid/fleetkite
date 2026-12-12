@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ipadroid/fleetkite/pkg/extension"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 )
 
@@ -53,6 +55,86 @@ func TestTaskTimeoutAndBlockLoopValidation(t *testing.T) {
 		if err := task.ValidateExecutionControls(); (err != nil) != (i >= 2) {
 			t.Errorf("case %d has unexpected result %v", i, err)
 		}
+	}
+}
+
+func TestTaskExecutionControlValidation(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		want   string
+	}{
+		{"type: shell, no_log: 'true'", "no_log"},
+		{"type: shell, become: null", "become"},
+		{"type: shell, run_once: 1", "run_once"},
+		{"type: shell, async: '1'", "async"},
+		{"type: shell, poll: 1.0", "poll"},
+		{"type: shell, async: -1", "async"},
+		{"type: shell, poll: -1", "poll"},
+		{"type: shell, async: 9223372037", "async"},
+		{"type: shell, poll: 9223372037", "poll"},
+		{"type: set_fact, async: 1", "set_fact does not support async"},
+		{"type: include_tasks, async: 1", "include_tasks does not support async"},
+		{"type: include_vars, async: 1", "include_vars does not support async"},
+		{"type: include_role, async: 1", "include_role does not support async"},
+		{"type: shell, block: [{type: debug}], async: 1", "blocks do not support async"},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			list := fmt.Sprintf("- {name: controlled, %s}\n", tc.fields)
+			cfg, err := LoadConfigFromYAML("servers: [{ip: localhost}]\ntasks:\n" + list)
+			if err == nil {
+				err = cfg.Validate()
+			}
+			if err == nil || !strings.Contains(err.Error(), "controlled") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("inline task: got %v, want task name and %q", err, tc.want)
+			}
+			tasks, err := ParseTaskList([]byte(list))
+			if err != nil || len(tasks) != 1 {
+				t.Fatalf("parse included task: %v, tasks %v", err, tasks)
+			}
+			if err := tasks[0].ValidateExecutionControls(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("included task: got %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	tasks, err := ParseTaskList([]byte("- {type: shell, no_log: true, become: false, run_once: true, async: 2, poll: 0}\n"))
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("parse valid task: %v, tasks %v", err, tasks)
+	}
+	task := tasks[0]
+	if err := task.ValidateExecutionControls(); err != nil || !task.NoLog || task.Become == nil || *task.Become || !task.RunOnce || task.Async != 2 || task.Poll != 0 {
+		t.Fatalf("valid controls changed: %+v, %v", task, err)
+	}
+	external := Task{Type: "vendor/module", Async: 1}
+	if err := external.ValidateExecutionControls(); err == nil || err.Error() != "external plugin vendor/module does not support async" {
+		t.Errorf("unexpected external async error: %v", err)
+	}
+	pinned := map[string]extension.Selected{"vendor/module": {}}
+	if err := validateTasks([]Task{external}, pinned); err == nil || !strings.Contains(err.Error(), "external plugins do not support async") {
+		t.Errorf("unexpected pinned external async error: %v", err)
+	}
+}
+
+func TestStaticRoleRejectsCoercedTaskControls(t *testing.T) {
+	baseDir := t.TempDir()
+	tasksDir := filepath.Join(baseDir, "roles", "example", "tasks")
+	if err := os.MkdirAll(tasksDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	playbook := "servers: [{ip: localhost}]\nplays: [{hosts: all, roles: [example]}]\n"
+	for _, field := range []string{"no_log: null", "async: 1.5"} {
+		t.Run(field, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(tasksDir, "main.yml"), []byte("- {name: role step, type: shell, "+field+"}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := LoadConfigWithBase(playbook, baseDir)
+			if err == nil {
+				err = cfg.Validate()
+			}
+			if err == nil || !strings.Contains(err.Error(), "role step") || !strings.Contains(err.Error(), strings.Split(field, ":")[0]) {
+				t.Fatalf("got %v, want validation error for %s", err, field)
+			}
+		})
 	}
 }
 

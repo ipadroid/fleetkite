@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"testing"
 )
 
@@ -106,6 +108,18 @@ func TestSerial_CalculateBatches(t *testing.T) {
 		}
 		if len(batches[0]) != 4 {
 			t.Errorf("expected 4 servers in batch, got %d", len(batches[0]))
+		}
+	})
+
+	t.Run("large batch after first batch takes all remaining servers", func(t *testing.T) {
+		servers := makeTestServers(4)
+		for _, serial := range []any{[]int{1, math.MaxInt}, []any{1, math.MaxInt}} {
+			batches := CalculateBatches(servers, serial)
+			if len(batches) != 2 || len(batches[0]) != 1 || len(batches[1]) != 3 ||
+				batches[0][0].IP != servers[0].IP ||
+				!slices.EqualFunc(batches[1], servers[1:], func(a, b Server) bool { return a.IP == b.IP }) {
+				t.Fatalf("serial %v produced unexpected batches: %v", serial, batches)
+			}
 		}
 	})
 }
