@@ -96,6 +96,14 @@ func TestAptInstallsLocalDeb(t *testing.T) {
 }
 
 func TestServiceQueryRegression(t *testing.T) {
+	for _, p := range []plugin.Plugin{&ServicePlugin{}, &SystemdPlugin{}} {
+		t.Run(p.Name(), func(t *testing.T) {
+			testServiceQueries(t, p)
+		})
+	}
+}
+
+func testServiceQueries(t *testing.T, p plugin.Plugin) {
 	for _, tc := range []struct {
 		label, state, active, enabled, mutation, status, errorText string
 		wantEnabled                                                string
@@ -137,7 +145,7 @@ func TestServiceQueryRegression(t *testing.T) {
 			if tc.mutation != "" {
 				wantCommands = append(wantCommands, tc.mutation)
 			}
-			result, err := (&ServicePlugin{}).Execute(context.Background(), conn, args)
+			result, err := p.Execute(context.Background(), conn, args)
 			assertQueryRegressionResult(t, result, err, tc.status, tc.errorText)
 			if len(*commands) != len(wantCommands) {
 				t.Fatalf("commands = %v, want %v", *commands, wantCommands)
@@ -156,7 +164,7 @@ func TestQuerySessionFailureStopsPlugin(t *testing.T) {
 	if err := conn.GetClient().Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []plugin.Plugin{&DockerPlugin{}, &PodmanPlugin{}, &AptPlugin{}, &YumPlugin{}, &ServicePlugin{}} {
+	for _, p := range []plugin.Plugin{&DockerPlugin{}, &PodmanPlugin{}, &AptPlugin{}, &YumPlugin{}, &DNFPlugin{}, &ServicePlugin{}, &SystemdPlugin{}} {
 		t.Run(p.Name(), func(t *testing.T) {
 			args := map[string]interface{}{"name": "demo"}
 			expectedError := "failed to create session"
@@ -164,7 +172,7 @@ func TestQuerySessionFailureStopsPlugin(t *testing.T) {
 			case "docker", "podman":
 				args["image"] = "alpine"
 				expectedError = "inspect failed"
-			case "service":
+			case "service", "systemd":
 				args["state"] = "started"
 			}
 			result, err := p.Execute(context.Background(), conn, args)

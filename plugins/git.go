@@ -3,7 +3,6 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
@@ -42,46 +41,57 @@ func (p *GitPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, a
 	version, _ := config.GetStringArg(args, "version", "HEAD")
 	force, _ := config.GetBoolArg(args, "force", false)
 	prefix := "cd " + util.ShellEscape(dest) + " && "
-	exists, err := p.runCommand(conn, "test -d "+util.ShellEscape(dest+"/.git")+" && echo exists")
-	cloned := false
-	if err != nil || strings.TrimSpace(exists) != "exists" {
-		if _, err := p.runCommand(conn, "git clone -- "+util.ShellEscape(repo)+" "+util.ShellEscape(dest)); err != nil {
+	exists, err := queryRemote(conn, "test -d "+util.ShellEscape(dest+"/.git")+" && echo exists")
+	cloned := hasRemoteExitStatus(err, 1) && exists == ""
+	if err != nil && !cloned {
+		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("git destination probe: %w", err)
+	}
+	if err == nil && exists != "exists" {
+		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("unexpected git destination probe output")
+	}
+	if cloned {
+		if _, err := runRemote(conn, "git clone -- "+util.ShellEscape(repo)+" "+util.ShellEscape(dest)); err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("git clone: %w", err)
 		}
-		cloned = true
 	} else {
-		currentURL, err := p.runCommand(conn, prefix+"git remote get-url origin")
-		if err != nil || strings.TrimSpace(currentURL) != repo {
+		currentURL, err := queryRemote(conn, prefix+"git remote get-url origin")
+		if err != nil {
+			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("git origin query: %w", err)
+		}
+		if currentURL != repo {
 			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("destination points to a different repository")
 		}
-		if _, err := p.runCommand(conn, prefix+"git fetch --tags origin"); err != nil {
+		if _, err := runRemote(conn, prefix+"git fetch --tags origin"); err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("git fetch: %w", err)
 		}
 	}
 	ref := version
 	if version == "HEAD" {
-		branch, err := p.runCommand(conn, prefix+"git symbolic-ref --quiet --short HEAD")
+		branch, err := queryRemote(conn, prefix+"git symbolic-ref --quiet --short HEAD")
 		if err == nil {
-			ref = "refs/remotes/origin/" + strings.TrimSpace(branch)
-		} else {
+			ref = "refs/remotes/origin/" + branch
+		} else if hasRemoteExitStatus(err, 1) && branch == "" {
 			ref = "refs/remotes/origin/HEAD"
+		} else {
+			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("git symbolic-ref: %w", err)
 		}
 	} else {
 		remoteRef := "refs/remotes/origin/" + version
-		if _, err := p.runCommand(conn, prefix+"git show-ref --verify --quiet "+util.ShellEscape(remoteRef)); err == nil {
+		if out, err := queryRemote(conn, prefix+"git show-ref --verify --quiet "+util.ShellEscape(remoteRef)); err == nil {
 			ref = remoteRef
+		} else if !hasRemoteExitStatus(err, 1) || out != "" {
+			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("git show-ref: %w", err)
 		}
 	}
-	target, err := p.runCommand(conn, prefix+"git rev-parse --verify --end-of-options "+util.ShellEscape(ref+"^{commit}"))
+	target, err := queryRemote(conn, prefix+"git rev-parse --verify --end-of-options "+util.ShellEscape(ref+"^{commit}"))
 	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("git target revision: %w", err)
 	}
-	target = strings.TrimSpace(target)
-	current, err := p.runCommand(conn, prefix+"git rev-parse HEAD")
+	current, err := queryRemote(conn, prefix+"git rev-parse HEAD")
 	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, err
 	}
-	if strings.TrimSpace(current) == target {
+	if current == target {
 		status := plugin.StatusOk
 		if cloned {
 			status = plugin.StatusChanged
@@ -89,11 +99,11 @@ func (p *GitPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, a
 		return plugin.Result{Status: status, Msg: "repository at target revision"}, nil
 	}
 	if !force {
-		changes, err := p.runCommand(conn, prefix+"git status --porcelain")
+		changes, err := queryRemote(conn, prefix+"git status --porcelain")
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, err
 		}
-		if strings.TrimSpace(changes) != "" {
+		if changes != "" {
 			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("local modifications exist; set force to overwrite")
 		}
 	}
@@ -101,19 +111,8 @@ func (p *GitPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, a
 	if force {
 		flag = " --force"
 	}
-	if _, err := p.runCommand(conn, prefix+"git checkout"+flag+" --detach "+util.ShellEscape(target)); err != nil {
+	if _, err := runRemote(conn, prefix+"git checkout"+flag+" --detach "+util.ShellEscape(target)); err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, err
 	}
 	return plugin.Result{Status: plugin.StatusChanged, Msg: "repository updated to " + target}, nil
-}
-
-func (p *GitPlugin) runCommand(conn plugin.ServerConnection, cmd string) (string, error) {
-	session, err := conn.NewSession()
-	if err != nil {
-		return "", err
-	}
-	defer session.Close()
-
-	output, err := session.CombinedOutput(cmd)
-	return string(output), err
 }

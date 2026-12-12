@@ -165,13 +165,7 @@ func (p *SetupPlugin) runCmd(ctx context.Context, conn plugin.ServerConnection, 
 		out, err := local.CommandOutput(ctx, cmd)
 		return string(out), err
 	}
-	session, err := conn.NewSession()
-	if err != nil {
-		return "", err
-	}
-	defer session.Close()
-	output, err := session.CombinedOutput(cmd)
-	return string(output), err
+	return runRemote(conn, cmd)
 }
 
 // parseCpuInfo parses vcpu count and processor model name

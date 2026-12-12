@@ -198,21 +198,7 @@ func (p *FilePlugin) runCommands(conn plugin.ServerConnection, cmds []string) (p
 	}
 
 	fullCmd := strings.Join(cmds, " && ")
-	session, err := conn.NewSession()
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create session: %w", err)
-	}
-	defer session.Close()
-
-	output, err := session.CombinedOutput(fullCmd)
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("file command failed: %w, output: %s", err, string(output))
-	}
-
-	return plugin.Result{
-		Status: plugin.StatusChanged,
-		Msg:    fmt.Sprintf("File/Directory modified: %s", fullCmd),
-	}, nil
+	return applyRemoteChange(conn, "file", fullCmd, "File/Directory modified: "+fullCmd)
 }
 
 func (p *FilePlugin) SupportsCheckMode() bool { return true }
