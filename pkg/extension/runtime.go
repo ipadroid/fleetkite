@@ -9,7 +9,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
@@ -113,22 +112,11 @@ const bridge = `(function () {
 })()`
 
 func (Goja) Execute(ctx context.Context, selected Selected, input Invocation, host HostAPI) (Output, error) {
-	bundle := selected.Bundle
-	if bundle.Manifest.Runtime.Type != "goja" {
-		return Output{}, errors.New("expected a goja plugin")
-	}
-	if err := validateApproval(bundle, selected.Approval); err != nil {
-		return Output{}, err
-	}
-	if err := bundle.Validate(input.Args); err != nil {
-		return Output{}, err
-	}
-	dispatch, err := newHostDispatcher(selected, host)
-	if err != nil {
-		return Output{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
+	return runInvocation(ctx, "goja", selected, input, host, runGoja)
+}
+
+func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
+	bundle, input, dispatch := guest.bundle, guest.input, guest.dispatch
 	vm := goja.New()
 	vm.SetMaxCallStackSize(512)
 	vm.SetParserOptions(parser.WithDisableSourceMaps)

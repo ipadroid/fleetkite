@@ -216,7 +216,7 @@ func TestWasmSDKContract(t *testing.T) {
 	}
 	t.Setenv("FLEETKITE_WASM_TEST_SECRET", "controller-test-value")
 	host := &wasmTestHost{}
-	result, err := (Wasm{}).Execute(t.Context(), selected, Invocation{Args: map[string]any{"file": file}, Check: true, Diff: true}, host)
+	result, err := selected.Execute(t.Context(), Invocation{Args: map[string]any{"file": file}, Check: true, Diff: true}, host)
 	if err != nil || result.Message != "finished" || result.Data["check"] != true || result.Data["diffMode"] != true || host.facts != 1 {
 		t.Fatalf("execute %s: output=%+v facts=%d err=%v", runtime.GOOS, result, host.facts, err)
 	}
@@ -361,6 +361,17 @@ func TestWasmSDKContract(t *testing.T) {
 	t.Run("std_invalid_yaml", func(t *testing.T) {
 		if _, err := (Wasm{}).Execute(t.Context(), selected, Invocation{Args: map[string]any{"action": "std_invalid_yaml"}}, &wasmTestHost{}); err == nil || !strings.Contains(err.Error(), "YAML") {
 			t.Fatalf("expected YAML alias error, got %v", err)
+		}
+	})
+	t.Run("invocations release shared compilation", func(t *testing.T) {
+		engine, err := sharedWasm()
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		if cached := engine.modules[bundle.Digest]; cached == nil || cached.users != 0 {
+			t.Fatalf("expected idle cached module after success, failure and cancellation: %+v", cached)
 		}
 	})
 }

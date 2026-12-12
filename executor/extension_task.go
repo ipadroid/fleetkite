@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/ipadroid/fleetkite/config"
@@ -16,6 +15,9 @@ import (
 )
 
 func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) actionExecution {
+	if tr.extensions == nil {
+		return actionExecution{engineError: fmt.Errorf("task %q: plugin resolver is not initialized", task.Name)}
+	}
 	selected, err := tr.extensions.Resolve(task.Type)
 	if err != nil {
 		failure := fmt.Errorf("task %q: %w", task.Name, err)
@@ -34,20 +36,28 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 		return actionExecution{engineError: fmt.Errorf("invalid %s arguments: %s", task.Type, tr.logger.Redact(err.Error()))}
 	}
 
-	taskCtx, cancel := context.WithTimeout(ctx, min(tr.actionTimeout(task), 60*time.Second))
-	defer cancel()
-	taskCtx = context.WithValue(taskCtx, plugin.ContextKeySSHUser, server.User)
-	taskCtx = context.WithValue(taskCtx, plugin.ContextKeyCheckMode, tr.checkMode)
-	conn, closeConn := taskSSHConnection(taskCtx, client)
-	defer closeConn()
+	host, err := tr.prepareExtensionHost(ctx, server, task, variables, selected.Approval)
+	if err != nil {
+		return actionExecution{engineError: err}
+	}
+	input := extension.Invocation{Args: rendered, Check: host.check, Diff: host.diff}
+	call := pluginInvocation{server: server, client: client, timeout: min(tr.actionTimeout(task), extension.MaxInvocationDuration)}
+	return tr.invokePlugin(ctx, call, func(ctx context.Context, conn plugin.ServerConnection) actionExecution {
+		host.conn = conn
+		output, err := selected.Execute(ctx, input, host)
+		return tr.extensionResult(task.Type, selected.Bundle.Manifest.APIVersion, host, output, err)
+	})
+}
+
+func (tr *TaskRunner) prepareExtensionHost(ctx context.Context, server config.Server, task config.Task, variables map[string]any, approval extension.Approval) (*extensionHost, error) {
 	privilegeTask := task
 	privilegeTask.Args = nil
 	host := &extensionHost{
-		conn: conn, become: plugin.GetBecomeConfigFromArgs(tr.applyBecomeLogic(privilegeTask, variables)), check: tr.checkMode,
+		become: plugin.GetBecomeConfigFromArgs(tr.applyBecomeLogic(privilegeTask, variables)), check: tr.checkMode,
 		diff: tr.diffMode && (task.Diff == nil || *task.Diff), security: tr.config.Global.TransferSecurity,
-		httpEndpoints: selected.Approval.HTTPEndpoints, commands: selected.Approval.CommandProfiles,
+		httpEndpoints: approval.HTTPEndpoints, commands: approval.CommandProfiles,
 		redact:    tr.logger.Redact,
-		resources: selected.Approval.ResourceScopes, grants: selected.Approval.Grants,
+		resources: approval.ResourceScopes, grants: approval.Grants,
 		log: func(level, message string) {
 			if quiet, _ := ctx.Value(quietProgressKey{}).(bool); quiet {
 				return
@@ -76,7 +86,7 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 		effective = &extension.BecomeIdentity{Method: host.become.Method, User: host.become.User}
 		password, err := util.Decrypt(host.become.Password, util.VaultPassword())
 		if err != nil || strings.ContainsAny(password, "\x00\r\n") {
-			return actionExecution{engineError: fmt.Errorf("invalid plugin become password")}
+			return nil, fmt.Errorf("invalid plugin become password")
 		}
 		host.become.Password = password
 		tr.logger.AddSecrets(password)
@@ -87,7 +97,7 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 	for _, source := range host.resources.ArtifactSources {
 		tr.logger.AddSecrets(source.URL)
 	}
-	for _, grant := range selected.Approval.TextRoots {
+	for _, grant := range approval.TextRoots {
 		if grant.Target == (extension.Target{Address: server.IP, Port: server.Port, User: server.User}) &&
 			((grant.Become == nil && effective == nil) || (grant.Become != nil && effective != nil && *grant.Become == *effective)) {
 			host.roots = grant.Roots
@@ -95,12 +105,10 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 		}
 	}
 
-	input := extension.Invocation{Args: rendered, Check: host.check, Diff: host.diff}
-	var runtime extension.PluginRuntime = extension.Goja{}
-	if selected.Bundle.Manifest.Runtime.Type == extension.WasmRuntimeType {
-		runtime = extension.Wasm{}
-	}
-	output, err := runtime.Execute(taskCtx, selected, input, host)
+	return host, nil
+}
+
+func (tr *TaskRunner) extensionResult(name, apiVersion string, host *extensionHost, output extension.Output, err error) actionExecution {
 	result := plugin.Result{Status: plugin.StatusOk, Msg: tr.logger.Redact(output.Message), Data: output.Data}
 	if result.Data == nil {
 		result.Data = make(map[string]any)
@@ -114,7 +122,7 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 		result.Status = plugin.StatusSkipped
 		result.Msg = "[check mode] plugin write operation skipped: " + result.Msg
 	}
-	if selected.Bundle.Manifest.APIVersion != extension.APIVersion && len(host.operations) > 0 {
+	if apiVersion != extension.APIVersion && len(host.operations) > 0 {
 		operations := make([]any, 0, len(host.operations))
 		var skipped []string
 		for _, operation := range host.operations {
@@ -151,14 +159,23 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 		result.Status = plugin.StatusSkipped
 		return actionExecution{result: result}
 	}
+	suffix := ""
 	if host.applied {
-		result.Msg += " (changes were applied before the error)"
+		suffix = " (changes were applied before the error)"
+		result.Msg += suffix
+	}
+	// Preserve cancellation identity without wrapping potentially sensitive
+	// guest errors, and retain evidence of writes completed before cancellation.
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return actionExecution{result: result, engineError: fmt.Errorf("plugin %s: %w%s", name, cause, suffix)}
+		}
 	}
 	var scriptError *extension.ScriptError
 	if errors.As(err, &scriptError) {
 		return actionExecution{result: result, taskError: err, changedOnError: host.changed}
 	}
-	return actionExecution{result: result, engineError: fmt.Errorf("plugin %s: %s", task.Type, result.Msg)}
+	return actionExecution{result: result, engineError: fmt.Errorf("plugin %s: %s", name, result.Msg)}
 }
 
 func renderExtensionValue(value any, variables map[string]any) (any, error) {

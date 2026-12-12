@@ -38,17 +38,8 @@ func (tr *TaskRunner) commitAction(ctx context.Context, server config.Server, ta
 }
 
 func (tr *TaskRunner) executeAttempt(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) (*plugin.Result, error) {
-	mode := taskConnection(ctx, server, task)
-	if managed, _ := ctx.Value(managedTransportKey{}).(bool); managed && mode == "ssh" && (sshClient == nil || !sshClient.IsAlive()) {
-		client, err := tr.connPool.Acquire(ctx, server, tr.config.Global)
-		if err != nil {
-			return nil, &hostConnectionError{host: server.IP, err: err}
-		}
-		defer tr.connPool.Release(client)
-		sshClient = client
-	}
 	external := extension.ValidID(task.Type)
-	if mode == "local" && external {
+	if external && taskConnection(ctx, server, task) == "local" {
 		return nil, fmt.Errorf("external plugins require connection: ssh")
 	}
 	var action actionExecution

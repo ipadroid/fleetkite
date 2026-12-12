@@ -11,7 +11,9 @@ import (
 // which use the synchronous SSH API. Cleanup also unregisters cancellation.
 func ContextConnection(ctx context.Context, conn ServerConnection) (ServerConnection, func()) {
 	c := &contextConnection{ServerConnection: conn, ctx: ctx}
+	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(closed)
 		// Real OpenSSH may keep an exec channel open until its child exits. Closing
 		// only the channel does not unblock Session.Wait; invalidate the transport.
 		if client := conn.GetClient(); client != nil {
@@ -19,7 +21,15 @@ func ContextConnection(ctx context.Context, conn ServerConnection) (ServerConnec
 		}
 		c.close()
 	})
-	return c, func() { stop(); c.close() }
+	return c, sync.OnceFunc(func() {
+		if stop() {
+			c.close()
+			return
+		}
+		// AfterFunc may already be closing the transport. Wait for its last
+		// access before the caller returns the lease to the pool.
+		<-closed
+	})
 }
 
 type contextConnection struct {

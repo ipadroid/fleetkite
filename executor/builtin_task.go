@@ -23,13 +23,43 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 		return actionExecution{engineError: fmt.Errorf("task '%s': plugin '%s' not found", task.Name, task.Type)}
 	}
 
-	// Create context and pass timeout, variables, check mode and diff mode
-	timeout := tr.actionTimeout(task)
-	ctx = context.WithValue(ctx, plugin.ContextKeyTimeout, timeout)
+	ctx, renderedArgs := tr.prepareBuiltinArgs(ctx, task, vs)
+	if tr.checkMode && !plugin.SupportsCheckMode(p) {
+		tr.logger.Infof("  [skipped] %s: [check mode] plugin does not support safe prediction", task.Type)
+		return actionExecution{result: plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] plugin does not support safe prediction"}}
+	}
+	if err := ctx.Err(); err != nil {
+		return actionExecution{engineError: err}
+	}
+	base := task.SourceDir
+	if base == "" {
+		base = tr.config.BaseDir
+	}
+	call := pluginInvocation{server: server, client: sshClient, timeout: tr.actionTimeout(task)}
+	if taskConnection(ctx, server, task) == "local" {
+		if plugin.GetBecomeConfigFromArgs(renderedArgs).Enabled {
+			return actionExecution{engineError: fmt.Errorf("connection: local does not support become; set become: false for this task")}
+		}
+		if !localPluginSupported(task.Type) {
+			return actionExecution{engineError: fmt.Errorf("%s requires connection: ssh", task.Type)}
+		}
+		call.local = &plugin.LocalConnection{Directory: base}
+	}
+	if err := resolveBuiltinSource(task.Type, renderedArgs, base); err != nil {
+		return actionExecution{engineError: err}
+	}
+	if err := p.Validate(renderedArgs); err != nil {
+		return actionExecution{engineError: fmt.Errorf("invalid %s arguments: %w", task.Type, err)}
+	}
+	return tr.invokePlugin(ctx, call, func(ctx context.Context, conn plugin.ServerConnection) actionExecution {
+		result, err := p.Execute(ctx, conn, renderedArgs)
+		return actionExecution{result: result, taskError: err}
+	})
+}
+
+func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, vs *plugin.VariableStore) (context.Context, map[string]any) {
 	ctx = context.WithValue(ctx, plugin.ContextKeyVars, vs)
-	ctx = context.WithValue(ctx, plugin.ContextKeySSHUser, server.User)
 	ctx = context.WithValue(ctx, plugin.ContextKeyWorkspace, tr.config.BaseDir)
-	ctx = context.WithValue(ctx, plugin.ContextKeyCheckMode, tr.checkMode)
 	ctx = context.WithValue(ctx, plugin.ContextKeyDiffMode, tr.diffMode && (task.Diff == nil || *task.Diff))
 	ctx = context.WithValue(ctx, plugin.ContextKeyTransferSecurity, tr.config.Global.TransferSecurity)
 
@@ -57,37 +87,12 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 	}
 	tr.logger.AddSecrets(plugin.SensitiveValues(variables)...)
 
-	if tr.checkMode && !plugin.SupportsCheckMode(p) {
-		tr.logger.Infof("  [skipped] %s: [check mode] plugin does not support safe prediction", task.Type)
-		return actionExecution{result: plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] plugin does not support safe prediction"}}
-	}
-	if err := ctx.Err(); err != nil {
-		return actionExecution{engineError: err}
-	}
-	taskCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	base := task.SourceDir
-	if base == "" {
-		base = tr.config.BaseDir
-	}
-	var conn plugin.ServerConnection
-	if taskConnection(ctx, server, task) == "local" {
-		if plugin.GetBecomeConfigFromArgs(renderedArgs).Enabled {
-			return actionExecution{engineError: fmt.Errorf("connection: local does not support become; set become: false for this task")}
-		}
-		if !localPluginSupported(task.Type) {
-			return actionExecution{engineError: fmt.Errorf("%s requires connection: ssh", task.Type)}
-		}
-		taskCtx = plugin.WithLocalConnection(taskCtx, base)
-		conn = plugin.LocalConnection{Directory: base}
-	} else {
-		var release func()
-		conn, release = taskSSHConnection(taskCtx, sshClient)
-		defer release()
-	}
+	return ctx, renderedArgs
+}
 
+func resolveBuiltinSource(name string, renderedArgs map[string]any, base string) error {
 	localKey := ""
-	switch task.Type {
+	switch name {
 	case "template":
 		localKey = "src"
 	case "transfer_file":
@@ -100,30 +105,11 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 	if value, ok := renderedArgs[localKey].(string); localKey != "" && ok && value != "" {
 		localPath, err := util.ResolveLocalPath(value, base)
 		if err != nil {
-			return actionExecution{engineError: fmt.Errorf("%s.%s: %w", task.Type, localKey, err)}
+			return fmt.Errorf("%s.%s: %w", name, localKey, err)
 		}
 		renderedArgs[localKey] = localPath
 	}
-	if err := p.Validate(renderedArgs); err != nil {
-		return actionExecution{engineError: fmt.Errorf("invalid %s arguments: %w", task.Type, err)}
-	}
-	result, err := p.Execute(taskCtx, conn, renderedArgs)
-	if taskCtx.Err() != nil {
-		return actionExecution{engineError: taskCtx.Err()}
-	}
-
-	return actionExecution{result: result, taskError: err}
-}
-
-// Retire a canceled transport before another attempt can lease it from the pool.
-func taskSSHConnection(ctx context.Context, client *util.SSHClient) (plugin.ServerConnection, func()) {
-	conn, release := plugin.ContextConnection(ctx, plugin.NewSSHAdapter(client))
-	return conn, func() {
-		if ctx.Err() != nil && client != nil {
-			_ = client.Close()
-		}
-		release()
-	}
+	return nil
 }
 
 // A dictionary loop synthesizes a key/value pair. "key" names the source

@@ -31,11 +31,11 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 	for n := 1; ; n++ {
 		log.Debugf("  Task '%s': attempt %d/%d", task.Name, n, retries)
 		result, err := attempt()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && err == nil {
 			return result, ctx.Err()
 		}
 		if err != nil {
-			if n == retries {
+			if ctx.Err() != nil || n == retries {
 				return result, err
 			}
 			log.Warnf("  Task '%s' failed (attempt %d/%d), retrying in %d seconds...", task.Name, n, retries, delay)

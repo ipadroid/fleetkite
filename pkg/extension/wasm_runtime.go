@@ -29,28 +29,17 @@ type Wasm struct{}
 var sharedWasm = sync.OnceValues(func() (*wasmEngine, error) { return newWasmEngine(context.Background()) })
 
 func (Wasm) Execute(ctx context.Context, selected Selected, input Invocation, host HostAPI) (Output, error) {
-	if selected.Bundle.Manifest.Runtime.Type != WasmRuntimeType {
-		return Output{}, errors.New("expected a wasm-wasi plugin")
-	}
-	if err := validateApproval(selected.Bundle, selected.Approval); err != nil {
-		return Output{}, err
-	}
-	if err := selected.Bundle.Validate(input.Args); err != nil {
-		return Output{}, err
-	}
-	dispatch, err := newHostDispatcher(selected, host)
-	if err != nil {
-		return Output{}, err
-	}
+	return runInvocation(ctx, WasmRuntimeType, selected, input, host, runWasm)
+}
+
+func runWasm(ctx context.Context, guest guestInvocation) (Output, error) {
 	engine, err := sharedWasm()
 	if err != nil {
 		return Output{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	output, diagnostic, err := engine.execute(ctx, selected.Bundle, input, dispatch)
+	output, diagnostic, err := engine.execute(ctx, guest.bundle, guest.input, guest.dispatch)
 	if diagnostic != "" {
-		if sink, ok := host.(hostLog); ok {
+		if sink, ok := guest.host.(hostLog); ok {
 			sink.PluginLog(ctx, "debug", diagnostic)
 		}
 	}
