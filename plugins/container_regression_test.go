@@ -75,15 +75,12 @@ func TestContainerInspectAndRecreateRegression(t *testing.T) {
 				{label: "matching running image", state: "started", stdout: "true:registry:5000/alpine:3\n", status: plugin.StatusOk},
 				{label: "matching stopped image", state: "started", stdout: "false:registry:5000/alpine:3", mutation: " start ", status: plugin.StatusChanged},
 				{label: "stopped without image", state: "stopped", stdout: "true:alpine", mutation: " stop ", status: plugin.StatusChanged},
-				{label: "recreate removal fails", state: "started", stdout: "true:busybox", mutation: " rm ", status: plugin.StatusFailed, errorText: "failed to remove before recreating"},
 			} {
 				t.Run(tc.label, func(t *testing.T) {
 					conn, commands := newMockSSHServer(t, func(cmd string) (string, string, int) {
 						switch {
 						case strings.Contains(cmd, "container inspect"):
 							return tc.stdout, tc.stderr, tc.code
-						case strings.Contains(cmd, " rm "):
-							return "", "removal denied", 1
 						default:
 							return "", "", 0
 						}
@@ -107,22 +104,96 @@ func TestContainerInspectAndRecreateRegression(t *testing.T) {
 	}
 }
 
-func TestContainerRecreateWithResolvedArguments(t *testing.T) {
-	conn, commands := newMockSSHServer(t, func(cmd string) (string, string, int) {
-		if strings.Contains(cmd, "container inspect") {
-			return "true:alpine:3", "", 0
-		}
-		return "", "", 0
-	})
-	result, err := (&DockerPlugin{}).Execute(context.Background(), conn, map[string]interface{}{
-		"name":  "demo",
-		"image": "alpine:4",
-		"ports": []interface{}{"127.0.0.1:8080:80"},
-		"env":   map[string]interface{}{"TIMEOUT": 30},
-	})
-	assertQueryRegressionResult(t, result, err, plugin.StatusChanged, "")
-	if len(*commands) != 3 || !strings.Contains((*commands)[1], " rm ") ||
-		(*commands)[2] != "docker run -d --name 'demo' -p '127.0.0.1:8080:80' -e 'TIMEOUT'='30' -- 'alpine:4'" {
-		t.Fatalf("expected inspect, remove, and run with resolved arguments, got %v", *commands)
+func TestContainerReplacement(t *testing.T) {
+	old, next := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, p := range []plugin.Plugin{&DockerPlugin{}, &PodmanPlugin{}} {
+		t.Run(p.Name(), func(t *testing.T) {
+			for _, tc := range []struct {
+				label, state, fail, reason, steps string
+			}{
+				{"commit", "running", "", "", "inspect snapshot create recheck backup stop promote start verify commit"},
+				{"auto remove", "auto", "", "cannot safely", "inspect snapshot"},
+				{"paused", "paused", "", "cannot replace", "inspect snapshot"},
+				{"pull failed", "running", "create", "create replacement", "inspect snapshot create"},
+				{"unknown candidate", "running", "badID", "invalid replacement ID", "inspect snapshot create"},
+				{"concurrent change", "running", "changed", "original changed", "inspect snapshot create recheck discard"},
+				{"backup failed", "running", "backup", "rename original", "inspect snapshot create recheck backup discard"},
+				{"stop failed", "running", "stop", "stop original", "inspect snapshot create recheck backup stop discard restore restart check"},
+				{"name conflict", "running", "promote restore", "rollback rename", "inspect snapshot create recheck backup stop promote discard restore"},
+				{"start failed", "running", "start", "original container restored", "inspect snapshot create recheck backup stop promote start discard restore restart check"},
+				{"previously stopped", "exited", "start", "original container restored", "inspect snapshot create recheck backup promote start discard restore"},
+				{"early exit", "running", "exited", "verify replacement", "inspect snapshot create recheck backup stop promote start verify discard restore restart check"},
+				{"rollback failed", "running", "start restart", "rollback start", "inspect snapshot create recheck backup stop promote start discard restore restart"},
+				{"cleanup failed", "running", "start discard restore", "remove replacement", "inspect snapshot create recheck backup stop promote start discard restore"},
+				{"commit cleanup failed", "running", "commit", "replacement running", "inspect snapshot create recheck backup stop promote start verify commit"},
+			} {
+				t.Run(tc.label, func(t *testing.T) {
+					commands := map[string]string{
+						"stop -- '" + old + "'": "stop", "rename -- '" + next + "' 'demo'": "promote",
+						"start -- '" + next + "'": "start", "rm -- '" + old + "'": "commit",
+						"rm -f -- '" + next + "'": "discard", "rename -- '" + old + "' 'demo'": "restore",
+						"start -- '" + old + "'": "restart",
+					}
+					var steps []string
+					conn, recorded := newMockSSHServer(t, func(raw string) (string, string, int) {
+						cmd := strings.TrimPrefix(raw, p.Name()+" ")
+						step, out := commands[cmd], ""
+						switch {
+						case strings.Contains(cmd, "{{.State.Running}}"):
+							step, out = "inspect", "true:alpine:3"
+							if tc.state == "exited" {
+								out = "false:alpine:3"
+							}
+						case strings.Contains(cmd, "AutoRemove"):
+							step, out = "snapshot", old+":/demo:false:"+tc.state+":alpine:3"
+							if len(steps) > 1 {
+								step = "recheck"
+								if tc.fail == "changed" {
+									out = strings.Repeat("c", 64) + ":/demo:false:running:alpine:3"
+								}
+							}
+							if tc.state == "auto" {
+								out = old + ":/demo:true:running:alpine:3"
+							}
+						case strings.HasPrefix(cmd, "create --name 'fk-new-") && strings.HasSuffix(cmd, "' -p '127.0.0.1:8080:80' -e 'TIMEOUT'='30' -- 'alpine:4'"):
+							step, out = "create", next+"\n"
+							if tc.fail == "badID" {
+								out = old
+							}
+						case strings.HasPrefix(cmd, "rename -- '"+old+"' 'fk-old-"):
+							step = "backup"
+						case strings.HasPrefix(cmd, "container inspect ") && strings.HasSuffix(cmd, "'"+next+"'"):
+							step, out = "verify", "demo:running"
+							if tc.fail == "exited" {
+								out = "demo:exited"
+							}
+						case strings.HasPrefix(cmd, "container inspect ") && strings.HasSuffix(cmd, "'"+old+"'"):
+							step, out = "check", "/demo:running"
+						}
+						steps = append(steps, step)
+						if step == "" || strings.Contains(" "+tc.fail+" ", " "+step+" ") {
+							return "", step + " denied", 1
+						}
+						return out, "", 0
+					})
+					result, err := p.Execute(context.Background(), conn, map[string]interface{}{
+						"name": "demo", "image": "alpine:4", "ports": []interface{}{"127.0.0.1:8080:80"}, "env": map[string]interface{}{"TIMEOUT": 30},
+					})
+					if strings.Join(steps, " ") != tc.steps {
+						t.Fatalf("steps %v; want %s; commands %v", steps, tc.steps, *recorded)
+					}
+					status := plugin.StatusChanged
+					if tc.reason != "" {
+						status = plugin.StatusFailed
+					}
+					assertQueryRegressionResult(t, result, err, status, tc.reason)
+					for _, step := range strings.Fields(tc.fail) {
+						if step != "changed" && step != "badID" && step != "exited" && !strings.Contains(err.Error(), step+" denied") {
+							t.Fatalf("lost %s error: %v", step, err)
+						}
+					}
+				})
+			}
+		})
 	}
 }

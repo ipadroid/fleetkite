@@ -121,7 +121,6 @@ func CommonContainerExecute(ctx context.Context, conn ServerConnection, binary s
 
 	image, state := parsed.image, parsed.state
 	eName := util.ShellEscape(parsed.name)
-	eImage := util.ShellEscape(image)
 
 	inspectFormat := util.ShellEscape("{{.State.Running}}:{{.Config.Image}}")
 	inspectCmd := fmt.Sprintf("%s container inspect --format %s -- %s", binary, inspectFormat, eName)
@@ -167,26 +166,13 @@ func CommonContainerExecute(ctx context.Context, conn ServerConnection, binary s
 		return Result{Status: StatusChanged, Msg: "container stopped"}, nil
 
 	case "started":
-		recreate := exists && curImage != image
-		if !exists || recreate {
-			if recreate {
-				if _, _, err := runGenericCommand(conn, fmt.Sprintf("%s rm -f -- %s", binary, eName)); err != nil {
-					return Result{Status: StatusFailed}, fmt.Errorf("failed to remove before recreating: %w", err)
-				}
-			}
-			runCmd := fmt.Sprintf("%s run -d --name %s", binary, eName)
-			for _, p := range parsed.ports {
-				runCmd += fmt.Sprintf(" -p %s", util.ShellEscape(p))
-			}
-			for k, v := range parsed.env {
-				runCmd += fmt.Sprintf(" -e %s=%s", util.ShellEscape(k), util.ShellEscape(fmt.Sprint(v)))
-			}
-			runCmd += " -- " + eImage
+		if exists && curImage != image {
+			return recreateContainer(conn, binary, parsed, curImage, isRunning)
+		}
+		if !exists {
+			runCmd := containerCreateCommand(binary, "run -d", parsed.name, parsed)
 			if _, _, err := runGenericCommand(conn, runCmd); err != nil {
 				return Result{Status: StatusFailed}, fmt.Errorf("run failed: %w", err)
-			}
-			if recreate {
-				return Result{Status: StatusChanged, Msg: fmt.Sprintf("container recreated with image %s", image)}, nil
 			}
 			return Result{Status: StatusChanged, Msg: fmt.Sprintf("container started with image %s", image)}, nil
 		}
