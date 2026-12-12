@@ -107,38 +107,9 @@ func (tr *TaskRunner) RunWithContext(ctx context.Context) (runErr error) {
 		}
 
 		playCtx := context.WithValue(ctx, playFactsKey{}, tr.snapshotFacts())
-		batches := config.CalculateBatches(matchedServers, play.Serial)
-		var playErrors []*serverError
-
-		for bIdx, batch := range batches {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-
-			if len(batches) > 1 {
-				tr.logger.Infof("PLAY [%d/%d] BATCH [%d/%d]: %s (%d hosts)", pIdx+1, len(tr.config.Plays), bIdx+1, len(batches), play.Name, len(batch))
-			}
-
-			batchOutcomes := tr.runBatch(playCtx, pIdx, batch, play)
-			hasBatchError := false
-			for i, server := range batch {
-				outcome := batchOutcomes[i]
-				res := tr.recordPlayResult(pIdx, play.Name, server, executionResults, outcome)
-				err := outcome.err
-				if err != nil {
-					hasBatchError = true
-					playErrors = append(playErrors, &serverError{host: res.target.Label(), err: err})
-				}
-			}
-			if hasBatchError && ctx.Err() == nil && bIdx < len(batches)-1 {
-				tr.logger.Warnf("Batch %d/%d failed; aborting remaining batches in play '%s'", bIdx+1, len(batches), play.Name)
-				for _, remaining := range batches[bIdx+1:] {
-					for _, server := range remaining {
-						tr.recordHaltedHost(pIdx, play.Name, server, executionResults)
-					}
-				}
-				break
-			}
+		playErrors, err := tr.runPlayBatches(playCtx, pIdx, play, matchedServers, executionResults)
+		if err != nil {
+			return err
 		}
 
 		if len(playErrors) > 0 {

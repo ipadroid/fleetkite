@@ -196,32 +196,6 @@ func (tr *TaskRunner) executeTaskUnit(ctx context.Context, client *util.SSHClien
 	return tr.executeTaskAction(ctx, client, server, task, vs, handlers)
 }
 
-func (tr *TaskRunner) executeTaskAction(ctx context.Context, client *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, handlers map[string]bool) (*plugin.Result, error) {
-	if task.Async > 0 {
-		return tr.executeAsyncAction(ctx, client, server, task, vs)
-	}
-	execute := tr.executeTaskBodyContext
-	if task.Until != "" {
-		execute = tr.executeTaskWithRetryContext
-	}
-	result, err := execute(ctx, client, server, task, vs)
-	// Attempts expose their register to until, but only the final successful
-	// outcome can publish facts and notify handlers.
-	if err != nil || result == nil || result.Status == plugin.StatusFailed {
-		return result, err
-	}
-	if quiet, _ := ctx.Value(quietProgressKey{}).(bool); !quiet {
-		tr.saveFacts(server, task, *result, vs)
-	}
-	if result.Status == plugin.StatusChanged && handlers != nil {
-		for _, name := range task.Notify {
-			handlers[name] = true
-			tr.logger.Debugf("    NOTIFIED handler: %s", name)
-		}
-	}
-	return result, nil
-}
-
 func identifyTasks(tasks []config.Task, prefix string) []config.Task {
 	out := append([]config.Task(nil), tasks...)
 	for i := range out {
