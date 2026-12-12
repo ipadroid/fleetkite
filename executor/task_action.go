@@ -20,7 +20,7 @@ type actionExecution struct {
 	changedOnError bool
 }
 
-func (tr *TaskRunner) executeTaskBodyContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, notifiedHandlers map[string]bool) (*plugin.Result, error) {
+func (tr *TaskRunner) executeTaskBodyContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) (*plugin.Result, error) {
 	mode := taskConnection(ctx, server, task)
 	if managed, _ := ctx.Value(managedTransportKey{}).(bool); managed && mode == "ssh" && (sshClient == nil || !sshClient.IsAlive()) {
 		client, err := tr.connPool.Acquire(ctx, server, tr.config.Global)
@@ -124,28 +124,14 @@ func (tr *TaskRunner) executeTaskBodyContext(ctx context.Context, sshClient *uti
 		return &result, fmt.Errorf("task %q failed: %s", task.Name, tr.logger.Redact(err.Error()))
 	}
 
-	if quiet, _ := ctx.Value(quietProgressKey{}).(bool); !quiet {
-		tr.saveFacts(server, task, result, vs)
-	}
 	result.Msg = tr.logger.Redact(result.Msg)
 	if diff, ok := result.Data["diff"].(string); ok {
 		result.Data["diff"] = tr.logger.Redact(diff)
 	}
 
-	// Log and handle notifications
-	switch result.Status {
-	case plugin.StatusOk:
+	if result.Status == plugin.StatusOk || result.Status == plugin.StatusChanged {
 		tr.logger.Infof("  [%s] %s: %s", result.Status, task.Type, result.Msg)
-	case plugin.StatusChanged:
-		tr.logger.Infof("  [%s] %s: %s", result.Status, task.Type, result.Msg)
-		if notifiedHandlers != nil && len(task.Notify) > 0 {
-			for _, h := range task.Notify {
-				notifiedHandlers[h] = true
-				tr.logger.Debugf("    NOTIFIED handler: %s", h)
-			}
-		}
 	}
-
 	return &result, nil
 }
 
@@ -187,7 +173,12 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 
 	// Render Args before execution
 	variables := vs.GetAll()
-	renderedArgs := tr.applyBecomeLogic(task, variables)
+	renderVars := variables
+	if task.Type == "debug" {
+		// Redact before substitution, including values copied into register.
+		renderVars = vs.GetAllForLogging()
+	}
+	renderedArgs := tr.applyBecomeLogic(task, renderVars)
 	tr.logger.AddSecrets(plugin.SensitiveValues(renderedArgs)...)
 	if source, ok := ctx.Value(dictionaryLoopSourceKey{}).(map[string]interface{}); ok {
 		// Scan the original dictionary entry instead of treating the generated item.key as a credential.

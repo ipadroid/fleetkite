@@ -11,7 +11,7 @@ import (
 )
 
 // executeTaskWithRetry executes a task with until/retries/delay retry logic
-func (tr *TaskRunner) executeTaskWithRetryContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, notifiedHandlers map[string]bool) (*plugin.Result, error) {
+func (tr *TaskRunner) executeTaskWithRetryContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) (*plugin.Result, error) {
 	// Default values
 	retries := task.Retries
 	if retries <= 0 {
@@ -29,7 +29,7 @@ func (tr *TaskRunner) executeTaskWithRetryContext(ctx context.Context, sshClient
 		tr.logger.Debugf("  Task '%s': attempt %d/%d", task.Name, attempt, retries)
 
 		// Execute the task body
-		res, err := tr.executeTaskBodyContext(ctx, sshClient, server, task, vs, notifiedHandlers)
+		res, err := tr.executeTaskBodyContext(ctx, sshClient, server, task, vs)
 		lastRes = res
 		if err != nil {
 			// If task execution failed, check if we should retry

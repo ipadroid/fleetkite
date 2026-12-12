@@ -52,7 +52,7 @@ func (p *DebugPlugin) Execute(ctx context.Context, conn plugin.ServerConnection,
 
 	if varName != "" {
 		// Display variable value
-		value := vs.Get(varName)
+		value := vs.GetForLogging(varName)
 		output = fmt.Sprintf("%s: %v", varName, value)
 		resultData = map[string]interface{}{
 			"var":   varName,
@@ -60,7 +60,7 @@ func (p *DebugPlugin) Execute(ctx context.Context, conn plugin.ServerConnection,
 		}
 	} else if msg != "" {
 		// Display message with variable substitution
-		renderedMsg := plugin.RenderString(msg, vs.GetAll())
+		renderedMsg := plugin.RenderString(msg, vs.GetAllForLogging())
 		output = renderedMsg
 		resultData = map[string]interface{}{
 			"msg": renderedMsg,
