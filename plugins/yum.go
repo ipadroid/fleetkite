@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
@@ -23,57 +22,30 @@ func (p *YumPlugin) Name() string { return "yum" }
 func (p *DNFPlugin) Name() string { return "dnf" }
 
 func (p *YumPlugin) Validate(args map[string]interface{}) error {
-	name, _ := config.GetStringArg(args, "name", "")
-	if name == "" {
-		return fmt.Errorf("name is required for yum plugin")
-	}
-	if value, _ := args["update_cache"].(string); strings.Contains(value, "{{") {
-		return nil
-	}
-	_, err := config.GetBoolArg(args, "update_cache", false)
+	_, _, _, err := parsePackageArgs(args, p.Name(), true)
 	return err
 }
 
 func (p *YumPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	name, _ := config.GetStringArg(args, "name", "")
-	state, _ := config.GetStringArg(args, "state", "present")
-	updateCache, err := config.GetBoolArg(args, "update_cache", false)
+	name, state, updateCache, err := parsePackageArgs(args, p.Name(), false)
 	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, err
 	}
 
-	// Idempotency check for 'present'
-	if state == "present" {
-		checkSession, err := conn.NewSession()
-		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create session: %w", err)
-		}
-		defer checkSession.Close()
-		eName := util.ShellEscape(name)
-		err = checkSession.Run(fmt.Sprintf("rpm -q -- %s", eName))
-		if err == nil {
-			return plugin.Result{
-				Status: plugin.StatusOk,
-				Msg:    fmt.Sprintf("Package %s is already installed", name),
-			}, nil
-		}
+	eName := util.ShellEscape(name)
+	queryOutput, err := queryRemote(conn, "LC_ALL=C rpm -q -- "+eName)
+	installed := err == nil
+	if installed && queryOutput == "" {
+		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("rpm query returned no package details")
 	}
-
-	// Idempotency check for 'absent'
-	if state == "absent" {
-		checkSession, err := conn.NewSession()
-		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create session: %w", err)
-		}
-		defer checkSession.Close()
-		eName := util.ShellEscape(name)
-		err = checkSession.Run(fmt.Sprintf("rpm -q -- %s", eName))
-		if err != nil { // rpm -q returns non-zero if not installed
-			return plugin.Result{
-				Status: plugin.StatusOk,
-				Msg:    fmt.Sprintf("Package %s is already absent", name),
-			}, nil
-		}
+	if err != nil && !(hasRemoteExitStatus(err, 1) && queryOutput == "package "+name+" is not installed") {
+		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("rpm query failed: %w, output: %s", err, queryOutput)
+	}
+	if state == "present" && installed {
+		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Package %s is already installed", name)}, nil
+	}
+	if state == "absent" && !installed {
+		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Package %s is already absent", name)}, nil
 	}
 
 	var cmds []string
@@ -81,7 +53,6 @@ func (p *YumPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, a
 		cmds = append(cmds, "$fleetkite_pkg_manager makecache")
 	}
 
-	eName := util.ShellEscape(name)
 	if state == "absent" {
 		cmds = append(cmds, fmt.Sprintf("$fleetkite_pkg_manager remove -y -- %s", eName))
 	} else {

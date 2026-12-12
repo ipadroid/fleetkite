@@ -3,12 +3,12 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"github.com/ipadroid/fleetkite/pkg/util"
 	"strconv"
 	"strings"
 
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
+	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
 type ServicePlugin struct{}
@@ -22,63 +22,68 @@ func (p *ServicePlugin) Name() string {
 }
 
 func (p *ServicePlugin) Validate(args map[string]interface{}) error {
-	name, _ := config.GetStringArg(args, "name", "")
-	if name == "" {
-		return fmt.Errorf("name is required for service plugin")
-	}
-	return nil
+	_, _, _, err := parseServiceArgs(args, true)
+	return err
 }
 
-func (p *ServicePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	name, _ := config.GetStringArg(args, "name", "")
-	state, _ := config.GetStringArg(args, "state", "")
-	enabled := ""
+func parseServiceArgs(args map[string]interface{}, allowTemplates bool) (name, state, enabled string, err error) {
+	name, err = config.GetStringArg(args, "name", "")
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(name) == "" {
+		err = fmt.Errorf("name is required for service plugin")
+		return
+	}
+	state, err = config.GetStringArg(args, "state", "")
+	if err != nil {
+		return
+	}
+	switch state {
+	case "", "started", "stopped", "restarted", "reloaded":
+	default:
+		if !allowTemplates || !strings.Contains(state, "{{") {
+			err = fmt.Errorf("invalid service state: %q", state)
+			return
+		}
+	}
 	if _, exists := args["enabled"]; exists {
-		value, err := config.GetBoolArg(args, "enabled", false)
-		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+		if value, _ := args["enabled"].(string); allowTemplates && strings.Contains(value, "{{") {
+			return
+		}
+		value, boolErr := config.GetBoolArg(args, "enabled", false)
+		if boolErr != nil {
+			err = boolErr
+			return
 		}
 		enabled = strconv.FormatBool(value)
 	}
-	if state != "" && state != "started" && state != "stopped" && state != "restarted" && state != "reloaded" {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("invalid service state")
-	}
+	return
+}
 
-	needsStateChange := false
+func (p *ServicePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	name, state, enabled, err := parseServiceArgs(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, err
+	}
+	eName := util.ShellEscape(name)
+	needsStateChange := state == "restarted" || state == "reloaded"
 	needsEnabledChange := false
 
-	// Check current state
 	if state == "started" || state == "stopped" {
-		checkSession, err := conn.NewSession()
-		if err == nil {
-			output, err := checkSession.CombinedOutput(fmt.Sprintf("systemctl is-active %s", util.ShellEscape(name)))
-			checkSession.Close()
-			isActive := (err == nil && strings.TrimSpace(string(output)) == "active")
-			if (state == "started" && !isActive) || (state == "stopped" && isActive) {
-				needsStateChange = true
-			}
-		} else {
-			needsStateChange = true // 无法检查则尝试执行
+		active, err := queryServiceStatus(conn, "is-active", eName)
+		if err != nil {
+			return plugin.Result{Status: plugin.StatusFailed}, err
 		}
-	} else if state == "restarted" || state == "reloaded" {
-		needsStateChange = true
+		needsStateChange = active != (state == "started")
 	}
 
-	// Check enabled status
 	if enabled != "" {
-		checkSession, err := conn.NewSession()
-		if err == nil {
-			output, err := checkSession.CombinedOutput(fmt.Sprintf("systemctl is-enabled %s", util.ShellEscape(name)))
-			checkSession.Close()
-			isEnabled := (err == nil && strings.TrimSpace(string(output)) == "enabled")
-			if (enabled == "yes" || enabled == "true") && !isEnabled {
-				needsEnabledChange = true
-			} else if (enabled == "no" || enabled == "false") && isEnabled {
-				needsEnabledChange = true
-			}
-		} else {
-			needsEnabledChange = true
+		isEnabled, err := queryServiceStatus(conn, "is-enabled", eName)
+		if err != nil {
+			return plugin.Result{Status: plugin.StatusFailed}, err
 		}
+		needsEnabledChange = isEnabled != (enabled == "true")
 	}
 
 	if !needsStateChange && !needsEnabledChange {
@@ -92,22 +97,22 @@ func (p *ServicePlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 	if needsStateChange {
 		switch state {
 		case "started":
-			cmds = append(cmds, fmt.Sprintf("systemctl start %s", util.ShellEscape(name)))
+			cmds = append(cmds, fmt.Sprintf("systemctl start -- %s", eName))
 		case "stopped":
-			cmds = append(cmds, fmt.Sprintf("systemctl stop %s", util.ShellEscape(name)))
+			cmds = append(cmds, fmt.Sprintf("systemctl stop -- %s", eName))
 		case "restarted":
-			cmds = append(cmds, fmt.Sprintf("systemctl restart %s", util.ShellEscape(name)))
+			cmds = append(cmds, fmt.Sprintf("systemctl restart -- %s", eName))
 		case "reloaded":
-			cmds = append(cmds, fmt.Sprintf("systemctl reload %s", util.ShellEscape(name)))
+			cmds = append(cmds, fmt.Sprintf("systemctl reload -- %s", eName))
 		}
 	}
 
 	if needsEnabledChange {
 		switch enabled {
-		case "yes", "true":
-			cmds = append(cmds, fmt.Sprintf("systemctl enable %s", util.ShellEscape(name)))
-		case "no", "false":
-			cmds = append(cmds, fmt.Sprintf("systemctl disable %s", util.ShellEscape(name)))
+		case "true":
+			cmds = append(cmds, fmt.Sprintf("systemctl enable -- %s", eName))
+		case "false":
+			cmds = append(cmds, fmt.Sprintf("systemctl disable -- %s", eName))
 		}
 	}
 
@@ -139,3 +144,43 @@ func (p *ServicePlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 }
 
 func (p *ServicePlugin) SupportsCheckMode() bool { return true }
+
+func queryServiceStatus(conn plugin.ServerConnection, operation, escapedName string) (bool, error) {
+	output, err := queryRemote(conn, "LC_ALL=C systemctl "+operation+" -- "+escapedName)
+	switch operation {
+	case "is-active":
+		switch output {
+		case "active", "reloading", "refreshing":
+			if err == nil {
+				return true, nil
+			}
+		case "inactive", "failed", "activating", "deactivating", "maintenance":
+			if hasRemoteExitStatus(err, 3) {
+				return false, nil
+			}
+		}
+	case "is-enabled":
+		switch output {
+		case "enabled":
+			if err == nil {
+				return true, nil
+			}
+		case "enabled-runtime", "alias", "linked", "linked-runtime", "masked", "masked-runtime",
+			"static", "indirect", "disabled", "generated", "transient":
+			if err == nil || hasRemoteExitStatus(err, 1) {
+				return false, nil
+			}
+		}
+	}
+	missingActiveUnit := operation == "is-active" && hasRemoteExitStatus(err, 4) &&
+		(output == "inactive" || output == "unknown" || output == "not-found")
+	missingEnabledUnit := operation == "is-enabled" && output == "not-found" &&
+		(hasRemoteExitStatus(err, 1) || hasRemoteExitStatus(err, 4))
+	if missingActiveUnit || missingEnabledUnit {
+		return false, fmt.Errorf("systemctl %s failed: service unit not found: %w", operation, err)
+	}
+	if err != nil {
+		return false, fmt.Errorf("systemctl %s failed: %w, output: %s", operation, err, output)
+	}
+	return false, fmt.Errorf("unexpected systemctl %s output: %q", operation, output)
+}
