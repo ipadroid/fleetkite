@@ -384,6 +384,9 @@ ABI 版本字符串为 `"1"`。请求、响应与输出的 JSON 载荷上限各 
 
 ### 11.1 已完成
 
+- [核心执行与插件审计](CORE_PLUGIN_AUDIT.md)覆盖运行时、项目锁和 SDK 取消。Goja 直接执行先检查运行时、审批和参数，每次执行共享 256 次 Host 调用额度，预取 facts 计一次。原有细分限额仍然适用。解析器固定创建时的 pin 映射，非法 pin 不得写入。
+- stdio 子调用取消后释放本地槽位。已发送请求仍计入 8 个未应答请求的上限，允许一次迟到回复。验收见 `TestGojaHostCallBudget`、`TestResolverCapturesProjectPins`、`TestProjectLockRejectsInvalidPinWrites`、`TestServeIOCancelledHostCallsReleaseSlots` 和 `TestUnansweredCallsRespectWireLimit`。
+
 **包与身份**
 
 - v1 / v1.5 / v2 三种 apiVersion，Manifest 全字段校验与未知字段拒绝。

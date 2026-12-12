@@ -1,0 +1,180 @@
+# 核心执行与插件审计
+
+## 第一部分　问题诊断报告
+
+基线为 `8c93aca`。以下位置均为修复前行号，可在根目录用 `git show 8c93aca:executor/task_action.go | cat -n` 等命令复核。范围按实际执行依赖选择，覆盖配置解析、批次调度、委托、重试、动态包含、内置动作、扩展包解析、审批、宿主调用、Goja、Wasm 与 Go 插件 SDK。内置动作按风险抽查，未逐一实测所有远端工具。P0 表示可能直接中断工作负载，P1 表示执行结果、资源或契约错误，P2 表示有明确维护或测试成本。
+
+### P0 阻断或高危
+
+| 编号与标题 | 位置 | 现象与根因 | 影响面 |
+| --- | --- | --- | --- |
+| D01 缺镜像仍可删容器 | `config/args.go:23–31`、`plugins/docker.go:21–30`、`plugins/podman.go:21–30`、`pkg/plugin/container.go:72–87` | 缺字段返回空串和 nil；两个校验器只判 err。默认 started 遇已有非空镜像会判为重建，先删除再用空镜像启动。 | 原容器可能被删除且替代实例无法启动。校验必须先于探测和写入。 |
+
+### P1 重要缺陷与架构债务
+
+| 编号与标题 | 位置 | 现象与根因 | 影响面 |
+| --- | --- | --- | --- |
+| D02 把探测异常当目标状态 | `pkg/plugin/container.go:34–51,73–87`、`plugins/service.go:50–88`、`plugins/yum.go:46–76`、`plugins/apt.go:43–85` | 非零退出、会话失败和确定不存在未充分区分，重建还丢弃删除错误。两个包管理器对无法识别的 state 走安装分支。 | 查询故障可能被报为已停止、已删除，或引发意外安装和重建。 |
+| D03 任务控制失真 | `config/config.go:506–510,575–590`、`config/task_controls.go:37–44`、`executor/task_dispatch.go:199–203`、`executor/task_async.go:18–24,78–83,284–286` | 类型断言失败静默回退，秒数没有边界；正 async 优先于插件执行，内置动作只要有 command 即可能进入远端命令路径。 | 隐藏输出、提权及只执行一次的意图失效，异步任务绕开原插件语义。 |
+| D04 批次上界溢出 | `config/config.go:1059–1072` | 先计算 idx + size 再与 total 比较。两台主机使用 [1, MaxInt] 时第二次加法溢出。 | 切片上界为负，进程 panic。 |
+| D05 包含链无界 | `executor/task_include.go:65–101,302–321,355–386` | 两种动态包含都递归进入执行器，未跟踪活跃路径，角色还会提前合并变量。 | 自引用或互引反复读文件、增长执行 ID 和调用栈，耗尽资源。 |
+| D06 并发任务相互断连 | `executor/conn_pool.go:122–149,163–169,188–195`、`executor/task_delegate.go:23–28`、`pkg/plugin/context.go:12–22,53–60`、`executor/task_action.go:260–266` | 池用 active 计数允许并行借用同一 client，取消回调必须关闭底层连接才能中断阻塞的通道协商。 | 同一委托目标的独立任务会一起断连。已在修复前用本地 SSH 夹具复现。 |
+| D07 重试提前提交 | `executor/retry_logic.go:32,67–96`、`executor/task_action.go:127–146`、`executor/play_run.go:283–291` | 每次尝试都先写跨 Play 事实并通知 handler，随后才判断 until。 | 重试耗尽且允许继续时，失败任务仍能触发 handler 并传播缓存。 |
+| D08 调试结果残留敏感值 | `pkg/plugin/vars.go:156–174,223–247,401–413`、`plugins/debug.go:53–78`、`executor/task_action.go:54–59,110–111,189–191` | 日志变量只检查顶层，嵌套读取会取原值，参数预展开和 register 早于最终消息脱敏。 | 调试消息及结构化结果可保留嵌套凭据，后续任务还能读到。 |
+| D09 运行时契约不对称 | `pkg/extension/runtime.go:114–123,180–205,214–222`、`pkg/extension/runtime_support.go:31–39`、`pkg/extension/wasm_runtime.go:31–41,212–215`、`executor/extension_task.go:31–35` | 常规执行器校验入参，直接调用 Goja 缺少同等校验。部分辅助方法有限额，服务查询不在统一计数内。 | 直接调用者与常规路径接受不同输入，单次脚本可持续发起 SSH 查询直至超时。 |
+| D10 项目锁读写不一致 | `pkg/extension/store.go:235–248,259–269,274–299,309–320,536–556` | 解码校验 ID、版本、摘要，写入前未共用该规则。解析器按值保存含 map 的结构体。 | 写入成功后可能无法重读，调用方改动原 map 会改变尚未解析的依赖。 |
+| D11 SDK 等不到结束 | `plugin-sdk/fkplugin/server.go:176–179,407–410,420–437,498–526` | 子调用取消返回时 pending 与槽位仍依赖对端回复来清理，正常终态又要求 idle。 | 宿主保持连接却不回包时，后续调用或 ServeIO 可能一直等待，直到外部取消。 |
+
+### P2 优化与坏味道
+
+| 编号与标题 | 位置 | 现象与根因 | 影响面 |
+| --- | --- | --- | --- |
+| D12 重复校验与弱回归 | `plugins/docker.go:21–30`、`plugins/podman.go:21–30`、`executor/retry_logic_test.go:9–35,225–242` | 两个容器插件复制同一规则；部分重试测试自己实现默认值或表达式判断。 | 校验规则容易漂移，模拟逻辑通过也无法证明真实执行链的最终副作用。 |
+
+## 第二部分　重构与架构设计方案
+
+### 边界与数据流
+
+1. `config` 负责把输入转换为 `Task`。保留字段缺省与显式类型错误的区别。静态校验和动态任务分派共用控制规则，批次按剩余长度裁剪。
+2. `executor` 持有一次运行的解析器、SSH 池和事实缓存。包含链按 context 传递不可变父指针，不设进程级 visited。SSH 以连接身份匹配空闲客户端，活动租约独占客户端，容量耗尽时立即返回错误。取消可关闭该租约的底层传输。
+3. 同步任务分为单次尝试、until 决策、最终发布。尝试更新 register 供条件读取，最后一次成功才写事实缓存，最终为 changed 才通知。这里不会撤销已执行的远端命令或本地主机变量写入。debug 在插值前使用脱敏副本。
+4. 内置动作通过 `pkg/plugin.Plugin` 实现。容器和包管理分别共享参数解析器，草稿允许模板，实际执行必须严格校验。探测只产生已存在、已确认不存在、错误三种结果，错误时禁止继续修改。
+5. 外置动作按项目 pin 选择已校验的包，使用运行开始时的批准快照。依赖方向为 executor → extension → plugin-sdk/protocol。Goja 与 Wasm 各自验证类型、审批和实际入参，再经白名单分派调用 Host。每次执行独立计数，宿主错误优先于脚本捕获后的返回值。
+6. stdio 端只在互斥锁中转移请求所有权。回复与取消竞态中，谁删除 pending 谁释放槽位。已发送且取消的请求只保留 ID，允许一次迟到回复。未应答数量仍受协议硬上限约束。
+
+### 精确契约
+
+下列为已使用的签名摘录，按包分组。保留现有 Go API 和协议版本。
+
+`pkg/plugin`
+
+```go
+type Result struct {
+    Status string                 `json:"status"`
+    Msg    string                 `json:"msg"`
+    Data   map[string]interface{} `json:"data"`
+}
+
+type Plugin interface {
+    Execute(ctx context.Context, conn ServerConnection, args map[string]interface{}) (Result, error)
+    Validate(args map[string]interface{}) error
+    Name() string
+}
+
+type CheckModePlugin interface { SupportsCheckMode() bool }
+```
+
+`pkg/extension`
+
+```go
+type Selected struct {
+    Bundle   VerifiedBundle
+    Approval Approval
+}
+
+type Invocation struct {
+    Args  map[string]any
+    Check bool
+    Diff  bool
+}
+
+type Output struct {
+    Message string         `json:"message"`
+    Data    map[string]any `json:"data"`
+}
+
+type PluginRuntime interface {
+    Execute(ctx context.Context, selected Selected, input Invocation, host HostAPI) (Output, error)
+}
+
+type HostAPI interface {
+    Facts(ctx context.Context) (HostFacts, error)
+    ServiceStatus(ctx context.Context, unit string) (ServiceStatus, error)
+    EnsureText(ctx context.Context, req TextRequest) (TextOutcome, error)
+}
+```
+
+生命周期由宿主控制。以下为可选的包内适配器定义，供后续需要统一观测或故障注入时使用，本轮未增加新的公开接口或强制插件实现钩子。绑定现有方法即可，Close 用于本次调用的资源回收，不能在这里卸载包、撤销审批或关闭共享编译缓存。
+
+```go
+package extension
+
+import (
+    "context"
+    "errors"
+)
+
+type invocationHooks struct {
+    Resolve func(string) (Selected, error)
+    Invoke  func(context.Context, Selected, Invocation, HostAPI) (Output, error)
+    Close   func() error
+}
+
+func (h invocationHooks) run(ctx context.Context, id string, in Invocation, host HostAPI) (out Output, err error) {
+    defer func() { err = errors.Join(err, h.Close()) }()
+    if err = ctx.Err(); err != nil {
+        return Output{}, err
+    }
+    selected, err := h.Resolve(id)
+    if err != nil {
+        return Output{}, err
+    }
+    return h.Invoke(ctx, selected, in, host)
+}
+```
+
+构造时三个函数都必须非空，资源已由调用方取得。生产路径先 Resolve 再创建连接包装，取得包装后立即 defer 释放。Wasm 继续按摘要缓存编译结果、按调用创建实例并归还引用。安装、审批、撤销与卸载保持在 Store 边界，正在运行的快照不会因撤销自动中断。
+
+### 兼容与迁移
+
+- 先在已有剧本上校验控制字段，将带引号的布尔值、秒数改为原生类型，异步动作明确使用 shell。包含深度限 64，改写循环引用；同一文件可在兄弟节点和循环中重复使用。无效 serial 沿用单批回退，详见 `config/serial_test.go`。
+- started 要求非空镜像，stopped 和 absent 无需镜像。更换镜像仍采用先删后建，拉取或启动失败时无法自动恢复旧实例。对关键服务先在单主机预验证镜像、端口和运行参数。
+- 对多个来源并发委托给同一目标的剧本，按同时持有的租约数设置 MaxPoolSize，包含来源主机保留的连接。不要用已归还租约的兼容方法 GetClient 跨任务保存连接。
+- Goja 每次执行最多 256 次宿主调用，包含预取 facts。原细分额度继续生效。v1 保留既有输出键兼容性。无需改写锁文件、迁移信任库或重签插件包。取消 SDK 调用不会撤回已经发出的远端操作。
+- 按第三部分依赖分别合入，以单批、单主机、混合版本插件回归后再扩大并发。回滚时从后向前撤销对应提交，保留项目锁和审批文件。若需撤回容器保护，先停用不完整的 started 任务。
+
+## 第三部分　原子级任务拆解
+
+目标路径均相对仓库根目录。验收命令默认 `GOTOOLCHAIN=go1.26.0`。每行只处理列出的职责，测试路径在相应任务中单列或与实现并列。
+
+| 任务 ID | 前置依赖 | 目标文件 | 改动说明（按序） | 禁止修改的部分 | 验收标准 |
+| --- | --- | --- | --- | --- | --- |
+| T-01 | 无 | `pkg/plugin/container.go` | ① 新建 containerArgs，含 name、image、state、ports、env。② 实现 `parseContainerArgs(args map[string]any, allowTemplates bool) (containerArgs,error)`。③ 提供 ValidateContainerArgs，执行前以 false 再验。 | 不改变预演跳过策略 | started 缺图、空值、非字符串端口均在 SSH 前失败，stopped 无图可用。 |
+| T-02 | T-01 | `plugins/docker.go`、`plugins/podman.go` | ① 两个 Validate 都返回 plugin.ValidateContainerArgs(args)。② 保留各自二进制名称。 | 不改 Register、Name | 两个 Validate 对相同入参返回相同判定。 |
+| T-03 | T-02 | `pkg/plugin/container.go`、新建 `plugins/container_regression_test.go` | ① 分开获取 stdout、stderr 和退出状态。② 用 `containerInspectMissing(binary,name,stderr string,err error) bool` 匹配明确缺失。③ 首个冒号拆分状态及镜像，删除失败立刻返回。 | 不拆镜像内端口和标签 | `go test ./plugins -run Container`，异常探测无写命令，删除失败后无 run。 |
+| T-04 | 无 | `plugins/apt.go`、`plugins/yum.go` | ① 共用 parsePackageArgs，仅接受 present/absent。② 以 LC_ALL=C 查询并核对退出码和消息。③ 保留本地 deb、版本和发行版选择器。 | 不改变 update_cache 时机及提权包装 | 未知状态、断连、工具失败均无安装或删除；已满足返回 ok。 |
+| T-05 | T-04 | `plugins/service.go`、新建 `plugins/package_service_regression_test.go` | ① parseServiceArgs 分草稿与执行。② queryServiceStatus 按操作、返回文本及退出码判断。③ mock SSH 覆盖包与服务失败。 | 不把未知输出当已停止 | `go test ./plugins -run 'PackageState|AptInstalls|ServiceQuery|QuerySession'`。 |
+| T-06 | 无 | `config/config.go`、`config/task_controls.go` | ① Task 记录 invalidControl。② 通用映射与静态角色共用 readExecutionControls。③ ValidateExecutionControls 校验类型、秒数范围和 async 适用性。 | 不改变外置插件缺 pin 的错误优先级 | 错误包含字段，显式 false、poll 为 0 正常保留。 |
+| T-07 | T-06 | `config/config.go`、`config/serial_test.go` | ① 只保留正批量。② 以 `idx + min(size,total-idx)` 取上界。③ 加极大整数用例。 | 不改末项重复或无效值回退 | `go test ./config -run Serial`，各主机有序且只出现一次。 |
+| T-08 | T-06 | `executor/task_include.go`、新建 `executor/task_include_test.go` | ① 实现 `enterDynamicInclude(ctx context.Context,taskName,path string) (context.Context,error)`。② 绝对路径解析符号链接。③ 检查祖先与深度，在合并角色变量前入链。 | 禁止全局去重，不改查找顺序 | `go test -race ./executor -run Dynamic -count=3`，自引、互引、超限失败，兄弟与多主机重复成功。 |
+| T-09 | T-06 | `config/config_test.go` | ① 对相同字段分别走 LoadConfigFromYAML 和 ParseTaskList。② 用临时角色覆盖 null 及浮点输入。 | 不用自写解析替代生产函数 | `go test ./config -run 'TaskExecutionControl|StaticRoleRejects'`。 |
+| T-10 | 无 | `executor/conn_pool.go`、新建 `executor/lease_test.go` | ① 连接身份与实例标识分离。② takeIdleLocked 只借活的空闲实例，拨号前后检查关闭和容量。③ 取消一个租约，用另一个执行命令再验证复用。 | 不删除阻塞协商的取消关闭逻辑 | `go test -race ./executor -run 'SSHLease|ReviewPool|RetainedSSH'`。 |
+| T-11 | 无 | `executor/task_action.go`、`executor/retry_logic.go`、`executor/task_dispatch.go` | ① 单次与重试函数同时去掉 handlers 形参。② executeTaskAction 取得终态。③ 仅成功后 saveFacts，仅 changed 后通知。三处签名一起编译。 | 不影响当前尝试 register、no_log 和异步路径 | 失败及忽略失败均不新增通知，原通知保留。 |
+| T-12 | 无 | `pkg/plugin/vars.go`、`plugins/debug.go` | ① GetAllForLogging 递归复制并遮蔽。② 新增 `func (values LoggingVariables) Lookup(name string) any`，在脱敏副本内查路径。③ debug 使用副本。 | 不改原始 Get、GetSensitive 或执行变量 | 全量、数组、嵌套叶子均无哨兵值，普通字段可读。 |
+| T-12a | T-12 | `executor/task_loop.go`、`pkg/plugin/plugin.go` | ① 用 dictionaryBinding 保存原键、值、索引模式。② 嵌套列表覆盖外层字典绑定。③ 增加 ContextKeyLoggingVars 传递脱敏快照。 | 不覆盖原 ContextKeyVars | 字典标签保留，用户自定义 key 字段仍遮蔽。 |
+| T-13 | T-11、T-12a | `executor/task_action.go`、新建 `executor/action_commit_test.go`、新建 `plugins/debug_mask_test.go` | ① debug 插值前切换变量副本，按原字典字段决定 value 是否遮蔽。② 真实入口断言 register。③ set_fact 搭配 until 验证发布时机。 | 不改其他插件的插值输入 | `go test ./executor ./plugins -run 'UntilPublishes|DebugMasks'`。 |
+| T-14 | 无 | `pkg/extension/runtime.go`、`pkg/extension/extension_test.go` | ① Goja.Execute 在分派前检查运行时、审批和 Validate。② 每次执行创建 reserveHostCall，预取及所有桥接调用共用 MaxHostCalls。③ 捕获异常后复核 hostErr。 | 不更改 Wasm ABI、v1 输出键或细分额度 | `go test ./pkg/extension -run 'GojaValidatesDirect|GojaHostCallBudget'`，256 成功、257 失败、下一次恢复。 |
+| T-15 | T-14（共享测试文件） | `pkg/extension/store.go`、`pkg/extension/extension_test.go` | ① 抽取 `validateProjectPins(pins map[string]Pin) error`。② 解码、更新、批量保存前复用。③ NewResolver 用 maps.Clone 复制值为结构体的映射。 | 不改 SHA-256、审批格式、原子替换和回滚 | `go test ./pkg/extension -run 'ProjectLock|ProjectPins|ResolverCaptures'`，非法写后原文件字节不变。 |
+| T-16 | 无 | `plugin-sdk/fkplugin/server.go`、新建 `plugin-sdk/fkplugin/server_test.go` | ① 加 abandoned 映射。② CallHost 退出时与 receive 竞争删除 pending，只有删除方归还槽位。③ 迟到回复仅忽略一次，pending 与 abandoned 合计不超过 MaxInFlight。 | 不增加协议字段，不放行重复 ID | `(cd plugin-sdk && go test -race ./fkplugin -run 'CancelledHostCalls|UnansweredCalls' -count=50)`。 |
+| T-17 | T-03、T-05、T-07 至 T-10、T-13 至 T-16 | `USER_GUIDE.md`、`USER_GUIDE.en.md` | ① 同步校验、包含与租约行为。② 用构建后的 CLI 验证六组合法和非法输入，再跑本地 debug 与 assert。 | 不改变版本、安装或发布配置 | 合法样本退出 0，非法样本退出 2，脱敏断言成功。 |
+| T-18 | T-17 | `docs/requirements/CORE_PLUGIN_AUDIT.md`、`docs/requirements/PLUGIN_REQUIREMENTS.md` | ① 在各自模块运行竞态检查和 vet。② 回填证据，核对总需求与索引，移除本轮临时待办。 | 不覆盖已有文档改动或发布版本 | 各模块测试通过，基线到交付提交的 git diff --check 干净。 |
+
+## 第四部分　实施排期与里程碑
+
+下表为同等范围重新实施时的工程量估算，含开发、自测和评审。按 3 条并行工作线、每人日 8 小时计算，合计 40 人时，预计约 3 个工作日，非实际运行时长。
+
+| 阶段 | 任务 ID | 人时 | 可并行执行的任务组 | 交付里程碑 |
+| --- | --- | ---: | --- | --- |
+| 1 输入与破坏性操作保护 | T-01、T-02、T-03、T-06、T-07、T-09 | 10 | 01 → 02 → 03 与 06 → 07、09 | 拒绝无效输入，批次边界安全，错误探测不重建容器 |
+| 2 核心执行与资源 | T-08、T-10、T-11、T-12、T-12a、T-13 | 13 | 08、10、（11 与 12 → 13） | 包含链有界，取消独立，重试终态和调试输出有回归 |
+| 3 插件执行与协议 | T-04、T-05、T-14、T-15、T-16 | 12 | 04 → 05、14 → 15、16，可与阶段 2 交叉 | 探测与修改分离，锁可重读，运行时与 SDK 限额可验证 |
+| 4 集成与交付 | T-17、T-18 | 5 | CLI 验证和独立模块测试可并行，最后汇总 | 合并分支回归、文档、环境恢复和临时文件清理 |
+
+### 验收状态
+
+已完成本轮 D01–D12 修复和回归。基线复现了 SSH 串扰、重试提前发布、嵌套调试值和 register 脱敏问题。集成回归还发现自动生成的字典键被误遮蔽，修正后普通键、敏感值、索引模式和 SDK 原有用例均通过。
+
+- 使用 Go 1.26.0。根模块运行 `go test -race -count=1 ./config ./executor ./pkg/plugin ./pkg/extension ./pkg/util ./plugins ./cmd`，并对相同范围运行 `go vet`。
+- SDK 模块运行 `go test -race -count=1 .` 与 `go vet .`。插件 SDK 运行 `go test -race -count=1 ./fkplugin ./protocol` 和对应 vet，另对取消与未答请求限额运行 50 轮竞态测试。protocol 包自身无测试文件。
+- CLI 的六组校验覆盖无镜像 Docker、无镜像停止 Podman、无效 yum 状态、字符串 no_log、非 shell 异步和合法 shell 异步。另运行本地 debug → register → assert。
+- Ubuntu 24.04 实查 dpkg 缺包及 systemctl 缺失单元，Rocky Linux 10 实查 rpm 已安装及缺包。仅核对原生命令输出与退出码。容器启停、包变更与服务修改使用 SSH 测试夹具，未执行真实变更。

@@ -12,6 +12,7 @@
 - [多文件任务、角色管理与执行语义](requirements/ROLE_TASKS_AND_EXECUTION_REQUIREMENTS.md)
 - [执行引擎缺陷修复与代码整理](requirements/ENGINE_HARDENING_REQUIREMENTS.md)
 - [插件系统](requirements/PLUGIN_REQUIREMENTS.md)
+- [核心执行与插件审计](requirements/CORE_PLUGIN_AUDIT.md)
 - [一键安全体检与可控加固](requirements/SECURITY_AUDIT_REQUIREMENTS.md)
 - [定时任务中心与结果通知](requirements/SCHEDULED_TASKS_REQUIREMENTS.md)
 - [用户文档优化与同步](requirements/USER_DOCUMENTATION_REQUIREMENTS.md)

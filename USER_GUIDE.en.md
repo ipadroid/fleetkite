@@ -502,6 +502,8 @@ These fields sit at the root of the task object, **level with `name` / `type` / 
 | `always` | `array<Task>` | Cleanup tasks that always run when leaving the block, whether the block and the rescue succeeded or not |
 | `compensate` | `array<Task>` | Rollback steps attached to an ordinary task; if the play fails later, the registered compensations run in LIFO order |
 
+Use booleans for `no_log`, `become` and `run_once`, and nonnegative integer seconds for `async` and `poll`. Only `shell` accepts a positive `async`. Dynamic task and role includes share a depth limit of 64 and reject cycles in the active call chain. Retries publish cached facts and notifications only after final success. Concurrent delegations to the same target each lease an exclusive SSH connection. The pool can reuse it after release.
+
 #### `run_once` and `serial`
 
 Without `serial` the whole play is one batch. With `serial: 2`, four hosts split into two batches and the task runs at most twice. The first available host of each batch decides whether to run; later tasks in the same batch can read the registered value on any of its hosts.

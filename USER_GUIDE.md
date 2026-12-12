@@ -446,6 +446,7 @@ roles/nginx_proxy/
 | `always` | `array<Task>` | 无论 `block` 与 `rescue` 成功或失败，离开该块前必然执行的清理任务 |
 | `compensate` | `array<Task>` | 附着在普通任务上的回滚步骤列表；若该任务成功执行后当前 Play 在后续步骤失败，将按 LIFO 逆序执行已注册的补偿任务 |
 
+任务控制字段严格区分类型。`no_log`、`become`、`run_once` 使用布尔值，`async`、`poll` 使用非负整数秒，正值 `async` 仅适用于 `shell`。动态任务与角色包含共用 64 层上限，同一调用链检测到循环时停止。重试以最终成功状态发布缓存事实和通知。并发委托到同一目标时，每个活动租约占用一个 SSH 连接，归还后可复用。
 
 #### 从旧版 `run_once` 迁移
 
