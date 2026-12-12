@@ -14,6 +14,7 @@ import (
 
 // PooledConnection wraps a connection with metadata for lifecycle management
 type PooledConnection struct {
+	identity  string
 	client    *util.SSHClient
 	lastUsed  time.Time
 	createdAt time.Time
@@ -23,6 +24,7 @@ type PooledConnection struct {
 
 // SSHConnectionPool manages persistent SSH connections with thread safety
 type SSHConnectionPool struct {
+	sequence      uint64
 	mu            sync.RWMutex
 	connections   map[string]*PooledConnection
 	timeout       time.Duration
@@ -88,7 +90,8 @@ func (p *SSHConnectionPool) GetClient(server config.Server, global config.Global
 	return client, err
 }
 
-// Acquire pins the connection until Release. Active connections are never evicted.
+// Acquire leases an exclusive transport until Release. Cancellation can close
+// the whole SSH client to interrupt blocked channel opens and SFTP operations.
 func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, global config.GlobalConfig) (*util.SSHClient, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -101,11 +104,78 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 		Jumps                                     *[]config.SSHJump
 	}{server.Password, server.KeyPath, server.KeyPassphrase, global.KnownHostsPath, server.UseSSHAgent, global.StrictHostKeyCheck, server.ProxyJump})
 	key := fmt.Sprintf("%s/%x", serverKey(server), sha256.Sum256(credentials))
-	if conn := p.getExistingConnection(key); conn != nil {
+	p.mu.Lock()
+	cached, err := p.takeIdleLocked(ctx, key)
+	p.mu.Unlock()
+	if cached != nil || err != nil {
+		return cached, err
+	}
+
+	sshConfig := global.SSHConfig(server)
+	sshConfig.Timeout = p.timeout
+	client, err := util.NewSSHClientWithContext(ctx, sshConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	// Another task may have released a matching connection during the dial.
+	cached, err = p.takeIdleLocked(ctx, key)
+	if cached != nil || err != nil {
+		p.mu.Unlock()
+		client.Close()
+		return cached, err
+	}
+	if len(p.connections) >= p.maxPoolSize && !p.removeOldestLocked() {
+		p.mu.Unlock()
+		client.Close()
+		return nil, fmt.Errorf("connection pool exhausted: all %d connections are active", p.maxPoolSize)
+	}
+	p.sequence++
+	now := time.Now()
+	p.connections[fmt.Sprint(p.sequence)] = &PooledConnection{
+		identity: key, client: client, lastUsed: now, createdAt: now, useCount: 1, active: 1,
+	}
+	p.mu.Unlock()
+	return client, nil
+}
+
+// Multiple leases may target the same identity, but only idle clients are reusable.
+func (p *SSHConnectionPool) takeIdleLocked(ctx context.Context, key string) (*util.SSHClient, error) {
+	if p.closed {
+		return nil, fmt.Errorf("connection pool closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	available := len(p.connections) < p.maxPoolSize
+	for id, conn := range p.connections {
+		if conn.client == nil || !conn.client.IsAlive() {
+			delete(p.connections, id)
+			available = true
+			if conn.client != nil {
+				conn.client.Close()
+			}
+			continue
+		}
+		if conn.active != 0 {
+			continue
+		}
+		available = true
+		if conn.identity != key {
+			continue
+		}
+		conn.active = 1
+		conn.lastUsed = time.Now()
+		conn.useCount++
 		return conn.client, nil
 	}
-	return p.createAndStoreConnectionContext(ctx, key, server, global)
+	if !available {
+		return nil, fmt.Errorf("connection pool exhausted: all %d connections are active", p.maxPoolSize)
+	}
+	return nil, nil
 }
+
 func (p *SSHConnectionPool) Release(client *util.SSHClient) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -115,117 +185,6 @@ func (p *SSHConnectionPool) Release(client *util.SSHClient) {
 			conn.lastUsed = time.Now()
 			return
 		}
-	}
-}
-
-// getExistingConnection attempts to retrieve and validate an existing connection
-func (p *SSHConnectionPool) getExistingConnection(key string) *PooledConnection {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.closed {
-		return nil
-	}
-	conn, ok := p.connections[key]
-	if !ok {
-		return nil
-	}
-
-	// Check if connection is alive (handle nil client for test scenarios)
-	if conn.client == nil || !conn.client.IsAlive() {
-		// Connection is dead, remove it
-		if conn.client != nil {
-			conn.client.Close()
-		}
-		delete(p.connections, key)
-		return nil
-	}
-
-	// Update last used time (within lock to prevent TOCTOU race)
-	conn.lastUsed = time.Now()
-	conn.useCount++
-	conn.active++
-
-	return conn
-}
-
-// createAndStoreConnection creates and stores a new connection
-func (p *SSHConnectionPool) createAndStoreConnection(key string, server config.Server, global config.GlobalConfig) (*util.SSHClient, error) {
-	return p.createAndStoreConnectionContext(context.Background(), key, server, global)
-}
-func (p *SSHConnectionPool) createAndStoreConnectionContext(ctx context.Context, key string, server config.Server, global config.GlobalConfig) (*util.SSHClient, error) {
-	server = global.EffectiveServer(server)
-
-	sshConfig := global.SSHConfig(server)
-	sshConfig.Timeout = p.timeout
-
-	// Fast check under lock before initiating dial
-	p.mu.Lock()
-	if conn, ok := p.connections[key]; ok && conn.client != nil && conn.client.IsAlive() {
-		conn.lastUsed = time.Now()
-		conn.useCount++
-		conn.active++
-		p.mu.Unlock()
-		return conn.client, nil
-	}
-	p.mu.Unlock()
-
-	// Execute slow network dial and SSH handshake outside the global lock
-	newClient, err := util.NewSSHClientWithContext(ctx, sshConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	// Acquire lock to store connection with double-checking
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.closed {
-		newClient.Close()
-		return nil, fmt.Errorf("connection pool closed")
-	}
-
-	// Double-check: in case another goroutine created it while we dialed
-	if conn, ok := p.connections[key]; ok && conn.client != nil && conn.client.IsAlive() {
-		conn.lastUsed = time.Now()
-		conn.useCount++
-		conn.active++
-		// Clean up the redundant client
-		newClient.Close()
-		return conn.client, nil
-	}
-
-	// Check pool size limit
-	if len(p.connections) >= p.maxPoolSize {
-		// Remove oldest connection
-		if !p.removeOldestLocked() {
-			newClient.Close()
-			return nil, fmt.Errorf("connection pool exhausted: all %d connections are active", p.maxPoolSize)
-		}
-	}
-
-	// Store connection
-	p.connections[key] = &PooledConnection{
-		client:    newClient,
-		lastUsed:  time.Now(),
-		createdAt: time.Now(),
-		useCount:  1,
-		active:    1,
-	}
-
-	return newClient, nil
-}
-
-// removeConnection safely removes and closes a connection
-func (p *SSHConnectionPool) removeConnection(key string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if conn, ok := p.connections[key]; ok {
-		if conn.client != nil {
-			conn.client.Close()
-		}
-		delete(p.connections, key)
 	}
 }
 
