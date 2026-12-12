@@ -193,3 +193,18 @@ func (s Selected) Execute(ctx context.Context, input Invocation, host HostAPI) (
 - `TestContextConnectionJoinsCancellation` 在修复前复现释放早于回调结束，修复后与正常解绑用例在竞态检测下通过 50 轮。`TestPluginInvocationLeaseLifetime` 覆盖成功、业务错误和外层租约归属。
 - `TestExtensionInvocationLifecycle` 通过临时插件库、SSH 测试服务和真实 Goja 验证错误输入、超时后恢复、业务错误覆盖和实例隔离。`TestWasmSDKContract` 验证分派、并发隔离及调用结束后缓存引用为零。
 - `TestTransportOrbStack` 在 Ubuntu 24.04 和 Rocky Linux 10 实测提权模板、超时重连、同步与异步取消、临时作业清理和本地时限。最终复测时 Rocky 主机名解析与当前地址不一致，使用临时 Go 测试覆盖文件指定 OrbStack 当前地址，沿用原主机密钥严格校验。未改仓库测试目标和系统解析配置。
+
+<a id="container-recovery"></a>
+
+## Docker / Podman 重建失败恢复
+
+状态：已完成。补充 D01，取代 T-03 中先删除再运行的重建路径。首次创建、同镜像启停、显式删除和预演保持原有行为。
+
+- 当 `state: started` 且镜像不同，核对原名、完整 ID、镜像、自动删除标记和状态。拒绝自动删除、暂停和过渡状态。用临时名创建候选，再次核对原实例快照。发现变化则只清理本次候选。
+- 按 ID 将旧实例改名备份，必要时停止，候选改回目标名称后启动。按候选 ID 确认名称和 `running` 后才以非强制方式删除备份。清理失败时保留新服务并报告备份名称和 ID。
+- 切换失败时只强制移除已确认的候选 ID，恢复旧实例名称，仅在原来运行时重启并复查。任务仍失败，并保留原始错误和恢复错误。此流程不保证零停机或应用就绪，不负责数据回滚。SSH 中断、超时、进程退出或外部并发改名可能需要人工恢复，见中英文用户指南。
+
+验收依据：
+
+- `go test -race -count=1 ./pkg/plugin ./plugins ./executor ./cmd` 和同范围 `go vet` 通过。两种引擎各 15 个重建用例覆盖快照变化、异常 ID、启动后退出、恢复和清理失败等。
+- 在 Ubuntu 24.04 克隆 `fleetkite-test-recreate-1213-7b4` 内使用 Docker 29.1.3 和 Podman 4.9.3。临时 Go 测试通过 SSH 测试夹具把插件命令交给克隆内的真实引擎执行。用本地 BusyBox 镜像验证端口冲突、入口程序缺失、运行和停止状态恢复、自动删除保护、成功替换、重复执行及临时容器清理。失败恢复前后比对原名对应的完整 ID 和状态。测试通过，克隆已删除。

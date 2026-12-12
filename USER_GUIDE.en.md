@@ -1584,6 +1584,10 @@ Clone or update a Git checkout on the target.
 
 Start, stop, or remove a Docker container.
 
+For Docker and Podman, an image change first creates a candidate while the original stays in place. Expect a brief interruption during the switch. FleetKite removes the original only after the candidate is running under the requested name. On failure it attempts to restore the original name and running or stopped state. The task still fails. Paused and auto-remove (`--rm`) containers cannot be replaced.
+
+A running process does not guarantee application readiness. After a disconnect or failed recovery, use `docker ps -a --no-trunc` or `podman ps -a --no-trunc` to match the requested name, `fk-old-` and `fk-new-` names and reported IDs before intervening. If only backup removal failed, verify the new service before cleaning up the old container.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -1614,7 +1618,7 @@ Start, stop, or remove a Docker container.
 
 #### `podman`
 
-Start, stop, or remove a Podman container.
+Start, stop, or remove a Podman container. Image changes follow the same [replacement and recovery rules as Docker](#docker).
 
 **Arguments**:
 
