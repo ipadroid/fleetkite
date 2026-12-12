@@ -2,13 +2,17 @@ package extension
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ipadroid/fleetkite/plugin-sdk/protocol"
 )
 
 func TestInstallLocksAndTrustByDigest(t *testing.T) {
@@ -192,6 +196,65 @@ func TestGojaStopsRunawayAndRecursion(t *testing.T) {
 	}
 }
 
+func TestGojaValidatesDirectExecution(t *testing.T) {
+	selected := runtimeFixture(t, "module.exports = () => ({data: {host_operations: []}});", FactsRead)
+	host := &testHost{}
+	wrongRuntime := selected
+	wrongRuntime.Bundle.Manifest.Runtime.Type = WasmRuntimeType
+	if _, err := (Goja{}).Execute(t.Context(), wrongRuntime, Invocation{}, host); err == nil || !strings.Contains(err.Error(), "expected a goja plugin") {
+		t.Fatalf("accepted another runtime: %v", err)
+	}
+	if _, err := (Goja{}).Execute(t.Context(), selected, Invocation{Args: map[string]any{"unexpected": true}}, host); err == nil || !strings.Contains(err.Error(), "unexpected") {
+		t.Fatalf("accepted an argument outside the schema: %v", err)
+	}
+	if host.facts != 0 {
+		t.Fatalf("collected facts before validation: %d calls", host.facts)
+	}
+	out, err := (Goja{}).Execute(t.Context(), selected, Invocation{}, host)
+	if _, ok := out.Data["host_operations"].([]any); err != nil || !ok {
+		t.Fatalf("v1 host_operations was not preserved: %+v, %v", out, err)
+	}
+}
+
+func TestGojaHostCallBudget(t *testing.T) {
+	for _, api := range []string{APIVersion, APIVersion15} {
+		t.Run(api, func(t *testing.T) {
+			prefix := ""
+			prefixCalls := 1 // Eager facts snapshot.
+			if api == APIVersion15 {
+				prefix = "h.sleep(0); std.codec.base64.encode('demo');"
+				prefixCalls += 2
+			}
+			serviceCalls := protocol.MaxHostCalls - prefixCalls
+			for _, extra := range []bool{false, true, false} {
+				suffix := ""
+				if extra {
+					suffix = "try { h.service.status('demo.service'); } catch (_) {}"
+				}
+				script := fmt.Sprintf(`module.exports = h => {
+					%s
+					for (let i = 0; i < %d; i++) h.service.status('demo.service');
+					%s
+					return {message: 'done'};
+				};`, prefix, serviceCalls, suffix)
+				selected := runtimeVersionFixture(t, api, script, FactsRead, ServiceStatusPermission)
+				host := &testHost{}
+				out, err := (Goja{}).Execute(t.Context(), selected, Invocation{}, host)
+				if extra {
+					if err == nil || !strings.Contains(err.Error(), "Host call budget") {
+						t.Fatalf("caught budget error escaped enforcement: %v", err)
+					}
+				} else if err != nil || out.Message != "done" {
+					t.Fatalf("execution at the budget failed: %+v, %v", out, err)
+				}
+				if host.facts != 1 || host.services != serviceCalls {
+					t.Fatalf("wrong Host call counts: facts=%d, service=%d", host.facts, host.services)
+				}
+			}
+		})
+	}
+}
+
 func TestSchemaDomainRejectsUnsafeIntegers(t *testing.T) {
 	bundle := runtimeFixture(t, "module.exports = () => ({});").Bundle
 	err := bundle.Validate(map[string]any{"serial": int64(9007199254740993)})
@@ -214,5 +277,71 @@ func TestSaveWithProjectPinsRollsBackOnFailedProjectSave(t *testing.T) {
 	lock, err := ReadLock(dir)
 	if err != nil || len(lock.Plugins) != 1 || lock.Plugins["acme/existing"] != original {
 		t.Fatalf("unexpected lock after failure: %+v, %v", lock, err)
+	}
+}
+
+func TestResolverCapturesProjectPins(t *testing.T) {
+	store := Store(t.TempDir())
+	fixture := runtimeFixture(t, "module.exports = () => ({});")
+	bundle, err := store.Install(fixtureSource(fixture.Bundle.files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := bundle.Manifest.ID
+	lock := ProjectLock{Version: 1, Plugins: map[string]Pin{id: {Version: bundle.Manifest.Version, Digest: bundle.Digest}}}
+	resolver := store.NewResolver(lock, false)
+	delete(lock.Plugins, id)
+	lock.Plugins["acme/new"] = Pin{Version: bundle.Manifest.Version, Digest: bundle.Digest}
+	if selected, err := resolver.Resolve(id); err != nil || selected.Bundle.Digest != bundle.Digest {
+		t.Fatalf("resolver lost the original pin: %v", err)
+	}
+	if _, err := resolver.Resolve("acme/new"); err == nil || !strings.Contains(err.Error(), "has no pin") {
+		t.Fatalf("resolver saw a pin added after creation: %v", err)
+	}
+}
+
+func TestProjectLockRejectsInvalidPinWrites(t *testing.T) {
+	dir := t.TempDir()
+	id := "acme/existing"
+	pin := Pin{Version: "1.0.0", Digest: strings.Repeat("a", 64)}
+	if err := SetProjectPin(dir, id, "", &pin); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(dir, LockName)
+	original, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name  string
+		write func() error
+	}{
+		{"invalid ID", func() error {
+			return SetProjectPin(dir, "Invalid", "", &pin)
+		}},
+		{"invalid version", func() error {
+			return SetProjectPin(dir, id, pin.Digest, &Pin{Version: "latest", Digest: pin.Digest})
+		}},
+		{"invalid digest", func() error {
+			bundle := runtimeFixture(t, "module.exports = () => ({});").Bundle
+			bundle.Digest = "not-a-digest"
+			return PinProject(dir, bundle)
+		}},
+		{"invalid first-use pin", func() error {
+			return SaveWithProjectPins(dir, map[string]Pin{"acme/new": {}}, func() error {
+				t.Error("project save called with invalid pins")
+				return nil
+			})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.write(); err == nil || !strings.Contains(err.Error(), "invalid pin") {
+				t.Fatalf("expected invalid pin error, got %v", err)
+			}
+			current, err := os.ReadFile(filename)
+			if err != nil || !bytes.Equal(current, original) {
+				t.Fatalf("invalid write changed the project lock: %s, %v", current, err)
+			}
+		})
 	}
 }

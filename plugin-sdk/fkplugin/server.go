@@ -64,8 +64,10 @@ func ServeIO(ctx context.Context, in io.Reader, out io.Writer, handler HandlerFu
 	defer cancelIO()
 	s := &server{
 		ioCtx: ioCtx, in: in, out: out, handler: handler, slots: make(chan struct{}, protocol.MaxInFlight),
-		pending:  make(map[string]chan protocol.Message),
-		progress: make(chan struct{}, 1), finished: make(chan protocol.Message, 1),
+		pending:   make(map[string]chan protocol.Message),
+		abandoned: make(map[string]struct{}),
+		progress:  make(chan struct{}, 1),
+		finished:  make(chan protocol.Message, 1),
 	}
 	for _, option := range options {
 		if option == nil {
@@ -120,6 +122,7 @@ type server struct {
 	calls         uint64
 	sequence      uint64
 	pending       map[string]chan protocol.Message
+	abandoned     map[string]struct{}
 	notifications int
 
 	progress chan struct{}
@@ -426,6 +429,10 @@ func (s *server) receive(message protocol.Message) error {
 	response, ok := s.pending[key]
 	if ok {
 		delete(s.pending, key)
+	} else if _, late := s.abandoned[key]; late {
+		delete(s.abandoned, key)
+		s.mu.Unlock()
+		return nil
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -497,18 +504,27 @@ func (s *server) CallHost(ctx context.Context, method string, params any, out an
 	key := "s:" + name
 	s.pending[key] = response
 	s.mu.Unlock()
-	if err := s.send(protocol.Message{JSONRPC: "2.0", ID: id, Method: method, Params: raw}); err != nil {
+	sent := false
+	defer func() {
 		s.mu.Lock()
 		_, pending := s.pending[key]
-		delete(s.pending, key)
+		if pending {
+			delete(s.pending, key)
+			if sent {
+				// Each abandoned ID corresponds to one of the bounded run calls.
+				s.abandoned[key] = struct{}{}
+			}
+		}
 		s.mu.Unlock()
 		if pending {
 			<-s.slots
+			s.wake()
 		}
-		s.wake()
+	}()
+	if err := s.send(protocol.Message{JSONRPC: "2.0", ID: id, Method: method, Params: raw}); err != nil {
 		return err
 	}
-	// Keep the slot until Core responds even if this caller's context expires.
+	sent = true
 	select {
 	case reply := <-response:
 		if reply.Error != nil {

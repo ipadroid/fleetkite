@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -240,12 +241,16 @@ func DecodeLock(r io.Reader) (ProjectLock, error) {
 	if result.Version != 1 || result.Plugins == nil {
 		return result, fmt.Errorf("%s: require version 1 and a plugins object", LockName)
 	}
-	for id, pin := range result.Plugins {
+	return result, validateProjectPins(result.Plugins)
+}
+
+func validateProjectPins(pins map[string]Pin) error {
+	for id, pin := range pins {
 		if !ValidID(id) || !validVersion(pin.Version) || !digestPattern.MatchString(pin.Digest) {
-			return result, fmt.Errorf("%s: invalid pin for %q", LockName, id)
+			return fmt.Errorf("%s: invalid pin for %q", LockName, id)
 		}
 	}
-	return result, nil
+	return nil
 }
 
 func PinProject(dir string, bundle VerifiedBundle) error {
@@ -272,6 +277,9 @@ func SetProjectPin(dir, id, previous string, next *Pin) error {
 
 // SaveWithProjectPins adds first-use dependencies while holding the project lock.
 func SaveWithProjectPins(dir string, pins map[string]Pin, save func() error) error {
+	if err := validateProjectPins(pins); err != nil {
+		return err
+	}
 	filename := filepath.Join(dir, LockName)
 	return withFileLock(filename, func() error {
 		lock, err := ReadLock(dir)
@@ -314,6 +322,9 @@ func updateProjectLock(dir string, update func(map[string]Pin) error) error {
 			return err
 		}
 		if err := update(current.Plugins); err != nil {
+			return err
+		}
+		if err := validateProjectPins(current.Plugins); err != nil {
 			return err
 		}
 		return atomicJSON(filename, current)
@@ -534,6 +545,7 @@ type PluginResolver struct {
 }
 
 func (s Store) NewResolver(lock ProjectLock, execution bool) *PluginResolver {
+	lock.Plugins = maps.Clone(lock.Plugins)
 	r := &PluginResolver{store: s, lock: lock, execution: execution, selected: make(map[string]Selected)}
 	if execution && len(lock.Plugins) > 0 {
 		r.trust, r.trustErr = s.approvals()

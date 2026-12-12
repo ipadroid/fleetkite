@@ -14,6 +14,7 @@ import (
 	"github.com/dop251/goja"
 	"github.com/dop251/goja/parser"
 	"github.com/ipadroid/fleetkite/plugin-sdk/fkplugin"
+	"github.com/ipadroid/fleetkite/plugin-sdk/protocol"
 )
 
 type PluginRuntime interface {
@@ -113,7 +114,13 @@ const bridge = `(function () {
 
 func (Goja) Execute(ctx context.Context, selected Selected, input Invocation, host HostAPI) (Output, error) {
 	bundle := selected.Bundle
+	if bundle.Manifest.Runtime.Type != "goja" {
+		return Output{}, errors.New("expected a goja plugin")
+	}
 	if err := validateApproval(bundle, selected.Approval); err != nil {
+		return Output{}, err
+	}
+	if err := bundle.Validate(input.Args); err != nil {
 		return Output{}, err
 	}
 	dispatch, err := newHostDispatcher(selected, host)
@@ -171,6 +178,14 @@ func (Goja) Execute(ctx context.Context, selected Selected, input Invocation, ho
 
 	// Remember Core failures even if the script catches the JS exception.
 	var hostErr error
+	hostCalls := 0
+	reserveHostCall := func() error {
+		if hostCalls >= protocol.MaxHostCalls {
+			return errors.New("Goja plugin exceeded the Host call budget")
+		}
+		hostCalls++
+		return nil
+	}
 	raise := func(err error) {
 		if hostErr == nil {
 			hostErr = err
@@ -183,6 +198,9 @@ func (Goja) Execute(ctx context.Context, selected Selected, input Invocation, ho
 				raise(hostErr)
 			}
 			if err := ctx.Err(); err != nil {
+				raise(err)
+			}
+			if err := reserveHostCall(); err != nil {
 				raise(err)
 			}
 			value, err := fn(call)
@@ -200,6 +218,9 @@ func (Goja) Execute(ctx context.Context, selected Selected, input Invocation, ho
 	for _, permission := range bundle.Manifest.Permissions {
 		switch permission {
 		case FactsRead:
+			if err := reserveHostCall(); err != nil {
+				return Output{}, err
+			}
 			facts, err := dispatch.callValue(ctx, "host.facts", struct{}{})
 			if err != nil {
 				return Output{}, err
