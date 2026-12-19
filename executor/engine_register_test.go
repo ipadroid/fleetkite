@@ -33,7 +33,7 @@ func TestEvaluateAttemptPublishesFailedEngineResultAcrossRetry(t *testing.T) {
 			Delay:    1,
 		}
 		calls := 0
-		result, err := runAttempts(t.Context(), task, vs, log, func() (*plugin.Result, error) {
+		result, err := runAttempts(t.Context(), task, vs, log, func(*plugin.WriteOutcome) (*plugin.Result, error) {
 			calls++
 			if calls == 1 {
 				action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{}, extension.Output{
@@ -126,7 +126,7 @@ func TestEvaluateAttemptEngineErrorWithoutResultRestoresBinding(t *testing.T) {
 
 		task := config.Task{Name: "no-result", Type: "demo", Register: "res", Until: "false", Retries: 2, Delay: 1}
 		calls := 0
-		result, err := runAttempts(t.Context(), task, vs, log, func() (*plugin.Result, error) {
+		result, err := runAttempts(t.Context(), task, vs, log, func(*plugin.WriteOutcome) (*plugin.Result, error) {
 			calls++
 			if calls == 1 {
 				action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{}, extension.Output{
@@ -160,7 +160,7 @@ func TestEvaluateAttemptEngineCancellationSemantics(t *testing.T) {
 
 			task := config.Task{Name: "cancel-ext", Type: "demo", Register: "res", Until: "false", Retries: 2, Delay: 1}
 			calls := 0
-			_, err := runAttempts(ctx, task, vs, log, func() (*plugin.Result, error) {
+			_, err := runAttempts(ctx, task, vs, log, func(*plugin.WriteOutcome) (*plugin.Result, error) {
 				calls++
 				if calls == 1 {
 					action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{}, extension.Output{
@@ -196,7 +196,7 @@ func TestEvaluateAttemptEngineCancellationSemantics(t *testing.T) {
 
 			task := config.Task{Name: "timeout-ext", Type: "demo", Register: "res", Until: "false", Retries: 2, Delay: 1}
 			calls := 0
-			result, err := runAttempts(t.Context(), task, vs, log, func() (*plugin.Result, error) {
+			result, err := runAttempts(t.Context(), task, vs, log, func(*plugin.WriteOutcome) (*plugin.Result, error) {
 				calls++
 				if calls == 1 {
 					action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{}, extension.Output{

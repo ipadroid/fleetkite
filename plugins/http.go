@@ -147,21 +147,27 @@ func (*HTTPPlugin) Validate(args map[string]any) error {
 	return err
 }
 
-func (*HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, error) {
+func (p *HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (*HTTPPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	opts, err := parseHTTPOptions(args)
 	failed := plugin.Result{Status: plugin.StatusFailed}
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	if plugin.IsCheckMode(ctx) && !opts.readOnly() {
-		return plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] HTTP write method skipped"}, nil
+		return plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] HTTP write method skipped"}, writes, nil
 	}
 
 	transport := &http.Transport{DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
 	if opts.location == "target" {
 		ssh := conn.GetClient()
 		if ssh == nil {
-			return failed, fmt.Errorf("http.location target requires an active SSH connection")
+			return failed, writes, fmt.Errorf("http.location target requires an active SSH connection")
 		}
 		transport.DialContext = ssh.DialContext
 	}
@@ -172,21 +178,27 @@ func (*HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, ar
 	}
 	request, err := http.NewRequestWithContext(ctx, opts.method, opts.url, bytes.NewReader(opts.body))
 	if err != nil {
-		return failed, fmt.Errorf("invalid HTTP request")
+		return failed, writes, fmt.Errorf("invalid HTTP request")
 	}
 	request.Header = opts.headers
+	// Once sent, even a non-2xx response cannot prove that no change
+	// occurred. Track this independently of the configured status_code.
+	writes.Unconfirmed = !opts.readOnly()
 	response, err := client.Do(request)
 	if err != nil {
 		// Do not copy the URL or headers into errors or execution records.
 		if errors.Is(err, context.DeadlineExceeded) {
-			return failed, fmt.Errorf("HTTP request timed out")
+			return failed, writes, fmt.Errorf("HTTP request timed out")
 		}
 		if opts.location == "target" {
-			return failed, fmt.Errorf("HTTP request through SSH failed; check SSH forwarding and target reachability")
+			return failed, writes, fmt.Errorf("HTTP request through SSH failed; check SSH forwarding and target reachability")
 		}
-		return failed, fmt.Errorf("HTTP request from control host failed; check network and TLS")
+		return failed, writes, fmt.Errorf("HTTP request from control host failed; check network and TLS")
 	}
 	defer response.Body.Close()
+	if writes.Unconfirmed && response.StatusCode >= 200 && response.StatusCode < 300 {
+		writes = plugin.WriteOutcome{Applied: true}
+	}
 
 	result := plugin.Result{
 		Status: plugin.StatusOk,
@@ -195,7 +207,7 @@ func (*HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, ar
 	}
 	if !slices.Contains(opts.statuses, response.StatusCode) {
 		result.Status = plugin.StatusFailed
-		return result, fmt.Errorf("unexpected HTTP status %d", response.StatusCode)
+		return result, writes, fmt.Errorf("unexpected HTTP status %d", response.StatusCode)
 	}
 	if !opts.readOnly() {
 		result.Status = plugin.StatusChanged
@@ -204,13 +216,13 @@ func (*HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, ar
 		body, err := io.ReadAll(io.LimitReader(response.Body, maxHTTPBody+1))
 		if err != nil || len(body) > maxHTTPBody {
 			result.Status = plugin.StatusFailed
-			return result, fmt.Errorf("HTTP response could not be read within the 1 MiB limit")
+			return result, writes, fmt.Errorf("HTTP response could not be read within the 1 MiB limit")
 		}
 		if opts.format == "json" {
 			var decoded any
 			if err := json.Unmarshal(body, &decoded); err != nil {
 				result.Status = plugin.StatusFailed
-				return result, fmt.Errorf("HTTP response is not valid JSON")
+				return result, writes, fmt.Errorf("HTTP response is not valid JSON")
 			}
 			result.Data["json"] = decoded
 		}
@@ -218,5 +230,5 @@ func (*HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, ar
 			result.Data["content"] = string(body)
 		}
 	}
-	return result, nil
+	return result, writes, nil
 }

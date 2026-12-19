@@ -30,7 +30,7 @@ func TestRetryExhaustion(t *testing.T) {
 				task := config.Task{Name: "probe", Register: "state", Until: "state.rc == 0", Retries: tc.retries, Delay: tc.delay, IgnoreErrors: tc.ignore}
 				start := time.Now()
 				calls := 0
-				result, err := runAttempts(t.Context(), task, vs, logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+				result, err := runAttempts(t.Context(), task, vs, logger.NewDiscardLogger(), func(*plugin.WriteOutcome) (*plugin.Result, error) {
 					calls++
 					return &plugin.Result{Status: plugin.StatusChanged, Data: map[string]any{"rc": calls}}, nil
 				})
@@ -65,7 +65,7 @@ func TestRetryDecisions(t *testing.T) {
 				vs.Set("result", "outer")
 				calls := 0
 				task := config.Task{Until: tc.until, Retries: 3, Delay: 1}
-				result, err := runAttempts(t.Context(), task, vs, logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+				result, err := runAttempts(t.Context(), task, vs, logger.NewDiscardLogger(), func(*plugin.WriteOutcome) (*plugin.Result, error) {
 					calls++
 					if calls == 1 && tc.firstErr != nil {
 						return nil, tc.firstErr
@@ -86,7 +86,7 @@ func TestRetryStopsDuringDelay(t *testing.T) {
 		defer cancel()
 		calls := 0
 		last := &plugin.Result{Status: plugin.StatusOk}
-		result, err := runAttempts(ctx, config.Task{Until: "false"}, plugin.NewVariableStore(), logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+		result, err := runAttempts(ctx, config.Task{Until: "false"}, plugin.NewVariableStore(), logger.NewDiscardLogger(), func(*plugin.WriteOutcome) (*plugin.Result, error) {
 			calls++
 			return last, nil
 		})
@@ -108,7 +108,7 @@ func TestRetryRestoresRegisterOnInterruption(t *testing.T) {
 			}
 			calls := 0
 			capture := vs.CaptureWrites()
-			_, err := runAttempts(ctx, config.Task{Register: "res", Until: "false", Delay: 2, Retries: 2}, vs, logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+			_, err := runAttempts(ctx, config.Task{Register: "res", Until: "false", Delay: 2, Retries: 2}, vs, logger.NewDiscardLogger(), func(*plugin.WriteOutcome) (*plugin.Result, error) {
 				calls++
 				if calls == 2 {
 					return nil, errors.New("transport failure")

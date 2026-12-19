@@ -18,11 +18,14 @@ func (tr *TaskRunner) executeTaskAction(ctx context.Context, client *util.SSHCli
 			return tr.executeAsyncAction(ctx, client, server, task, vs)
 		})
 	}
+	external := extension.ValidID(task.Type)
 	retry := false
-	result, err := runAttempts(ctx, task, vs, tr.logger, func() (*plugin.Result, error) {
+	result, err := runAttempts(ctx, task, vs, tr.logger, func(writes *plugin.WriteOutcome) (*plugin.Result, error) {
 		return tr.monitor.attempt(retry, func() (*plugin.Result, error) {
 			retry = true
-			return tr.executeAttempt(ctx, client, server, task, vs)
+			action := tr.dispatchAction(ctx, client, server, task, vs, external)
+			*writes = action.writes
+			return tr.evaluateAttempt(task, vs, action, external)
 		})
 	})
 	if err == nil && result != nil && (result.Status == plugin.StatusOk || result.Status == plugin.StatusChanged) {
@@ -43,16 +46,12 @@ func (tr *TaskRunner) commitAction(ctx context.Context, server config.Server, ta
 	}
 }
 
-func (tr *TaskRunner) executeAttempt(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) (*plugin.Result, error) {
-	external := extension.ValidID(task.Type)
-	if external && taskConnection(ctx, server, task) == "local" {
-		return nil, fmt.Errorf("external plugins require connection: ssh")
-	}
-	var action actionExecution
+func (tr *TaskRunner) dispatchAction(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, external bool) actionExecution {
 	if external {
-		action = tr.executeExtension(ctx, sshClient, server, task, vs)
-	} else {
-		action = tr.executeBuiltinPlugin(ctx, sshClient, server, task, vs)
+		if taskConnection(ctx, server, task) == "local" {
+			return actionExecution{engineError: fmt.Errorf("external plugins require connection: ssh")}
+		}
+		return tr.executeExtension(ctx, sshClient, server, task, vs)
 	}
-	return tr.evaluateAttempt(task, vs, action, external)
+	return tr.executeBuiltinPlugin(ctx, sshClient, server, task, vs)
 }

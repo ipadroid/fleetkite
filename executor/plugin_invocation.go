@@ -54,8 +54,8 @@ func (tr *TaskRunner) invokePlugin(ctx context.Context, call pluginInvocation, r
 	}
 	out := run(ctx, conn)
 	if err := ctx.Err(); err != nil && out.engineError == nil {
-		if out.writeWarning != "" {
-			out.engineError = fmt.Errorf("%w%s", err, out.writeWarning)
+		if warning := writeWarning(out.writes); warning != "" {
+			out.engineError = fmt.Errorf("%w%s", err, warning)
 			out.taskError = nil
 			out.result.Status, out.result.Msg = plugin.StatusFailed, out.engineError.Error()
 			return out

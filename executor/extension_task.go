@@ -110,26 +110,6 @@ func (tr *TaskRunner) prepareExtensionHost(ctx context.Context, server config.Se
 	return host, nil
 }
 
-// extensionWriteError keeps cancellation identity across retry handling.
-// Never derive this decision from a plugin-controlled message or Data field.
-type extensionWriteError struct{ cause error }
-
-func (e *extensionWriteError) Error() string { return e.cause.Error() }
-func (e *extensionWriteError) Unwrap() error { return e.cause }
-
-func (h *extensionHost) writeWarning() string {
-	switch {
-	case h.applied && h.writeUnconfirmed:
-		return " (changes were applied before the error; another write outcome is unknown)"
-	case h.applied:
-		return " (changes were applied before the error)"
-	case h.writeUnconfirmed:
-		return " (write outcome is unknown)"
-	default:
-		return ""
-	}
-}
-
 func (tr *TaskRunner) extensionResult(name, apiVersion string, host *extensionHost, output extension.Output, err error) actionExecution {
 	result := plugin.Result{Status: plugin.StatusOk, Msg: tr.logger.Redact(output.Message), Data: output.Data}
 	if result.Data == nil {
@@ -171,13 +151,13 @@ func (tr *TaskRunner) extensionResult(name, apiVersion string, host *extensionHo
 	if host.diffs.Len() != 0 {
 		result.Data["diff"] = tr.logger.Redact(host.diffs.String())
 	}
-	out := actionExecution{result: result, writeWarning: host.writeWarning()}
+	out := actionExecution{result: result, writes: plugin.WriteOutcome{Applied: host.applied, Unconfirmed: host.writeUnconfirmed}}
 	if err == nil {
 		return out
 	}
 	out.result.Status = plugin.StatusFailed
-	out.result.Msg = tr.logger.Redact(err.Error()) + out.writeWarning
-	if errors.Is(err, extension.ErrUnsupported) && out.writeWarning == "" {
+	out.result.Msg = tr.logger.Redact(err.Error()) + writeWarning(out.writes)
+	if errors.Is(err, extension.ErrUnsupported) && writeWarning(out.writes) == "" {
 		out.result.Status = plugin.StatusSkipped
 		return out
 	}
@@ -185,7 +165,7 @@ func (tr *TaskRunner) extensionResult(name, apiVersion string, host *extensionHo
 	// guest errors, and retain evidence of writes completed before cancellation.
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, cause) {
-			out.engineError = fmt.Errorf("plugin %s: %w%s", name, cause, out.writeWarning)
+			out.engineError = fmt.Errorf("plugin %s: %w%s", name, cause, writeWarning(out.writes))
 			return out
 		}
 	}

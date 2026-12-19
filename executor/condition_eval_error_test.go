@@ -75,7 +75,7 @@ func TestResultConditionEvalErrors(t *testing.T) {
 					IgnoreErrors: tc.ignoreErrors,
 				}
 				calls := 0
-				result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
+				result, err := runAttempts(t.Context(), task, vs, tr.logger, func(*plugin.WriteOutcome) (*plugin.Result, error) {
 					calls++
 					action := actionExecution{
 						result: plugin.Result{
@@ -148,7 +148,7 @@ func TestUntilConditionEvalErrorUpdatesResultAndRegister(t *testing.T) {
 					IgnoreErrors: tc.ignoreErrors,
 				}
 				calls := 0
-				result, err := runAttempts(t.Context(), task, vs, logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+				result, err := runAttempts(t.Context(), task, vs, logger.NewDiscardLogger(), func(*plugin.WriteOutcome) (*plugin.Result, error) {
 					calls++
 					res := plugin.Result{
 						Status: tc.initialStatus,
@@ -200,7 +200,7 @@ func TestRunAttemptsNoReplayForWrappedConditionErrorAndRetriesNormalError(t *tes
 		synctest.Test(t, func(t *testing.T) {
 			calls := 0
 			wrapped := fmt.Errorf("outer: %w", &conditionEvalError{kind: "failed_when", err: errors.New("bad expr")})
-			_, err := runAttempts(t.Context(), config.Task{Name: "t", Until: "true", Retries: 3, Delay: 1}, plugin.NewVariableStore(), logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+			_, err := runAttempts(t.Context(), config.Task{Name: "t", Until: "true", Retries: 3, Delay: 1}, plugin.NewVariableStore(), logger.NewDiscardLogger(), func(*plugin.WriteOutcome) (*plugin.Result, error) {
 				calls++
 				return &plugin.Result{Status: plugin.StatusFailed}, wrapped
 			})
@@ -216,7 +216,7 @@ func TestRunAttemptsNoReplayForWrappedConditionErrorAndRetriesNormalError(t *tes
 	t.Run("normal retryable error still retries", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			calls := 0
-			result, err := runAttempts(t.Context(), config.Task{Name: "t", Until: "true", Retries: 3, Delay: 1}, plugin.NewVariableStore(), logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+			result, err := runAttempts(t.Context(), config.Task{Name: "t", Until: "true", Retries: 3, Delay: 1}, plugin.NewVariableStore(), logger.NewDiscardLogger(), func(*plugin.WriteOutcome) (*plugin.Result, error) {
 				calls++
 				if calls == 1 {
 					return &plugin.Result{Status: plugin.StatusFailed}, errors.New("temporary failure")

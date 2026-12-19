@@ -49,6 +49,10 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 		return actionExecution{engineError: fmt.Errorf("invalid %s arguments: %w", task.Type, err)}
 	}
 	return tr.invokePlugin(ctx, call, func(ctx context.Context, conn plugin.ServerConnection) actionExecution {
+		if aware, ok := p.(plugin.WriteAwarePlugin); ok {
+			result, writes, err := aware.ExecuteWithWriteOutcome(ctx, conn, renderedArgs)
+			return actionExecution{result: result, taskError: err, writes: writes}
+		}
 		result, err := p.Execute(ctx, conn, renderedArgs)
 		return actionExecution{result: result, taskError: err}
 	})

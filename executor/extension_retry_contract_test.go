@@ -31,11 +31,12 @@ title: Retry Error Fixture
 description: Produce a real extension.ScriptError for retry contract tests
 runtime: {type: goja, entry: index.js}
 permissions: [http.request]
-argsSchema: {type: object, additionalProperties: false, properties: {msg: {type: string}}}
+argsSchema: {type: object, additionalProperties: false, properties: {msg: {type: string}, handled: {type: boolean}}}
 examples: [{name: Example, args: {}}]
 `
 	const script = `module.exports = (h, a) => {
 	if (!a.msg) h.http.request("notify", {test: true});
+ if (a.handled) return {message: "handled response"};
  throw new Error(a.msg || "post succeeded but plugin failed");
 };`
 	for name, data := range map[string]string{"manifest.yaml": manifest, "index.js": script} {
@@ -104,17 +105,18 @@ func TestExtensionRetryContract(t *testing.T) {
 				vs := plugin.NewVariableStore()
 				task := config.Task{Type: "demo/write", Register: "res", Until: "false", Retries: 3, Delay: 1}
 				calls, start := 0, time.Now()
-				result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
+				result, err := runAttempts(t.Context(), task, vs, tr.logger, func(writes *plugin.WriteOutcome) (*plugin.Result, error) {
 					calls++
 					host := &extensionHost{check: tr.checkMode}
 					host.operation("fs.write", tc.operation, "")
 					action := tr.extensionResult(task.Type, extension.APIVersion, host, extension.Output{}, tc.cause)
+					*writes = action.writes
 					return tr.evaluateAttempt(task, vs, action, true)
 				})
 				if calls != tc.attempts || time.Since(start) != time.Duration(tc.attempts-1)*time.Second || err == nil || result == nil || result.Status != plugin.StatusFailed || vs.Get("res.status") != plugin.StatusFailed {
 					t.Fatalf("calls=%d elapsed=%s result=%+v err=%v", calls, time.Since(start), result, err)
 				}
-				var stopped *extensionWriteError
+				var stopped *actionWriteError
 				if errors.As(err, &stopped) != (tc.attempts == 1) || strings.Contains(result.Msg, "changes were applied") != (tc.attempts == 1) {
 					t.Fatalf("wrong write disposition: %+v %v", result, err)
 				}
@@ -135,18 +137,30 @@ func TestExtensionRetryContract(t *testing.T) {
 // Exercise the real Goja bridge, approved host operation and outer retry
 // loop. Count POSTs at the receiver, independent of executor bookkeeping.
 func TestExtensionPostStopsAfterWriteFailure(t *testing.T) {
-	for _, drop := range []bool{true, false} {
-		t.Run(fmt.Sprintf("drop_reply=%t", drop), func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    int
+		handled bool
+		until   string
+		warning string
+	}{
+		{"lost_reply", 0, false, "false", "write outcome is unknown"},
+		{"script_failure", 202, false, "false", "changes were applied"},
+		{"handled_503", 503, true, "false", "write outcome is unknown"},
+		{"handled_503_met", 503, true, "res.msg == 'handled response'", ""},
+		{"handled_503_once", 503, true, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var posts atomic.Int32
 			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodPost {
 					t.Errorf("unexpected %s", r.Method)
 				}
 				posts.Add(1)
-				if drop {
+				if tc.code == 0 {
 					panic(http.ErrAbortHandler)
 				}
-				w.WriteHeader(http.StatusAccepted)
+				w.WriteHeader(tc.code)
 			}))
 			defer endpoint.Close()
 			server, global, _ := reviewSSH(t, false)
@@ -155,15 +169,17 @@ func TestExtensionPostStopsAfterWriteFailure(t *testing.T) {
 			tr.connPool = NewSSHConnectionPool(PoolConfig{MaxPoolSize: 1})
 			defer tr.connPool.CloseAll()
 			vs := plugin.NewVariableStore()
-			task := config.Task{Type: "demo/retry-err", Args: map[string]any{}, Register: "res", Until: "false", Retries: 3, Delay: 1, IgnoreErrors: true, FailedWhen: "false"}
+			task := config.Task{Type: "demo/retry-err", Args: map[string]any{"handled": tc.handled}, Register: "res", Until: tc.until, Retries: 3, Delay: 1, IgnoreErrors: true, FailedWhen: "false"}
 			ctx := context.WithValue(t.Context(), managedTransportKey{}, true)
 			result, err := tr.executeTaskContext(ctx, nil, server, task, vs, nil)
-			warning := "changes were applied"
-			if drop {
-				warning = "write outcome is unknown"
+			if tc.warning == "" {
+				if err != nil || posts.Load() != 1 || result == nil || result.Status != plugin.StatusOk || vs.Get("res.msg") != "handled response" {
+					t.Fatalf("posts=%d result=%+v err=%v register=%v", posts.Load(), result, err, vs.Get("res"))
+				}
+				return
 			}
-			var stopped *extensionWriteError
-			if !errors.As(err, &stopped) || posts.Load() != 1 || result == nil || !strings.Contains(result.Msg, warning) || vs.Get("res.status") != plugin.StatusFailed || vs.Get("res.msg") != result.Msg {
+			var stopped *actionWriteError
+			if !errors.As(err, &stopped) || posts.Load() != 1 || result == nil || !strings.Contains(result.Msg, tc.warning) || vs.Get("res.status") != plugin.StatusFailed || vs.Get("res.msg") != result.Msg {
 				t.Fatalf("posts=%d result=%+v err=%v register=%v", posts.Load(), result, err, vs.Get("res"))
 			}
 		})
@@ -198,9 +214,9 @@ func TestExtensionWriteFailureBoundaries(t *testing.T) {
 	}
 	task.FailedWhen = "true"
 	for _, action := range []actionExecution{unknown, late, applied} {
-		var stopped *extensionWriteError
+		var stopped *actionWriteError
 		result, err := tr.evaluateAttempt(task, vs, action, true)
-		if !errors.As(err, &stopped) || result == nil || result.Status != plugin.StatusFailed || !strings.Contains(result.Msg, action.writeWarning) || vs.Get("res.msg") != result.Msg {
+		if !errors.As(err, &stopped) || result == nil || result.Status != plugin.StatusFailed || !strings.Contains(result.Msg, writeWarning(action.writes)) || vs.Get("res.msg") != result.Msg {
 			t.Fatalf("lost terminal write failure: %+v %v", result, err)
 		}
 	}

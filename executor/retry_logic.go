@@ -14,12 +14,12 @@ import (
 
 // runAttempts owns retry timing and until evaluation. The callback must release
 // all attempt-scoped resources before returning, including on a retryable error.
-func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore, log *logger.Logger, attempt func() (*plugin.Result, error)) (final *plugin.Result, failure error) {
+func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore, log *logger.Logger, attempt func(*plugin.WriteOutcome) (*plugin.Result, error)) (final *plugin.Result, failure error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if task.Until == "" {
-		return attempt()
+		return attempt(&plugin.WriteOutcome{})
 	}
 	// Attempts publish a temporary register for condition evaluation. If
 	// cancellation interrupts the delay or a later attempt has no result,
@@ -42,14 +42,15 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 	log.Debugf("  Task '%s': until loop enabled (retries=%d, delay=%d)", task.Name, retries, delay)
 	for n := 1; ; n++ {
 		log.Debugf("  Task '%s': attempt %d/%d", task.Name, n, retries)
-		result, err := attempt()
+		var writes plugin.WriteOutcome
+		result, err := attempt(&writes)
 		if ctx.Err() != nil && err == nil {
 			return result, ctx.Err()
 		}
 		if err != nil {
 			var condErr *conditionEvalError
-			var writeErr *extensionWriteError
-			if ctx.Err() != nil || errors.As(err, &condErr) || errors.As(err, &writeErr) || n == retries {
+			var writeErr *actionWriteError
+			if ctx.Err() != nil || writes.Applied || writes.Unconfirmed || errors.As(err, &condErr) || errors.As(err, &writeErr) || n == retries {
 				return result, err
 			}
 			log.Warnf("  Task '%s' failed (attempt %d/%d), retrying in %d seconds...", task.Name, n, retries, delay)
@@ -73,6 +74,16 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 			if met {
 				log.Debugf("  Task '%s': until condition met, task succeeded", task.Name)
 				return result, nil
+			}
+			// The plugin may have handled a non-2xx response successfully.
+			// Honor a satisfied condition, but never replay an uncertain write.
+			if writes.Unconfirmed {
+				result.Status = plugin.StatusFailed
+				result.Msg = log.Redact(fmt.Sprintf("task %q: until condition not met, refusing to retry%s", task.Name, writeWarning(writes)))
+				if task.Register != "" {
+					vs.Set(task.Register, resultVariables(*result))
+				}
+				return result, &actionWriteError{errors.New(result.Msg)}
 			}
 			if n == retries {
 				return exhaustedResult(task, vs, log, result, retries)

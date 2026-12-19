@@ -26,6 +26,21 @@ type Result struct {
 	Data   map[string]interface{} `json:"data"`
 }
 
+// WriteOutcome records host-side evidence for a single invocation. Both
+// flags can be set when separate writes had different outcomes. The zero
+// value preserves legacy retry behavior for plugins without this capability.
+type WriteOutcome struct {
+	Applied     bool
+	Unconfirmed bool
+}
+
+// WriteAwarePlugin optionally supplies retry evidence separately from
+// user-visible Result.Data. The executor calls only one execution method.
+type WriteAwarePlugin interface {
+	Plugin
+	ExecuteWithWriteOutcome(context.Context, ServerConnection, map[string]any) (Result, WriteOutcome, error)
+}
+
 // ContextKey is a custom type for context keys to avoid collisions
 type ContextKey string
 

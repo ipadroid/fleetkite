@@ -23,6 +23,26 @@ func (e *conditionEvalError) Unwrap() error {
 	return e.err
 }
 
+// actionWriteError keeps cancellation identity across retry handling.
+// Never derive this decision from a plugin-controlled message or Data field.
+type actionWriteError struct{ cause error }
+
+func (e *actionWriteError) Error() string { return e.cause.Error() }
+func (e *actionWriteError) Unwrap() error { return e.cause }
+
+func writeWarning(w plugin.WriteOutcome) string {
+	switch {
+	case w.Applied && w.Unconfirmed:
+		return " (changes were applied before the error; another write outcome is unknown)"
+	case w.Applied:
+		return " (changes were applied before the error)"
+	case w.Unconfirmed:
+		return " (write outcome is unknown)"
+	default:
+		return ""
+	}
+}
+
 // Keep infrastructure failures separate from action failures that a playbook
 // may override through failed_when or ignore_errors.
 type actionExecution struct {
@@ -30,11 +50,12 @@ type actionExecution struct {
 	taskError      error
 	engineError    error
 	changedOnError bool
-	writeWarning   string // set by the host, never inferred from guest output
+	writes         plugin.WriteOutcome
 }
 
 func (tr *TaskRunner) evaluateAttempt(task config.Task, vs *plugin.VariableStore, action actionExecution, external bool) (*plugin.Result, error) {
 	result := &action.result
+	hasWrites := action.writes.Applied || action.writes.Unconfirmed
 	registerResult := func() {
 		if task.Register == "" {
 			return
@@ -43,12 +64,15 @@ func (tr *TaskRunner) evaluateAttempt(task config.Task, vs *plugin.VariableStore
 	}
 	// An outer retry must not turn an error after a write into another
 	// invocation, even if the task normally overrides script failures.
-	if task.Until != "" && action.writeWarning != "" && action.taskError != nil {
+	if task.Until != "" && hasWrites && action.taskError != nil {
+		if !external {
+			result.Msg = tr.logger.Redact(action.taskError.Error()) + writeWarning(action.writes)
+		}
 		action.engineError = fmt.Errorf("plugin %s: %s", task.Type, result.Msg)
 	}
 	if action.engineError != nil {
-		if action.writeWarning != "" {
-			action.engineError = &extensionWriteError{action.engineError}
+		if hasWrites {
+			action.engineError = &actionWriteError{action.engineError}
 		}
 		if result.Status == "" {
 			return nil, action.engineError
@@ -92,11 +116,11 @@ func (tr *TaskRunner) evaluateAttempt(task config.Task, vs *plugin.VariableStore
 		return result, err
 	}
 	err := action.taskError
-	if err != nil && task.Until != "" && action.writeWarning != "" {
+	if err != nil && task.Until != "" && hasWrites {
 		// A successful call can still be rejected by failed_when.
-		result.Msg = tr.logger.Redact(err.Error()) + action.writeWarning
+		result.Msg = tr.logger.Redact(err.Error()) + writeWarning(action.writes)
 		registerResult()
-		return result, &extensionWriteError{errors.New(result.Msg)}
+		return result, &actionWriteError{errors.New(result.Msg)}
 	}
 
 	// Refresh registered values with the final task state.
@@ -146,6 +170,7 @@ func resultVariables(result plugin.Result) map[string]any {
 
 func (tr *TaskRunner) applyResultConditions(task config.Task, vs *plugin.VariableStore, action *actionExecution) error {
 	result := &action.result
+	hasWrites := action.writes.Applied || action.writes.Unconfirmed
 	// Apply failed_when logic
 	if task.FailedWhen != "" {
 		failed, conditionErr := tr.evaluateResultCondition("failed_when", task.FailedWhen, *result, vs)
