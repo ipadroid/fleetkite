@@ -514,3 +514,20 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 **执行器验收**　`TestBuiltinWriteRetryLostReceipt` 覆盖 17 个插件，竞态检测下连续 10 轮验证目标变更各发出一次、失败状态写回注册变量且不通知处理器。`TestBuiltinWriteRetryPolling` 验证首次只读探测失败后可恢复。另在 Ubuntu 测试机 `fleetkite-test-noble` 临时目录复验回环 SSH、SFTP 和本地文件用例。未修改系统定时任务，未进行长稳测试。
 
 **使用边界**　确认成功而 `until` 仍为假时，动作可以再次执行。失败不会自动撤销已解压的文件、备份或其他先前变更。对不宜重复的动作，应单独写入并通过只读任务轮询。
+
+<a id="async-argument-boundaries"></a>
+
+## 异步重试与插件参数校验
+
+基线 `4129551`，开发版核心提交 `a37501a`。此前异步启动直接跳过普通重试和结果处理，轮询失败后注册变量还可能只记录启动成功。现在启动与查询分开配置，异步执行器在返回前一次性写入注册变量。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D67 · 异步控制 | 正值 `poll` 需要正值 `async`。异步 `shell` 拒绝 `until`、非零重试次数或延迟、结果条件和非空通知。动态包含预检失败时，前面的任务也不执行。 | `TestTaskExecutionControlValidation`、`TestIncludedAsyncRetryFailsBeforeFirstTask` |
+| D68 · 回执与注册 | 两种轮询只接受 0 到 255 的规范十进制退出码，可带一个行尾 LF。内置轮询失败时保留已确认的作业信息，读不到输出时不添加 `stdout`。父上下文取消时保留原绑定。 | `TestParseAsyncExitStatus`、`TestAsyncPollFailureRegistration`、`TestAsyncPollingCancellationCleansUp`、`TestPlaybookAsyncStatusReadErrors` |
+| D69 · 定时任务与行编辑 | 静态校验和执行共用参数解析。拒绝错误类型和显式空值。定时任务的字符串不接受回车、换行或 NUL。布尔开关与状态允许在静态阶段使用模板，执行时必须有效。 | `TestCronArgumentValidation`、`TestLineInFileArgumentValidation` |
+| D70 · 解压来源 | `remote_src` 无效时，在本地路径解析前返回字段错误。无效参数不得触发目标写入。 | `TestUnarchiveOptionValidation`、`TestUnarchiveSourceRejectsInvalidRemoteFlag` |
+
+**迁移**　使用 `poll: 0` 启动一次，在只读的 `async_status` 任务上设置 `until`、`retries` 和 `delay`。查询成功后另行检查 `rc`。后台命令退出码非零并不代表查询失败。
+
+**验收**　macOS 下七组专项用例通过 10 轮竞态复测。在 Ubuntu 测试机 `fleetkite-test-noble` 的临时目录运行十组回环 SSH 和参数用例，全部通过。CLI 验证一份合法配置及五份错误配置，错误配置均返回退出码 2。未运行长稳测试。
