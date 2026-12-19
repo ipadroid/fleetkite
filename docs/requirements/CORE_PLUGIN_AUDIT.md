@@ -301,3 +301,21 @@ GOTOOLCHAIN=go1.26.0 go test ./executor -run '^$' -bench 'BenchmarkPlaySchedulin
 - 修复前，`TestGojaExceptionIsolation` 在读取错误时触发 panic，`TestIncludePreflightPreservesHostState` 观察到变量、处理器和首个任务写入残留。`TestCELMembershipAndLiterals` 和 `TestCELNestedFieldPrecedence` 复现了字面量被改写、成员测试编译失败及点路径冲突。
 - 本地 CLI 使用临时项目验证。错误任务项、错误处理器项和数字 `until` 各退出 2。`until: false` 配合 `retries: 1` 退出 1。忽略加载失败的动态角色后，原变量、列表成员、字典键、引号文本及子串断言全部通过，退出 0。
 - Go 1.26.0 下，根模块的 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd`，以及 `sdk` 根包和 `plugin-sdk/fkplugin` 通过 `go test -race -count=1` 与 `go vet`。`plugin-sdk/protocol` 通过静态检查，无独立测试。任务列表、角色条件、动态包含预检查、Goja 异常、CEL 成员判断、同名字段与缓存并发专项通过 10 轮竞态检测。
+
+<a id="target-input"></a>
+
+## 主机选择、连接参数与区间展开
+
+已完成。本轮基线为 `fedc36e`。问题位置均指修复前的代码。实现见 `2220605`、`3c25ace`。
+
+| 编号与级别 | 位置、现象与影响 | 实施结果与兼容边界 |
+| --- | --- | --- |
+| D28 · P1 连接配置静默降级 | `config/config.go:309–330,366–487,772–776`。全局配置忽略 JSON 编解码错误，主机解析跳过错误类型。即使通过严格校验，字符串端口 `"2201"` 仍会变成 22，非法分组成员也会消失。 | `config/target_input.go` 按字段校验已知配置，错误标明路径且不输出凭据值。显式端口只接受 1 至 65535 的整数，省略时保留继承。连接池的显式时长必须为正。仍允许自定义扩展键、显式布尔假值和用空列表或 null 清除跳板机。 |
+| D29 · P1 清单与预览选择不一致 | `config/inventory.go:260–319,480–546`、`config/config.go:490–509`、`sdk/runner.go:435–458`、`sdk/target_preview.go:46–53`。清单中的错误项被跳过。SDK 会用默认值替换错误的全局设置，并通过二次 YAML 编码将 22.0 转成整数。 | SDK 直接处理原始类型，目标预览和执行共用主机及 Play 选择字段解析。清单连接变量按来源报错。同一组内先合并组文件，再应用具体字段优先于 default_* 的规则。普通 `servers[].vars` 仍可保存应用自定义的 `port`。预览不加载角色或工作区变量文件。 |
+| D30 · P1 区间展开不完整或失控 | `config/expander.go:11–55`、`config/config.go:626–643`、`config/inventory.go:325–421,444`。方括号区间会静默截断，横杠区间允许逆序、无效八位组及超大跨度。 | 单个方括号模式最多 5 层、合计 1000 项。清单内单个横杠 IPv4 区间最多 65536 个地址，支持完整 /16，拒绝前导零、逆序和越界。超限应拆分为多条。加载失败时不交付部分主机列表。公开函数 `ExpandInventoryHosts` 保持原签名，遇到非法区间返回 nil。上限按每个模式计算，未设整个清单的总量上限。 |
+
+### 验收依据
+
+- 在修复前复现了错误端口回退、混合分组丢项以及 SDK 预览和执行接受错误配置。修复后以本地 CLI 对 13 组输入分别执行 `validate` 与 `validate --strict`。每轮 10 组无效输入均退出 2，并返回字段路径。其余 3 组分别解析为 2201、65535 和默认值 22。未发起 SSH 连接。
+- 目标校验、变量覆盖顺序及区间展开专项通过 10 轮竞态检测，SDK 预览与执行一致性专项通过 5 轮。覆盖最大整数端点、恰好 1000 项、跨网段、完整 /16、超限、逆序、无效输入和错误消息凭据保护。
+- 使用 Go 1.26.0，根模块的 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd` 和 SDK 根包通过 `go test -race -count=1` 和 `go vet`。命令行及应用包均已构建，后者通过严格签名校验。
