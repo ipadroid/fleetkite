@@ -85,8 +85,9 @@ func TestGojaWorkerSubprocessAddressSpaceLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse worker /proc/limits: %v", err)
 	}
-	if workerCur == unix.RLIM_INFINITY {
-		t.Fatalf("expected finite worker RLIMIT_AS soft limit, got unlimited")
+	t.Logf("worker RLIMIT_AS soft=%d hard=%d, parent=%+v", workerCur, workerMax, hostBefore)
+	if workerCur > workerMax || workerMax == unix.RLIM_INFINITY {
+		t.Fatalf("expected finite worker RLIMIT_AS limits, got %d/%d", workerCur, workerMax)
 	}
 	if hostBefore.Cur != unix.RLIM_INFINITY && workerCur > hostBefore.Cur {
 		t.Fatalf("worker soft limit %d raised above host soft limit %d", workerCur, hostBefore.Cur)
@@ -120,9 +121,7 @@ func TestGojaWorkerLowerInheritedAddressSpaceLimit(t *testing.T) {
 		if err := unix.Getrlimit(unix.RLIMIT_AS, &cur); err != nil {
 			t.Fatalf("get child RLIMIT_AS: %v", err)
 		}
-		if cur.Max != unix.RLIM_INFINITY && lower > cur.Max {
-			lower = cur.Max
-		}
+		lower = min(lower, cur.Cur, cur.Max)
 		preset := unix.Rlimit{Cur: lower, Max: lower}
 		if err := unix.Setrlimit(unix.RLIMIT_AS, &preset); err != nil {
 			t.Fatalf("set child lower RLIMIT_AS: %v", err)

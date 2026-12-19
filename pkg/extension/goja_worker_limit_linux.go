@@ -29,20 +29,14 @@ func applyWorkerAddressSpaceLimit() error {
 	if err := unix.Getrlimit(unix.RLIMIT_AS, &current); err != nil {
 		return fmt.Errorf("get RLIMIT_AS: %w", err)
 	}
-	newCur, newMax, shouldSet, err := computeAddressSpaceLimit(
-		baseline,
-		workerAddressSpaceHeadroom,
-		current.Cur,
-		current.Max,
-		unix.RLIM_INFINITY,
-	)
+	newCur, newMax, err := computeAddressSpaceLimit(baseline, current.Cur, current.Max)
 	if err != nil {
 		return err
 	}
-	if !shouldSet {
+	next := unix.Rlimit{Cur: newCur, Max: newMax}
+	if next == current {
 		return nil
 	}
-	next := unix.Rlimit{Cur: newCur, Max: newMax}
 	if err := unix.Setrlimit(unix.RLIMIT_AS, &next); err != nil {
 		return fmt.Errorf("set RLIMIT_AS (%d, %d): %w", next.Cur, next.Max, err)
 	}
