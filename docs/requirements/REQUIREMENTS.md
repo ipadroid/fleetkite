@@ -271,6 +271,7 @@ FleetKite **借鉴** Ansible 的部分概念（inventory、group_vars、host_var
 
 ### 5.9 插件系统（概述）
 
+- [任务列表、条件求值与脚本异常](CORE_PLUGIN_AUDIT.md#task-expression-boundaries)覆盖动态包含的预检查、条件与缓存的一致性，以及 Goja 异常隔离。
 - [主机调度与运行隔离](CORE_PLUGIN_AUDIT.md#run-isolation)覆盖主机变量按需复制、并发调度、运行状态、内置插件能力声明和控制任务计数。
 - [执行边界复核](CORE_PLUGIN_AUDIT.md#execution-boundaries)覆盖任务控制字段、批次事实同步和 SSH 拨号容量。
 - [内置插件公共逻辑收敛](CORE_PLUGIN_AUDIT.md#shared-plugin-operations)统一远端命令、软件包操作和服务状态判断。

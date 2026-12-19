@@ -466,6 +466,10 @@ roles/nginx_proxy/
 
 ### Task fields (`tasks` / `handlers`)
 
+Each entry in a task or handler list must be an object. Use a list of strings for `roles`, `tags` and `notify`, even for a single value. Errors identify the position, for example `plays[0].tasks[1].tags`. In a dynamic include, FleetKite checks the entire file's structure and execution controls before running the first action. A role publishes its variables and handlers only after its files pass these checks. Failures during execution do not undo earlier actions.
+
+**Retry compatibility.** Inline tasks, roles and included files now interpret `until: false` as a condition that never succeeds. A successful action may run repeatedly until all attempts are exhausted. Omit `until` to run it once.
+
 These fields sit at the root of the task object, **level with `name` / `type` / `args`, not inside `args`**:
 
 | Field | Type | Description |
@@ -473,15 +477,15 @@ These fields sit at the root of the task object, **level with `name` / `type` / 
 | `name` | `string` | The task's description, shown in logs and reports; handlers match `notify` by this name |
 | `type` | `string` | A plugin name (such as `shell`, `file` or `publisher/tls-check`) or an include directive (`include_tasks` / `include_vars` / `include_role`); omitted inside a `block` |
 | `args` | `object` | The arguments passed to the plugin or directive |
-| `when` | `string` / `array<string>` | A CEL condition or a list of conditions (list items are combined with `AND`) |
+| `when` | `string` / `boolean` / `array` | A CEL condition or a list of conditions (list items are combined with `AND`) |
 | `tags` | `array<string>` | Task tags; the built-in special tags are `always` (still runs under a normal `--tags`, unless `--skip-tags always`) and `never` (runs only when selected explicitly) |
 | `loop` | `array` / `object` / `string` | A list, a mapping, or a template string naming a list or mapping variable (such as `"{{ sites }}"`) |
 | `loop_control` | `object` | `{ indexed_items: true, label: "..." }`. With `indexed_items` on, `index` and `value` are available |
 | `register` | `string` | The variable name the task's result is registered under |
 | `ignore_errors` | `boolean` | When `true`, a failure of this task does not stop the play (a warning is printed) |
-| `changed_when` | `string` | A CEL expression overriding the `changed` / `ok` reporting (such as `changed_when: "false"`) |
-| `failed_when` | `string` | A CEL expression overriding the failure decision (may use `result.*` and `result_<field>`) |
-| `until` | `string` | The CEL condition a retry loop waits for; used with `retries` and `delay` |
+| `changed_when` | `string` / `boolean` | A CEL expression overriding the `changed` / `ok` reporting (such as `changed_when: "false"`) |
+| `failed_when` | `string` / `boolean` | A CEL expression overriding the failure decision (may use `result.*` and `result_<field>`) |
+| `until` | `string` / `boolean` | The CEL condition a retry loop waits for; used with `retries` and `delay` |
 | `retries` | `integer` | The maximum number of attempts with `until` (default `3`) |
 | `delay` | `integer` | The seconds between retries with `until` (default `5`) |
 | `async` | `integer` | The timeout of the remote background task in seconds (`> 0` enables it; currently for `shell` tasks with a `command`); skipped in `--check` mode |
@@ -690,7 +694,7 @@ Setting `args.engine: gotmpl` (with the optional `delimiters: ["[[", "]]"]` to a
 `when`, `assert.that`, `failed_when`, `changed_when` and `until` are all evaluated by the **CEL (Common Expression Language)** engine:
 
 - **Flattened attributes are referenced directly**: nested mappings are injected into the environment as dotted paths, so `when: "fleetkite_os_family == 'Debian' && fleetkite_processor_vcpus >= 2"` and `assert.that: ["probe.status_code == 200", "file_stat.exists"]` both work.
-- **Built-in substring sugar**: alongside CEL's own functions (`.contains(...)`, `.startsWith(...)`, `.endsWith(...)`, `size(...)`), the evaluator rewrites `'substr' in var` and `var contains 'substr'` into a safe substring lookup.
+- Use `'worker' in group_names` for list membership and `'owner' in labels` for a map key. With a string on the right, `'error' in result.stdout` tests for a substring. You can also write `result.stdout contains 'error'`. Quoted text is left intact. When a nested field and a literal dotted variable name coincide, the nested field takes precedence.
 - **`failed_when` and `changed_when` get their own context**: the current task's not-yet-committed result is available directly, in two forms:
   1. as object properties: `result.rc != 0`, `"'ERROR' in result.stdout"`, `result.status == 'failed'`;
   2. as underscore shorthands: `result_rc != 0`, `result_msg`, `result_status`, `"'FATAL' in result_stdout"`.

@@ -279,3 +279,25 @@ GOTOOLCHAIN=go1.26.0 go test ./executor -run '^$' -bench 'BenchmarkPlaySchedulin
 - 在 Ubuntu 24.04 上执行 `TestTransportOrbStack`，验证 SSH 提权、超时重连、同步与异步任务取消和清理。
 - 本地 CLI 以 1,024 个模拟目标、每批 32 个、两轮 Play 验证动态包含和跨批次缓存。修复前一次运行误计 2,016 次跳过。修复后并发度 1 和 8 都得到 1,024 台成功、3,073 次 ok、32 次变更、992 次跳过和零失败。`TestControlTaskOutcomes` 在修复前失败，修复后通过。
 - 根模块的 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd` 及两个 SDK 的验收包通过 `go test -race -count=1` 与 `go vet`。插件 SDK 的 `protocol` 无独立测试。计数修复后再次验证 `executor`、`cmd` 和 SDK，并对控制任务、运行隔离与变量快照专项执行 10 轮竞态检测。
+
+<a id="task-expression-boundaries"></a>
+
+## 任务列表、条件求值与脚本异常
+
+已完成。本轮基线为 `5914f05`。以下位置均指修复前的代码。
+
+| 编号与级别 | 位置、现象与影响 | 实施结果与兼容边界 |
+| --- | --- | --- |
+| D22 · P0 脚本异常导致宿主崩溃 | `pkg/extension/runtime.go:69–72,177–181,398–410`、`executor/extension_task.go:157`。脚本抛出的对象保留在错误链中。读取错误消息时再次执行对象的字符串转换，转换抛错可引起 Go panic，中断同进程内其他任务。 | `932abf5` 在调用时限内复制字符串或对象自身的字符串消息，最多 4096 个 UTF-16 码元，并保留首帧位置。提取期间禁止 Host 调用。无法读取时使用通用消息。业务错误仍为 `ScriptError`，输出编码错误仍为引擎错误。此改动不提供进程隔离或 JS 堆内存硬上限。 |
+| D23 · P1 列表元素和控制字段丢失 | `config/config.go:333–350,522–564,589–644,666–694`、`config/role_loader.go:49–62,81–91,105–115`。非对象任务、错误标签和处理器可能被跳过。内联任务的布尔 `until` 被忽略，静态角色却会按字符串执行。检查角色的处理器和变量文件时，权限等错误也会被当作文件缺失。 | `7c2ed2e` 统一任务列表解析，报告错误项路径。角色入口优先读取 `main.yml`，仅在缺失时回退到 `main.yaml`。结果条件接受字符串和布尔值。原本使用 `until: false` 表示禁用重试的剧本应删除该字段，否则即使动作成功也会重复尝试。 |
+| D24 · P1 动态包含失败残留状态 | `executor/task_include.go:118–142,367–405`。角色文件解析失败后，变量和同名处理器可能已经生效。包含列表末尾的错误控制字段不能阻止较早的动作写入。 | `7c2ed2e` 通过 `config.ParseIncludedTasks` 递归检查结构、执行控制、连接、包含参数和补偿限制。角色文件通过检查且上下文未取消后再发布变量和处理器。插件绑定、参数渲染和嵌套包含文件仍在执行时解析，执行期失败不保证回滚。 |
+| D25 · P1 CEL 缓存键冲突与容量不一致 | `pkg/util/expr.go:17–35,96–105,137–141`。拼接的变量名可与多变量签名相同，错误复用编译结果。容量判断、插入和清空计数分离，并发时可超过上限或少计。 | `58ae883`、`27c9fce` 使用带长度前缀的表达式和有序变量类型签名。缓存读写、清空和大小共用读写锁，容量固定为 5000。编译在锁外进行，同键竞争后复用已存程序。满容量时新键仍可执行，暂不缓存。 |
+| D26 · P1 条件结果错误与额外分配 | `pkg/util/expr.go:44–94,154–161,201–231`。四次正则编译发生在每次求值前。字符串内的文本也被重写，列表和字典的成员测试被误转为字符串查找。嵌套字段与同名点路径变量的覆盖顺序取决于 map 遍历顺序。 | `27c9fce` 复用一次编译的匹配规则，跳过字面量和注释，仅将字符串变量的成员简写转换为子串查找。列表和字典使用 CEL 原生成员测试。冲突时优先采用嵌套字段，保留无冲突的点路径变量。 |
+| D27 · P2 严格 JSON 解码重复 | `pkg/extension/store.go:643–663`、`pkg/extension/signature.go:372–392`。两处独立检查文件大小、重复键、未知字段和尾随内容，容易遗漏同步修改。 | `932abf5` 两条路径使用 `readJSONWithLimit`，各自保留原大小限制。 |
+
+### 基准与验收
+
+- Go 1.26.0，darwin/amd64。同一台机器执行 `go test ./pkg/util -run '^$' -bench '^BenchmarkEvaluateCondition_Cached$' -benchmem -count=3 -benchtime=400ms`。三轮中位耗时由 29,031 ns/op 降至 1,171 ns/op，分配量由 19,219 B/op 降至 512 B/op，分配次数由 187 降至 5。仅代表三个标量变量、缓存命中、无成员简写的单条条件。
+- 修复前，`TestGojaExceptionIsolation` 在读取错误时触发 panic，`TestIncludePreflightPreservesHostState` 观察到变量、处理器和首个任务写入残留。`TestCELMembershipAndLiterals` 和 `TestCELNestedFieldPrecedence` 复现了字面量被改写、成员测试编译失败及点路径冲突。
+- 本地 CLI 使用临时项目验证。错误任务项、错误处理器项和数字 `until` 各退出 2。`until: false` 配合 `retries: 1` 退出 1。忽略加载失败的动态角色后，原变量、列表成员、字典键、引号文本及子串断言全部通过，退出 0。
+- Go 1.26.0 下，根模块的 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd`，以及 `sdk` 根包和 `plugin-sdk/fkplugin` 通过 `go test -race -count=1` 与 `go vet`。`plugin-sdk/protocol` 通过静态检查，无独立测试。任务列表、角色条件、动态包含预检查、Goja 异常、CEL 成员判断、同名字段与缓存并发专项通过 10 轮竞态检测。

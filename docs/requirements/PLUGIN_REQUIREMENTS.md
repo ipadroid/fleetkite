@@ -28,7 +28,7 @@
 | 作者 SDK（不可信插件面） | `plugin-sdk/`（独立 Go module，仅依赖标准库） | 作者侧的协议实现、类型与调用糖；只做客户端自查，真实授权由 Core 决定 |
 | 内置插件（另一套体系） | `plugins/`、`pkg/plugin/` | FleetKite 自带的任务类型，与外部插件并列注册在同一目录 |
 
-运行时选择在 `executor/extension_task.go`：Manifest 的 `runtime.type` 为 `wasm-wasi` 时使用 `extension.Wasm`，否则使用 `extension.Goja`。
+`pkg/extension/invocation.go` 中的 `Selected.Execute` 按 Manifest 的 `runtime.type` 选择 `goja` 或 `wasm-wasi`。未知类型直接返回错误。
 
 ---
 
@@ -384,6 +384,7 @@ ABI 版本字符串为 `"1"`。请求、响应与输出的 JSON 载荷上限各 
 
 ### 11.1 已完成
 
+- [Goja 异常隔离](CORE_PLUGIN_AUDIT.md#task-expression-boundaries)已完成。脚本异常在调用时限内提取字符串或对象自身的字符串消息，正文最多 4096 个 UTF-16 码元。提取时禁止调用 Host API。调用结束后，错误链不再持有脚本抛出的异常对象。验收见 `TestGojaExceptionIsolation`、`TestGojaExceptionInspectionHasNoHostAccess` 和 `TestGojaExceptionSnapshotBoundsAndOutput`。
 - [同步插件调用生命周期](CORE_PLUGIN_AUDIT.md#action-lifecycle)已统一。宿主管理每次尝试的连接、超时和取消回收。Goja 与 Wasm 共用运行前校验，按次隔离执行状态，复用 Wasm 编译缓存。现有插件接口、协议和审批格式保持兼容。验收见 `TestPluginInvocationLeaseLifetime`、`TestExtensionInvocationLifecycle`、`TestWasmSDKContract` 和 `TestContextConnectionJoinsCancellation`。
 - [核心执行与插件审计](CORE_PLUGIN_AUDIT.md)覆盖运行时、项目锁和 SDK 取消。Goja 直接执行先检查运行时、审批和参数，每次执行共享 256 次 Host 调用额度，预取 facts 计一次。原有细分限额仍然适用。解析器固定创建时的 pin 映射，非法 pin 不得写入。
 - stdio 子调用取消后释放本地槽位。已发送请求仍计入 8 个未应答请求的上限，允许一次迟到回复。验收见 `TestGojaHostCallBudget`、`TestResolverCapturesProjectPins`、`TestProjectLockRejectsInvalidPinWrites`、`TestServeIOCancelledHostCallsReleaseSlots` 和 `TestUnansweredCallsRespectWireLimit`。

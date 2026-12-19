@@ -410,6 +410,10 @@ roles/nginx_proxy/
 
 ### 2.6 任务（`tasks` / `handlers`）公共字段
 
+任务和处理器列表中的每一项都必须是对象。`roles`、`tags` 和 `notify` 即使只有一项也要写成字符串列表。格式错误会标出位置，例如 `plays[0].tasks[1].tags`。动态包含会先检查整个文件的结构和执行控制字段，再执行首个动作。角色文件通过检查后才合入变量并注册处理器。开始执行后发生的错误不会自动撤销之前的动作。
+
+**重试兼容性提醒**　内联任务、角色和包含文件都会把 `until: false` 解析为永不满足的条件。即使动作成功，也可能重复执行到次数耗尽。如需只执行一次，请省略 `until`。
+
 以下字段写在任务对象根层级（**与 `name`/`type`/`args` 平级，不要放进 `args` 内**）：
 
 | 字段 | 类型 | 说明 |
@@ -417,15 +421,15 @@ roles/nginx_proxy/
 | `name` | `string` | 任务描述名称（日志与报表展示名；handler 通过它匹配 `notify`） |
 | `type` | `string` | 插件名（如 `shell`、`file`、`fleetkite/tls-check`）或包含指令（`include_tasks` / `include_vars` / `include_role`）；使用 `block` 块时可省略 `type` |
 | `args` | `object` | 传递给插件或指令的参数字典 |
-| `when` | `string` / `array<string>` | CEL 条件表达式或条件列表（列表各项之间为逻辑与 `AND`） |
+| `when` | `string` / `boolean` / `array` | CEL 条件表达式或条件列表（列表各项之间为逻辑与 `AND`） |
 | `tags` | `array<string>` | 任务标签；支持内置特殊标签 `always`（普通 `--tags` 下仍运行，除非 `--skip-tags always`）和 `never`（仅显式选中时才运行） |
 | `loop` | `array` / `object` / `string` | 循环列表、映射字典，或引用列表/字典变量的模板字符串（如 `"{{ sites }}"`） |
 | `loop_control` | `object` | `{ indexed_items: true, label: "..." }`。开启 `indexed_items` 后可获取索引 `index` 与元素 `value` |
 | `register` | `string` | 将任务执行结果注册到指定变量名 |
 | `ignore_errors` | `boolean` | 为 `true` 时，当前任务失败不会终止整个 Play（仅打印警告） |
-| `changed_when` | `string` | CEL 表达式字符串，覆盖任务 `changed`/`ok` 状态汇报（如 `changed_when: "false"`） |
-| `failed_when` | `string` | CEL 表达式字符串，自定义失败判定（可用 `result.*` 与 `result_<field>`） |
-| `until` | `string` | 轮询重试结束条件（CEL 表达式）；搭配 `retries`、`delay` 使用 |
+| `changed_when` | `string` / `boolean` | 用 CEL 表达式或布尔值覆盖任务 `changed`/`ok` 状态汇报（如 `changed_when: "false"`） |
+| `failed_when` | `string` / `boolean` | 用 CEL 表达式或布尔值自定义失败判定（可用 `result.*` 与 `result_<field>`） |
+| `until` | `string` / `boolean` | 轮询重试结束条件（CEL 表达式）；搭配 `retries`、`delay` 使用 |
 | `retries` | `integer` | `until` 最大尝试次数（默认 `3`） |
 | `delay` | `integer` | `until` 每次重试等待秒数（默认 `5`） |
 | `async` | `integer` | 远端后台异步超时秒数（`> 0` 时启用，目前配合含 `command` 的 `shell` 任务）；`--check` 模式下跳过 |
@@ -632,7 +636,7 @@ FleetKite 在任务参数渲染及 `template` 插件（`engine: default`）中�
 `when`、`assert.that`、`failed_when`、`changed_when`、`until` 全部由 **CEL（Common Expression Language）** 引擎求值：
 
 - **直接引用打平属性**：嵌套字典会自动按点路径注入环境，如 `when: "fleetkite_os_family == 'Debian' && fleetkite_processor_vcpus >= 2"`、`assert.that: ["probe.status_code == 200", "file_stat.exists"]`。
-- **内置子串匹配语法糖**：除了 CEL 原生函数（`.contains(...)`、`.startsWith(...)`、`.endsWith(...)`、`size(...)`），求值器额外将 `'substr' in var` 和 `var contains 'substr'` 自动改写为安全子串查找。
+- `'worker' in group_names` 检查列表成员，`'owner' in labels` 检查字典键。右侧为字符串时，`'error' in result.stdout` 和 `result.stdout contains 'error'` 都用于查找子串。引号内的文本保持原样。嵌套字段与带点的同名变量同时存在时，优先使用嵌套字段。
 - **`failed_when` 与 `changed_when` 专有上下文**：求值时可直接使用当前任务尚未提交的返回对象，同时支持两种写法：
   1. 对象属性形式：`result.rc != 0`、`"'ERROR' in result.stdout"`、`result.status == 'failed'`；
   2. 下划线快捷变量形式：`result_rc != 0`、`result_msg`、`result_status`、`"'FATAL' in result_stdout"`。
