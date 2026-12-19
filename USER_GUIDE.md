@@ -460,6 +460,12 @@ roles/nginx_proxy/
 
 `wait_for` 指定端口时使用 1 到 65535。仅指定 `host` 时省略 `port`，程序依次探测 22、80、443，任一端口可达即停止探测。`timeout: 0` 只检查一轮。`expect.timeout` 必须为正整数秒，`responses` 的值必须是字符串。提示符渲染后若重复或正则无效，命令不会发出。交互命令发出后，遇到错误或 `until` 未满足时不会自动重发。
 
+**开发版交互与参数校验**　`shell.expect_pairs` 每项都要提供正则 `prompt` 和字符串 `answer`。只按回车时写 `answer: ""`。提示符和 `end_prompt` 会在发送命令前检查。后台任务没有交互终端，请移除这两个参数和需要密码交互的 `su`，或改为同步运行。轮询时把启动结果里的 `fleetkite_job_id` 传给 `async_status.jid`。
+
+- `debug.msg`、`debug.var` 和 `fail.msg` 都使用字符串。`fail` 的插件参数 `args.when` 只接受字符串。需要布尔条件时，用任务级 `when`。
+- `setup` 不接收用户参数。`set_fact` 至少要设置一个变量，`cacheable` 只控制缓存。
+- `http.timeout` 使用 1 到 600 的整数秒。`status_code` 接受 1 到 100 个状态码，每个都在 100 到 599 之间。允许十进制字符串，小数会报错。
+
 - `get_url` 和 `git` 的 `force` 需要合法布尔值。`get_url.args.timeout` 使用正整数秒或纯数字字符串，例如 `30` 或 `"30"`。请求头使用字符串映射或单行 `"Key: Value"`。
 - `user.groups`、`transfer_file.exclude` 和 `template.delimiters` 必须是字符串列表。省略 `groups` 保留现有附加组，显式传入 `[]` 会清空附加组。`exclude` 和 `compression: gzip` 仅适用于递归上传。权限模式应写成 `mode: "0644"`。
 
@@ -805,7 +811,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 - **特性**：`--check` 跳过；支持 `connection: local`、`become`、`async`/`poll`。
 - **输入参数**：
   - `command`（`string`，**必填**）：待执行命令文本（支持 `{{ ... }}` 与安全凭据渲染）。
-  - `expect_pairs`（`array<{prompt, answer}>`，可选）：简单交互自动应答对列表。
+  - `expect_pairs`（`array<{prompt, answer}>`，可选）：仅同步 SSH 使用。每项须含提示符正则和字符串回复。
   - `end_prompt`（`string`，可选，默认 `"[#$]\\s*$"`）：交互模式结束提示符正则。
 - **`register` 输出字段**：
   - 同步模式：`rc`（`integer`，退出码）、`stdout`（`string`，裁剪空白的标准输出+错误合并文本）、`stdout_lines`（`array<string>`，按行拆分结果）。**注意**：命令退出码非 0 时任务本身状态为 `failed`（但同时返回以上字段），若需将非零退出码当作正常检查请配合 `ignore_errors: true` 或 `failed_when` / `changed_when`。
@@ -934,7 +940,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 - **输入参数**：
   - `msg`（`string`，可选）：格式化消息字符串（`var` 与 `msg` 优先处理 `var`）。
   - `var`（`string`，可选）：变量名或点路径（如 `res.stdout`、`fleetkite_default_ipv4.address`）。
-  - `verbosity`（`integer`，可选，默认 `0`）：当值 `> 0` 时直接跳过输出（当前未提供提升控制台 verbosity 级别的参数）。
+  - `verbosity`（非负整数或十进制字符串，可选，默认 `0`）：当值 `> 0` 时直接跳过输出（当前未提供提升控制台 verbosity 级别的参数）。
 - **`register` 输出字段**：指定 `var` 时返回 `var`、`value`；指定 `msg` 时返回 `msg`；均省略时返回 `variables`。
 - **示例**：
   ```yaml
@@ -1179,8 +1185,8 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
   - `method`（`string`，可选，默认 `"GET"`）：`GET`、`HEAD`、`OPTIONS`、`POST`、`PUT`、`PATCH`、`DELETE`。
   - `location`（`string`，可选，默认 `"control"`）：`"control"`（由运行 FleetKite 的机器发起）或 `"target"`（经 SSH 隧道或受控端环回检测，适用于访问远端 `127.0.0.1` 内部端口）。
   - `headers`（`object`，可选）：HTTP 请求头字典（支持 Vault/敏感变量明文安全渲染）。
-  - `status_code`（`integer` 或 `array<integer>`，可选，默认 `200`）：期望成功的状态码或允许的状态码列表。
-  - `timeout`（`integer`，可选，默认 `10`）：超时秒数。
+  - `status_code`（整数、十进制字符串或列表，可选，默认 `200`）：接受 1 到 100 个状态码，范围为 100 到 599。
+  - `timeout`（整数或十进制字符串，可选，默认 `10`）：1 到 600 秒。
   - `body_format`（`string`，可选，默认 `"text"`）：`"text"` 或 `"json"`；设为 `"json"` 时尝试将响应体解码为对象并放入 `json` 字段。
   - `return_content`（`boolean`，可选，默认 `false`）：为 `true` 时将原始响应体文本暴露到 `content` 字段。
   - `json_body`（`any`，可选）：写请求附带的 JSON 请求体（会自动加 `Content-Type: application/json`）。

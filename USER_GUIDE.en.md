@@ -516,6 +516,12 @@ Each entry in a task or handler list must be an object. Use a list of strings fo
 
 Use ports 1 through 65535 for `wait_for`. To probe a host without a specific port, omit `port`. The first reachable port among 22, 80 and 443 counts as a match. Set `timeout: 0` to check once. For `expect`, use a positive timeout in seconds and string values in `responses`. Invalid or duplicate prompt patterns after rendering prevent dispatch. Once the interactive command has been sent, an error or unmet `until` condition stops retries.
 
+**Interactive commands and validation in development builds.** Each `shell.expect_pairs` entry needs a `prompt` regular expression and a string `answer`. To send only Enter, use `answer: ""`. FleetKite checks the patterns and `end_prompt` before sending the command. Detached tasks have no interactive terminal. Omit both options and password-based `su`, or run synchronously. Pass the returned `fleetkite_job_id` to `async_status.jid` when polling.
+
+- Use strings for `debug.msg`, `debug.var` and `fail.msg`. The `fail` plugin accepts only strings for `args.when`. Use task-level `when` for a boolean condition.
+- `setup` takes no user arguments. Assign at least one variable with `set_fact`. The `cacheable` flag only controls caching.
+- Use 1 to 600 whole seconds for `http.timeout`. Supply 1 to 100 codes from 100 to 599 for `status_code`. Decimal strings are accepted. Fractional values fail validation.
+
 - Use valid booleans for `force` in `get_url` and `git`. Set `get_url.args.timeout` to positive whole seconds or a decimal string, such as `30` or `"30"`. Supply headers as a map of strings or one `"Key: Value"` line.
 - Use lists of strings for `user.groups`, `transfer_file.exclude` and `template.delimiters`. Omitting `groups` preserves existing supplementary groups. An explicit `[]` clears them. Only recursive uploads support `exclude` and `compression: gzip`. Quote permission modes, for example `mode: "0644"`.
 
@@ -896,8 +902,8 @@ Run a command on the remote host, or on the controller under `connection: local`
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `command` | string | yes | — | Remote command. |
-| `expect_pairs` | array of objects |  | — | Optional interactive prompt/answer pairs using prompt and answer keys. |
-| `end_prompt` | string |  | `[#$]\s*$` | Completion pattern for interactive execution. |
+| `expect_pairs` | array of objects |  | — | Synchronous SSH only. Each entry needs a prompt regex and a string answer. |
+| `end_prompt` | string |  | `[#$]\s*$` | Synchronous SSH completion pattern. Omit for detached jobs. |
 
 
 **`register` fields**: Synchronous runs return `rc` (exit code), `stdout` (combined stdout and stderr), and `stdout_lines` (one entry per line). An async launch returns `fleetkite_job_id`, `pid`, `started`, and `output_file`. When `poll > 0`, polling adds `finished`, `rc`, and `stdout`.
@@ -1006,7 +1012,8 @@ Define variables at run time, optionally persisting them into later plays.
 
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `*` | any |  | — | Each argument name becomes a variable and keeps its value type. |
+| `cacheable` | boolean |  | `false` | Allow the assigned facts to be cached. |
+| `*` | any |  | — | Supply at least one fact. Each name becomes a variable and keeps its value type. |
 
 
 **`register` fields**: `set_facts` (names of the variables written) and `cacheable` (boolean).
@@ -1033,7 +1040,7 @@ Print a message, a variable's value, or the whole variable snapshot.
 | --- | --- | --- | --- | --- |
 | `msg` | string |  | — | Message. |
 | `var` | string |  | — | Variable name or dotted path. |
-| `verbosity` | integer |  | — | Skip the message when greater than zero. |
+| `verbosity` | integer or string |  | `0` | Nonnegative integer. Positive values skip the message. |
 
 
 **`register` fields**: `var` and `value` when `var` is set, `msg` when `msg` is set, or `variables` when neither is provided.
@@ -1348,8 +1355,8 @@ In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE
 | `method` | string |  | `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE` | Desired state or operation. |
 | `location` | string |  | `control`, `target` | Desired state or operation. |
 | `headers` | object |  | — | Map from header name to string value. |
-| `status_code` | integer or array of integers |  | `200` | Expected HTTP status code or list of codes. |
-| `timeout` | integer |  | `10` | Request timeout in seconds. |
+| `status_code` | integer or string or array of status codes |  | `200` | One to 100 HTTP codes from 100 to 599. Decimal strings are accepted. |
+| `timeout` | integer or string |  | `10` | Whole seconds from 1 to 600, also accepted as decimal text. |
 | `body_format` | string |  | `text`, `json` | Desired state or operation. |
 | `return_content` | boolean |  | — | Expose raw response content in the registered result. |
 | `json_body` | any |  | — | JSON body for a write method. |

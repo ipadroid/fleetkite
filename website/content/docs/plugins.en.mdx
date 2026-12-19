@@ -125,15 +125,15 @@ Call a role's tasks at run time, merging its variables and handlers into the cur
 
 Run a command on the remote host, or on the controller under `connection: local`.
 
-In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately. Async launches reject retries, result conditions and notifications. Launch once with `poll: 0` and retry `async_status` instead.
+In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately. Synchronous SSH requires a prompt regex and a string answer for each pair. Async launches reject `expect_pairs`, `end_prompt`, password-based `su`, retries, result conditions and notifications. Launch once with `poll: 0` and retry `async_status` instead.
 
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `command` | string | yes | — | Remote command. |
-| `expect_pairs` | array of objects |  | — | Optional interactive prompt/answer pairs using prompt and answer keys. |
-| `end_prompt` | string |  | `[#$]\s*$` | Completion pattern for interactive execution. |
+| `expect_pairs` | array of objects |  | — | Synchronous SSH only. Each entry needs a prompt regex and a string answer. |
+| `end_prompt` | string |  | `[#$]\s*$` | Synchronous SSH completion pattern. Omit for detached jobs. |
 
 
 **`register` fields**: 同步模式返回 `rc`（退出码）、`stdout`（标准输出与错误合并文本）、`stdout_lines`（按行拆分）。异步发射返回 `fleetkite_job_id`、`pid`、`started`、`output_file`；`poll > 0` 轮询结束后追加 `finished`、`rc`、`stdout`。
@@ -160,7 +160,7 @@ In development builds, `until` stops if a synchronous command loses its exit sta
 
 Query the status and output of a detached async task on the target.
 
-Development builds accept only decimal exit codes from 0 to 255 without signs, leading zeros or extra lines. Check `rc` after a successful query. A nonzero code means the background command failed.
+Development builds require `jid` to start with `fleetkite_async_` followed by decimal digits. They accept only decimal exit codes from 0 to 255 without signs, leading zeros or extra lines. Check `rc` after a successful query. A nonzero code means the background command failed.
 
 **Arguments**:
 
@@ -223,6 +223,8 @@ Development builds require a positive timeout in seconds and string values in `r
 
 Collect Linux system facts into the `fleetkite_*` variables.
 
+Development builds reject extra arguments. Omit `args` or pass an empty map to gather facts.
+
 **Arguments**:
 
 _No arguments._
@@ -242,11 +244,14 @@ _No arguments._
 
 Define variables at run time, optionally persisting them into later plays.
 
+Development builds require at least one assignment. Setting only `cacheable` fails validation. Its template must resolve to a valid boolean.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `*` | any |  | — | Each argument name becomes a variable and keeps its value type. |
+| `cacheable` | boolean |  | `false` | Allow the assigned facts to be cached. |
+| `*` | any |  | — | Supply at least one fact. Each name becomes a variable and keeps its value type. |
 
 
 **`register` fields**: `set_facts`（写入的变量名列表）、`cacheable`（布尔值）。
@@ -267,13 +272,15 @@ Define variables at run time, optionally persisting them into later plays.
 
 Print a message, a variable's value, or the whole variable snapshot.
 
+Development builds require strings for `msg` and `var` and a nonnegative integer or decimal string for `verbosity`. Omitting all arguments still prints the masked variables. Invalid types stop execution before any variables are printed.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `msg` | string |  | — | Message. |
 | `var` | string |  | — | Variable name or dotted path. |
-| `verbosity` | integer |  | — | Skip the message when greater than zero. |
+| `verbosity` | integer or string |  | `0` | Nonnegative integer. Positive values skip the message. |
 
 
 **`register` fields**: 指定 `var` 时返回 `var`、`value`；指定 `msg` 时返回 `msg`；均省略时返回 `variables`。
@@ -300,7 +307,7 @@ Development builds require `that` to be a nonblank expression string or a nonemp
 | `that` | string or array of strings | yes | — | One CEL expression or a list of expressions. |
 | `success_msg` | string |  | — | Message on success. |
 | `fail_msg` | string |  | — | Message on failure. |
-| `quiet` | boolean |  | — | Suppress the default success message. |
+| `quiet` | boolean |  | `false` | Suppress the default success message. |
 
 
 **`register` fields**: 成功时含 `msg`、`evaluated`（总数）、`successful`（通过数）；失败时追加 `failed`（失败数）、`failed_messages`。
@@ -320,6 +327,8 @@ Development builds require `that` to be a nonblank expression string or a nonemp
 ### `fail`
 
 Fail the task with an explicit message.
+
+Development builds require strings for `msg` and the plugin argument `args.when`. Use task-level `when` for boolean conditions.
 
 **Arguments**:
 
@@ -388,9 +397,9 @@ Development builds check `follow`, `get_checksum` and `get_md5` before accessing
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `path` | string | yes | — | Remote filesystem path. |
-| `get_checksum` | boolean |  | — | Calculate SHA-256. |
-| `get_md5` | boolean |  | — | Calculate MD5. |
-| `follow` | boolean |  | — | Follow symbolic links. |
+| `get_checksum` | boolean |  | `false` | Calculate SHA-256. |
+| `get_md5` | boolean |  | `false` | Calculate MD5. |
+| `follow` | boolean |  | `false` | Follow symbolic links. |
 
 
 **`register` fields**: 不存在时返回 `exists: false` 与 `path`；存在时返回 `exists`、`path`、`name`、`size`（字节）、`perms`、`user`、`group`、`mtime`、`atime`、`isdir`、`isreg`、`islnk`、`ischr`、`isblk`、`isfifo`、`issock`，开启对应选项且为常规文件时另带 `checksum`（SHA-256）和 / 或 `md5`。
@@ -420,8 +429,8 @@ In development builds, a failed file read stops the attempt. If replacement fail
 | `line` | string |  | — | Required when state is present. |
 | `regexp` | string |  | — | Go regular expression for the target line. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `create` | boolean |  | — | Allow creating a missing file. |
-| `backup` | boolean |  | — | Save the previous content before replacing the file. |
+| `create` | boolean |  | `false` | Allow creating a missing file. |
+| `backup` | boolean |  | `false` | Save the previous content before replacing the file. |
 | `insertafter` | string |  | — | Insertion pattern or EOF. |
 | `insertbefore` | string |  | — | Insertion pattern or BOF. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -459,7 +468,7 @@ In development builds, `until` stops on failure after commit or when the result 
 | `local_path` | string | yes | — | Controller-side path. |
 | `remote_path` | string | yes | — | Absolute path on the target. |
 | `direction` | string |  | `upload`, `download` | Desired state or operation. |
-| `recursive` | boolean |  | — | Upload a workspace directory. |
+| `recursive` | boolean |  | `false` | Upload a workspace directory. |
 | `compression` | string |  | `none`, `gzip` | Use gzip only for recursive uploads where saving bandwidth matters. |
 | `exclude` | array of strings |  | — | Exclude matching names or workspace-relative paths during recursive upload. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -534,7 +543,7 @@ In development builds, an unexpected remote `creates` probe result stops the att
 | --- | --- | --- | --- | --- |
 | `src` | string | yes | — | Archive path. |
 | `dest` | string | yes | — | Remote destination directory. |
-| `remote_src` | boolean |  | — | Read src on the target instead of uploading it. |
+| `remote_src` | boolean |  | `false` | Read src on the target instead of uploading it. |
 | `creates` | string |  | — | Skip when this remote path already exists. |
 | `extra_opts` | string |  | — | Additional archive tool options. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -568,7 +577,7 @@ In development builds, `until` can retry confirmed download or checksum failures
 | `url` | string | yes | — | HTTP or HTTPS URL. |
 | `dest` | string | yes | — | Remote destination file. |
 | `checksum` | string |  | — | Expected checksum, for example sha256:&lt;hex>. |
-| `force` | boolean |  | — | Download even if the destination already exists. |
+| `force` | boolean |  | `false` | Download even if the destination already exists. |
 | `timeout` | integer or string |  | `30` | Positive whole seconds or a decimal string. |
 | `headers` | object or string |  | — | Map of headers or a single header line. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -594,7 +603,7 @@ In development builds, `until` can retry confirmed download or checksum failures
 
 Send an HTTP(S) request from the controller or the target.
 
-In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling.
+In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling. Specify 1 to 600 whole seconds and 1 to 100 status codes from 100 to 599. Both accept decimal strings and reject fractional values.
 
 **Arguments**:
 
@@ -604,10 +613,10 @@ In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE
 | `method` | string |  | `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE` | Desired state or operation. |
 | `location` | string |  | `control`, `target` | Desired state or operation. |
 | `headers` | object |  | — | Map from header name to string value. |
-| `status_code` | integer or array of integers |  | `200` | Expected HTTP status code or list of codes. |
-| `timeout` | integer |  | `10` | Request timeout in seconds. |
+| `status_code` | integer or string or array of status codes |  | `200` | One to 100 HTTP codes from 100 to 599. Decimal strings are accepted. |
+| `timeout` | integer or string |  | `10` | Whole seconds from 1 to 600, also accepted as decimal text. |
 | `body_format` | string |  | `text`, `json` | Desired state or operation. |
-| `return_content` | boolean |  | — | Expose raw response content in the registered result. |
+| `return_content` | boolean |  | `false` | Expose raw response content in the registered result. |
 | `json_body` | any |  | — | JSON body for a write method. |
 
 
@@ -643,7 +652,7 @@ Development builds accept ports 1 through 65535. With only `host`, probing stops
 | `path` | string |  | — | Remote file to check. |
 | `state` | string |  | `started`, `stopped`, `present`, `absent` | Desired state or operation. |
 | `timeout` | integer or string |  | `300` | Nonnegative seconds. Zero checks once. |
-| `delay` | integer or string |  | — | Nonnegative initial delay in seconds. |
+| `delay` | integer or string |  | `0` | Nonnegative initial delay in seconds. |
 | `search_regex` | string |  | — | Required file content pattern. |
 | `exclude_regex` | string |  | — | Forbidden file content pattern. |
 
@@ -681,8 +690,8 @@ Development builds use `getent` to look up accounts. Lookup errors prevent chang
 | `shell` | string |  | — | Login shell. |
 | `home` | string |  | — | Home directory. |
 | `comment` | string |  | — | Account description. |
-| `create_home` | boolean |  | `True` | Create the home directory. |
-| `remove` | boolean |  | — | Also remove the home directory when the account is removed. |
+| `create_home` | boolean |  | `true` | Create the home directory. |
+| `remove` | boolean |  | `false` | Also remove the home directory when the account is removed. |
 | `password` | string |  | — | Account password hash. Prefer a Vault reference. |
 
 
@@ -720,7 +729,7 @@ Development builds read the table and diagnostics separately. A failed read mean
 | `weekday` | string |  | `*` | Day of week. |
 | `user` | string |  | — | Crontab owner. Omit for the current user. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `disabled` | boolean |  | — | Keep the entry commented out. |
+| `disabled` | boolean |  | `false` | Keep the entry commented out. |
 
 
 **`register` fields**: `status`、`msg`。
@@ -752,7 +761,7 @@ Development builds accept only `present` or `absent`. Query failures prevent ins
 | --- | --- | --- | --- | --- |
 | `name` | string | yes | — | Package name. apt also accepts a local .deb path on the target. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `update_cache` | boolean |  | — | Refresh package metadata before a change. Accepts booleans and yes/no. |
+| `update_cache` | boolean |  | `false` | Refresh package metadata before a change. Accepts booleans and yes/no. |
 
 
 **`register` fields**: `status`、`msg`。
@@ -784,7 +793,7 @@ Development builds accept only `present` or `absent`. Query failures prevent ins
 | --- | --- | --- | --- | --- |
 | `name` | string | yes | — | Package name. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `update_cache` | boolean |  | — | Refresh package metadata before a change. Accepts booleans and yes/no. |
+| `update_cache` | boolean |  | `false` | Refresh package metadata before a change. Accepts booleans and yes/no. |
 
 
 **`register` fields**: `status`、`msg`。
@@ -813,7 +822,7 @@ Development builds accept only `present` or `absent`. Query failures prevent ins
 | --- | --- | --- | --- | --- |
 | `name` | string | yes | — | Package name. apt also accepts a local .deb path on the target. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `update_cache` | boolean |  | — | Refresh package metadata before a change. Accepts booleans and yes/no. |
+| `update_cache` | boolean |  | `false` | Refresh package metadata before a change. Accepts booleans and yes/no. |
 
 
 **`register` fields**: `status`、`msg`。
@@ -872,7 +881,7 @@ In development builds, `until` stops if a query fails after `daemon-reload` or a
 | `name` | string | yes | — | Remote service or systemd unit name. |
 | `state` | string |  | `started`, `stopped`, `restarted`, `reloaded` | Desired state or operation. |
 | `enabled` | boolean |  | — | Whether to enable startup at boot. Omit to leave it unchanged. |
-| `daemon_reload` | boolean |  | — | Reload systemd unit definitions. |
+| `daemon_reload` | boolean |  | `false` | Reload systemd unit definitions. |
 
 
 **`register` fields**: `status`、`msg`。
@@ -902,7 +911,7 @@ Development builds stop the current attempt on an unexpected directory probe or 
 | `repo` | string | yes | — | Repository URL or remote-local path. |
 | `dest` | string | yes | — | Remote checkout directory. |
 | `version` | string |  | `HEAD` | Git branch, tag or revision. |
-| `force` | boolean |  | — | Reset local changes before updating. |
+| `force` | boolean |  | `false` | Reset local changes before updating. |
 
 
 **`register` fields**: `status`、`msg`。

@@ -253,6 +253,12 @@ roles/nginx_proxy/
 
 `wait_for` 指定端口时使用 1 到 65535。仅指定 `host` 时省略 `port`，程序依次探测 22、80、443，任一端口可达即停止探测。`timeout: 0` 只检查一轮。`expect.timeout` 必须为正整数秒，`responses` 的值必须是字符串。提示符渲染后若重复或正则无效，命令不会发出。交互命令发出后，遇到错误或 `until` 未满足时不会自动重发。
 
+**开发版交互与参数校验**　`shell.expect_pairs` 每项都要提供正则 `prompt` 和字符串 `answer`。只按回车时写 `answer: ""`。提示符和 `end_prompt` 会在发送命令前检查。后台任务没有交互终端，请移除这两个参数和需要密码交互的 `su`，或改为同步运行。轮询时把启动结果里的 `fleetkite_job_id` 传给 `async_status.jid`。
+
+- `debug.msg`、`debug.var` 和 `fail.msg` 都使用字符串。`fail` 的插件参数 `args.when` 只接受字符串。需要布尔条件时，用任务级 `when`。
+- `setup` 不接收用户参数。`set_fact` 至少要设置一个变量，`cacheable` 只控制缓存。
+- `http.timeout` 使用 1 到 600 的整数秒。`status_code` 接受 1 到 100 个状态码，每个都在 100 到 599 之间。允许十进制字符串，小数会报错。
+
 - `get_url` 和 `git` 的 `force` 需要合法布尔值。`get_url.args.timeout` 使用正整数秒或纯数字字符串，例如 `30` 或 `"30"`。请求头使用字符串映射或单行 `"Key: Value"`。
 - `user.groups`、`transfer_file.exclude` 和 `template.delimiters` 必须是字符串列表。省略 `groups` 保留现有附加组，显式传入 `[]` 会清空附加组。`exclude` 和 `compression: gzip` 仅适用于递归上传。权限模式应写成 `mode: "0644"`。
 

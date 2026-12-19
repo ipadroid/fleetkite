@@ -133,15 +133,15 @@ FleetKite 内置 **27 个插件** 与 **3 个编排指令**（与 `fleetkite plu
 
 `--check` 跳过；支持 `connection: local`、`become`、`async` / `poll`。命令退出码非 0 时任务状态为 `failed`（但仍返回以下字段），若需将非零退出码当作正常检查请配合 `ignore_errors: true` 或 `failed_when` / `changed_when`。
 
-开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。 异步启动不支持重试、结果条件或通知。使用 `poll: 0` 启动一次，再用 `async_status` 轮询。
+开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。同步 SSH 的每个应答项需要提示符正则和字符串回复。异步启动不支持 `expect_pairs`、`end_prompt`、需要密码交互的 `su`、重试、结果条件或通知。使用 `poll: 0` 启动一次，再用 `async_status` 轮询。
 
 **参数**：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `command` | string | 是 | — | Remote command. |
-| `expect_pairs` | array of objects |  | — | Optional interactive prompt/answer pairs using prompt and answer keys. |
-| `end_prompt` | string |  | `[#$]\s*$` | Completion pattern for interactive execution. |
+| `expect_pairs` | array of objects |  | — | Synchronous SSH only. Each entry needs a prompt regex and a string answer. |
+| `end_prompt` | string |  | `[#$]\s*$` | Synchronous SSH completion pattern. Omit for detached jobs. |
 
 
 **`register` 输出字段**：同步模式返回 `rc`（退出码）、`stdout`（标准输出与错误合并文本）、`stdout_lines`（按行拆分）。异步发射返回 `fleetkite_job_id`、`pid`、`started`、`output_file`；`poll > 0` 轮询结束后追加 `finished`、`rc`、`stdout`。
@@ -170,7 +170,7 @@ FleetKite 内置 **27 个插件** 与 **3 个编排指令**（与 `fleetkite plu
 
 只读查询，支持 `--check`；多次查询安全，不会清理 `/tmp/<jid>`。被查询任务以非零退出码结束时，结果中记录真实 `rc`，但查询动作自身不会报错中断。
 
-开发版只接受 0 到 255 的十进制退出码，不接受符号、前导零或多余行。查询成功后请检查 `rc`，非零表示后台命令失败。
+开发版在查询前检查 `jid`，它必须由 `fleetkite_async_` 和十进制数字组成。只接受 0 到 255 的十进制退出码，不接受符号、前导零或多余行。查询成功后请检查 `rc`，非零表示后台命令失败。
 
 **参数**：
 
@@ -237,6 +237,8 @@ FleetKite 内置 **27 个插件** 与 **3 个编排指令**（与 `fleetkite plu
 
 只读，支持 `--check` 与 `connection: local`；执行成功的结果自动同步进跨 Play 事实缓存和 `hostvars`。
 
+开发版拒绝额外参数。省略 `args` 或传入空映射即可采集事实。
+
 **参数**：
 
 _无参数。_
@@ -258,11 +260,14 @@ _无参数。_
 
 支持 `--check` 与 `connection: local`。变量保留原始数据类型（数字、布尔、字符串、列表、字典），并对字符串和嵌套结构递归渲染 `{{ ... }}` 占位符。
 
+开发版要求至少设置一个变量。单独指定 `cacheable` 无效。该选项的模板必须解析为合法布尔值。
+
 **参数**：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `*` | any |  | — | Each argument name becomes a variable and keeps its value type. |
+| `cacheable` | boolean |  | `false` | Allow the assigned facts to be cached. |
+| `*` | any |  | — | Supply at least one fact. Each name becomes a variable and keeps its value type. |
 
 
 **`register` 输出字段**：`set_facts`（写入的变量名列表）、`cacheable`（布尔值）。
@@ -285,13 +290,15 @@ _无参数。_
 
 支持 `--check` 与 `connection: local`；默认返回 `status: ok`，不计作变更。
 
+开发版要求 `msg` 和 `var` 为字符串，`verbosity` 为非负整数或对应的十进制字符串。无参数时仍显示脱敏变量。参数类型错误时停止执行，避免意外列出全部变量。
+
 **参数**：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `msg` | string |  | — | Message. |
 | `var` | string |  | — | Variable name or dotted path. |
-| `verbosity` | integer |  | — | Skip the message when greater than zero. |
+| `verbosity` | integer or string |  | `0` | Nonnegative integer. Positive values skip the message. |
 
 
 **`register` 输出字段**：指定 `var` 时返回 `var`、`value`；指定 `msg` 时返回 `msg`；均省略时返回 `variables`。
@@ -320,7 +327,7 @@ _无参数。_
 | `that` | string or array of strings | 是 | — | One CEL expression or a list of expressions. |
 | `success_msg` | string |  | — | Message on success. |
 | `fail_msg` | string |  | — | Message on failure. |
-| `quiet` | boolean |  | — | Suppress the default success message. |
+| `quiet` | boolean |  | `false` | Suppress the default success message. |
 
 
 **`register` 输出字段**：成功时含 `msg`、`evaluated`（总数）、`successful`（通过数）；失败时追加 `failed`（失败数）、`failed_messages`。
@@ -342,6 +349,8 @@ _无参数。_
 显式抛出可控的业务报错消息（推荐通过任务级 `when` 控制是否触发，搭配 `block` / `rescue` 或直接熔断）。
 
 支持 `--check` 与 `connection: local`。
+
+开发版要求 `msg` 和插件参数 `args.when` 为字符串。需要布尔条件时，请把 `when` 放在任务级别。
 
 **参数**：
 
@@ -414,9 +423,9 @@ _无参数。_
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `path` | string | 是 | — | Remote filesystem path. |
-| `get_checksum` | boolean |  | — | Calculate SHA-256. |
-| `get_md5` | boolean |  | — | Calculate MD5. |
-| `follow` | boolean |  | — | Follow symbolic links. |
+| `get_checksum` | boolean |  | `false` | Calculate SHA-256. |
+| `get_md5` | boolean |  | `false` | Calculate MD5. |
+| `follow` | boolean |  | `false` | Follow symbolic links. |
 
 
 **`register` 输出字段**：不存在时返回 `exists: false` 与 `path`；存在时返回 `exists`、`path`、`name`、`size`（字节）、`perms`、`user`、`group`、`mtime`、`atime`、`isdir`、`isreg`、`islnk`、`ischr`、`isblk`、`isfifo`、`issock`，开启对应选项且为常规文件时另带 `checksum`（SHA-256）和 / 或 `md5`。
@@ -448,8 +457,8 @@ _无参数。_
 | `line` | string |  | — | Required when state is present. |
 | `regexp` | string |  | — | Go regular expression for the target line. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `create` | boolean |  | — | Allow creating a missing file. |
-| `backup` | boolean |  | — | Save the previous content before replacing the file. |
+| `create` | boolean |  | `false` | Allow creating a missing file. |
+| `backup` | boolean |  | `false` | Save the previous content before replacing the file. |
 | `insertafter` | string |  | — | Insertion pattern or EOF. |
 | `insertbefore` | string |  | — | Insertion pattern or BOF. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -489,7 +498,7 @@ _无参数。_
 | `local_path` | string | 是 | — | Controller-side path. |
 | `remote_path` | string | 是 | — | Absolute path on the target. |
 | `direction` | string |  | `upload`, `download` | Desired state or operation. |
-| `recursive` | boolean |  | — | Upload a workspace directory. |
+| `recursive` | boolean |  | `false` | Upload a workspace directory. |
 | `compression` | string |  | `none`, `gzip` | Use gzip only for recursive uploads where saving bandwidth matters. |
 | `exclude` | array of strings |  | — | Exclude matching names or workspace-relative paths during recursive upload. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -568,7 +577,7 @@ _无参数。_
 | --- | --- | --- | --- | --- |
 | `src` | string | 是 | — | Archive path. |
 | `dest` | string | 是 | — | Remote destination directory. |
-| `remote_src` | boolean |  | — | Read src on the target instead of uploading it. |
+| `remote_src` | boolean |  | `false` | Read src on the target instead of uploading it. |
 | `creates` | string |  | — | Skip when this remote path already exists. |
 | `extra_opts` | string |  | — | Additional archive tool options. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -604,7 +613,7 @@ _无参数。_
 | `url` | string | 是 | — | HTTP or HTTPS URL. |
 | `dest` | string | 是 | — | Remote destination file. |
 | `checksum` | string |  | — | Expected checksum, for example sha256:&lt;hex>. |
-| `force` | boolean |  | — | Download even if the destination already exists. |
+| `force` | boolean |  | `false` | Download even if the destination already exists. |
 | `timeout` | integer or string |  | `30` | Positive whole seconds or a decimal string. |
 | `headers` | object or string |  | — | Map of headers or a single header line. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
@@ -632,7 +641,7 @@ _无参数。_
 
 `--check` 仅放行只读方法（`GET` / `HEAD` / `OPTIONS`），自动跳过写方法（`POST` / `PUT` / `PATCH` / `DELETE`）；默认**不跟随重定向**；支持 `connection: local`（仅允许 `location: control`）。
 
-开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。
+开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。超时为 1 到 600 整秒。状态码范围为 100 到 599，最多 100 项。两者均接受十进制字符串，拒绝小数。
 
 **参数**：
 
@@ -642,10 +651,10 @@ _无参数。_
 | `method` | string |  | `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE` | Desired state or operation. |
 | `location` | string |  | `control`, `target` | Desired state or operation. |
 | `headers` | object |  | — | Map from header name to string value. |
-| `status_code` | integer or array of integers |  | `200` | Expected HTTP status code or list of codes. |
-| `timeout` | integer |  | `10` | Request timeout in seconds. |
+| `status_code` | integer or string or array of status codes |  | `200` | One to 100 HTTP codes from 100 to 599. Decimal strings are accepted. |
+| `timeout` | integer or string |  | `10` | Whole seconds from 1 to 600, also accepted as decimal text. |
 | `body_format` | string |  | `text`, `json` | Desired state or operation. |
-| `return_content` | boolean |  | — | Expose raw response content in the registered result. |
+| `return_content` | boolean |  | `false` | Expose raw response content in the registered result. |
 | `json_body` | any |  | — | JSON body for a write method. |
 
 
@@ -683,7 +692,7 @@ _无参数。_
 | `path` | string |  | — | Remote file to check. |
 | `state` | string |  | `started`, `stopped`, `present`, `absent` | Desired state or operation. |
 | `timeout` | integer or string |  | `300` | Nonnegative seconds. Zero checks once. |
-| `delay` | integer or string |  | — | Nonnegative initial delay in seconds. |
+| `delay` | integer or string |  | `0` | Nonnegative initial delay in seconds. |
 | `search_regex` | string |  | — | Required file content pattern. |
 | `exclude_regex` | string |  | — | Forbidden file content pattern. |
 
@@ -723,8 +732,8 @@ _无参数。_
 | `shell` | string |  | — | Login shell. |
 | `home` | string |  | — | Home directory. |
 | `comment` | string |  | — | Account description. |
-| `create_home` | boolean |  | `True` | Create the home directory. |
-| `remove` | boolean |  | — | Also remove the home directory when the account is removed. |
+| `create_home` | boolean |  | `true` | Create the home directory. |
+| `remove` | boolean |  | `false` | Also remove the home directory when the account is removed. |
 | `password` | string |  | — | Account password hash. Prefer a Vault reference. |
 
 
@@ -764,7 +773,7 @@ _无参数。_
 | `weekday` | string |  | `*` | Day of week. |
 | `user` | string |  | — | Crontab owner. Omit for the current user. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `disabled` | boolean |  | — | Keep the entry commented out. |
+| `disabled` | boolean |  | `false` | Keep the entry commented out. |
 
 
 **`register` 输出字段**：`status`、`msg`。
@@ -798,7 +807,7 @@ _无参数。_
 | --- | --- | --- | --- | --- |
 | `name` | string | 是 | — | Package name. apt also accepts a local .deb path on the target. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `update_cache` | boolean |  | — | Refresh package metadata before a change. Accepts booleans and yes/no. |
+| `update_cache` | boolean |  | `false` | Refresh package metadata before a change. Accepts booleans and yes/no. |
 
 
 **`register` 输出字段**：`status`、`msg`。
@@ -832,7 +841,7 @@ _无参数。_
 | --- | --- | --- | --- | --- |
 | `name` | string | 是 | — | Package name. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `update_cache` | boolean |  | — | Refresh package metadata before a change. Accepts booleans and yes/no. |
+| `update_cache` | boolean |  | `false` | Refresh package metadata before a change. Accepts booleans and yes/no. |
 
 
 **`register` 输出字段**：`status`、`msg`。
@@ -863,7 +872,7 @@ _无参数。_
 | --- | --- | --- | --- | --- |
 | `name` | string | 是 | — | Package name. apt also accepts a local .deb path on the target. |
 | `state` | string |  | `present`, `absent` | Desired state or operation. |
-| `update_cache` | boolean |  | — | Refresh package metadata before a change. Accepts booleans and yes/no. |
+| `update_cache` | boolean |  | `false` | Refresh package metadata before a change. Accepts booleans and yes/no. |
 
 
 **`register` 输出字段**：`status`、`msg`。
@@ -926,7 +935,7 @@ _无参数。_
 | `name` | string | 是 | — | Remote service or systemd unit name. |
 | `state` | string |  | `started`, `stopped`, `restarted`, `reloaded` | Desired state or operation. |
 | `enabled` | boolean |  | — | Whether to enable startup at boot. Omit to leave it unchanged. |
-| `daemon_reload` | boolean |  | — | Reload systemd unit definitions. |
+| `daemon_reload` | boolean |  | `false` | Reload systemd unit definitions. |
 
 
 **`register` 输出字段**：`status`、`msg`。
@@ -958,7 +967,7 @@ _无参数。_
 | `repo` | string | 是 | — | Repository URL or remote-local path. |
 | `dest` | string | 是 | — | Remote checkout directory. |
 | `version` | string |  | `HEAD` | Git branch, tag or revision. |
-| `force` | boolean |  | — | Reset local changes before updating. |
+| `force` | boolean |  | `false` | Reset local changes before updating. |
 
 
 **`register` 输出字段**：`status`、`msg`。

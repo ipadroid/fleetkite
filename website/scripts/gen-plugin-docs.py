@@ -516,6 +516,22 @@ EN_PURPOSE = {
 
 # Keep development-only guarantees separate from the released CLI's behaviour.
 DEV_NOTES = {
+    "debug": (
+        "开发版要求 `msg` 和 `var` 为字符串，`verbosity` 为非负整数或对应的十进制字符串。无参数时仍显示脱敏变量。参数类型错误时停止执行，避免意外列出全部变量。",
+        "Development builds require strings for `msg` and `var` and a nonnegative integer or decimal string for `verbosity`. Omitting all arguments still prints the masked variables. Invalid types stop execution before any variables are printed.",
+    ),
+    "fail": (
+        "开发版要求 `msg` 和插件参数 `args.when` 为字符串。需要布尔条件时，请把 `when` 放在任务级别。",
+        "Development builds require strings for `msg` and the plugin argument `args.when`. Use task-level `when` for boolean conditions.",
+    ),
+    "setup": (
+        "开发版拒绝额外参数。省略 `args` 或传入空映射即可采集事实。",
+        "Development builds reject extra arguments. Omit `args` or pass an empty map to gather facts.",
+    ),
+    "set_fact": (
+        "开发版要求至少设置一个变量。单独指定 `cacheable` 无效。该选项的模板必须解析为合法布尔值。",
+        "Development builds require at least one assignment. Setting only `cacheable` fails validation. Its template must resolve to a valid boolean.",
+    ),
     "expect": (
         "开发版要求 `timeout` 为正整数秒，`responses` 的值为字符串。提示符渲染后若重复或正则无效，命令不会发出。交互命令发出后，执行出错或 `until` 未满足时不会自动重发。请先核实目标状态。",
         "Development builds require a positive timeout in seconds and string values in `responses`. Invalid or duplicate prompt patterns after rendering prevent dispatch. Once sent, the interactive command is never retried on error or an unmet `until` condition. Check the target state before rerunning.",
@@ -533,8 +549,8 @@ DEV_NOTES = {
         "Development builds require `that` to be a nonblank expression string or a nonempty list of such strings. Quote boolean expressions such as `that: 'true'`.",
     ),
     "async_status": (
-        "开发版只接受 0 到 255 的十进制退出码，不接受符号、前导零或多余行。查询成功后请检查 `rc`，非零表示后台命令失败。",
-        "Development builds accept only decimal exit codes from 0 to 255 without signs, leading zeros or extra lines. Check `rc` after a successful query. A nonzero code means the background command failed.",
+        "开发版在查询前检查 `jid`，它必须由 `fleetkite_async_` 和十进制数字组成。只接受 0 到 255 的十进制退出码，不接受符号、前导零或多余行。查询成功后请检查 `rc`，非零表示后台命令失败。",
+        "Development builds require `jid` to start with `fleetkite_async_` followed by decimal digits. They accept only decimal exit codes from 0 to 255 without signs, leading zeros or extra lines. Check `rc` after a successful query. A nonzero code means the background command failed.",
     ),
     "lineinfile": (
         "开发版在读取文件失败时停止本次尝试。备份成功后替换失败，或无法确认远端变更结果时，`until` 不会重试。请检查备份和目标内容。 `create`、`backup` 使用布尔值，权限写成字符串，如 `mode: \"0644\"`。",
@@ -549,8 +565,8 @@ DEV_NOTES = {
         "In development builds, an unexpected remote `creates` probe result stops the attempt. An error after dispatching extraction or after writing some local entries stops `until` retries. Extracted files remain in place. An invalid `remote_src` boolean stops the task before source selection.",
     ),
     "shell": (
-        "开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。 异步启动不支持重试、结果条件或通知。使用 `poll: 0` 启动一次，再用 `async_status` 轮询。",
-        "In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately. Async launches reject retries, result conditions and notifications. Launch once with `poll: 0` and retry `async_status` instead.",
+        "开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。同步 SSH 的每个应答项需要提示符正则和字符串回复。异步启动不支持 `expect_pairs`、`end_prompt`、需要密码交互的 `su`、重试、结果条件或通知。使用 `poll: 0` 启动一次，再用 `async_status` 轮询。",
+        "In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately. Synchronous SSH requires a prompt regex and a string answer for each pair. Async launches reject `expect_pairs`, `end_prompt`, password-based `su`, retries, result conditions and notifications. Launch once with `poll: 0` and retry `async_status` instead.",
     ),
     "transfer_file": (
         "开发版在文件已提交后出错或提交结果不明时停止 `until` 重试。递归上传可能部分完成，压缩流没有逐项回执。普通单文件 SFTP 上传仅在服务器明确表示不支持 POSIX 重命名时回退到普通重命名。仅递归上传允许使用 `exclude` 和 gzip 压缩。`exclude` 只接受字符串列表，`direction` 只接受 `upload` 或 `download`。",
@@ -569,8 +585,8 @@ DEV_NOTES = {
         "In development builds, `until` stops after a failed or unconfirmed container mutation. Check container state even if rollback succeeded.",
     ),
     "http": (
-        "开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。",
-        "In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling.",
+        "开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。超时为 1 到 600 整秒。状态码范围为 100 到 599，最多 100 项。两者均接受十进制字符串，拒绝小数。",
+        "In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling. Specify 1 to 600 whole seconds and 1 to 100 status codes from 100 to 599. Both accept decimal strings and reject fractional values.",
     ),
     "apt": (
         "开发版只接受 `present` 或 `absent`。查询失败时不会安装或卸载。发出变更命令后报错会停止 `until` 重试，缓存刷新可能已经完成。",
@@ -722,7 +738,9 @@ def arg_table(schema: dict, zh: bool) -> str:
         values = arg.get("values")
         if values:
             default = ", ".join(f"`{v}`" for v in values)
-        elif default:
+        elif isinstance(default, bool):
+            default = f"`{json.dumps(default)}`"
+        elif default is not None and default != "":
             default = f"`{default}`"
         lines.append(
             "| `{name}` | {type} | {req} | {default} | {desc} |".format(
