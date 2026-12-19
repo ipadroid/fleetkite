@@ -541,16 +541,28 @@ DEV_NOTES = {
         "In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling.",
     ),
     "apt": (
-        "开发版的 `apt`、`yum` 和 `dnf` 只接受 `present` 或 `absent`。如果软件包状态查询出错，任务会停止。请先排查查询错误，再重试安装或卸载。",
-        "In development builds, `apt`, `yum` and `dnf` accept only `present` or `absent`. If a package status query fails, the task stops. Resolve the query error before retrying the install or removal.",
+        "开发版只接受 `present` 或 `absent`。查询失败时不会安装或卸载。发出变更命令后报错会停止 `until` 重试，缓存刷新可能已经完成。",
+        "Development builds accept only `present` or `absent`. Query failures prevent installation or removal. An error after dispatch stops `until` retries. The cache refresh may have completed.",
     ),
     "systemd": (
-        "开发版的 `service` 和 `systemd` 会先完成所需的状态查询，再更改单元。查询出错时任务停止，已经执行的 `daemon-reload` 仍然生效。",
-        "In development builds, `service` and `systemd` complete the required status checks before changing a unit. A query error stops the task. Any completed `daemon-reload` remains in effect.",
+        "开发版在执行 `daemon-reload` 后查询失败，或某一步变更失败时停止 `until` 重试。请核对服务的运行状态和开机启动设置。",
+        "In development builds, `until` stops if a query fails after `daemon-reload` or a mutation fails. Check both the active and enabled states.",
+    ),
+    "service": (
+        "开发版在变更前查询状态。组合命令失败时，部分操作可能已经生效，`until` 不会重复发送命令。",
+        "Development builds check unit state before making changes. A combined command may partially succeed, so `until` stops if the command fails.",
+    ),
+    "user": (
+        "开发版使用 `getent` 查询账户。查询报错时不会改动账户。更新多项属性时，前面的修改可能已经生效，后续失败会停止 `until` 重试。错误消息省略失败命令及其输出。",
+        "Development builds use `getent` to look up accounts. Lookup errors prevent changes. If a later update fails, `until` stops because earlier updates may have succeeded. Errors omit the failed command and its output.",
+    ),
+    "file": (
+        "开发版在远端路径探测异常或属性查询失败时停止当前尝试。变更命令失败或回执丢失时，`until` 不会重复写入。请先核对路径和权限。",
+        "Development builds stop the current attempt if a remote probe or attribute query fails. If a mutation fails or its reply is lost, `until` stops. Verify the path and permissions before rerunning.",
     ),
     "git": (
-        "开发版在目录探测结果异常或无法读取已有仓库的 `origin` 时停止。请检查目标路径、仓库权限和远端配置。",
-        "Development builds stop on an unexpected directory probe result or an unreadable `origin` in an existing checkout. Check the path, repository permissions and remote configuration.",
+        "开发版在目录探测异常或无法读取 `origin` 时停止当前尝试。`clone`、`fetch` 或 `checkout` 发出后若发生错误，`until` 会停止重试。即使工作区没有变化，`fetch` 也可能更新远端跟踪引用。",
+        "Development builds stop the current attempt on an unexpected directory probe or unreadable `origin`. Errors after dispatching `clone`, `fetch` or `checkout` stop `until` retries. A fetch can update remote-tracking refs without changing the working tree.",
     ),
     "docker": (
         """**Docker 与 Podman 镜像切换**
@@ -573,6 +585,8 @@ When image names differ, v0.1.0 attempts to remove the original container before
 The controller needs write access to `$FLEETKITE_DATA_DIR/container-recovery` (default `~/.fleetkite/container-recovery`). After an interruption, use the same data directory, SSH address and user, engine and container name. The next non-check operation verifies full IDs before applying the requested state. It attempts to restore the old instance before commit or rechecks the new instance and removes the backup after commit. On conflicting identities or an invalid journal, inspect names, `fk-old-`, `fk-new-` and IDs with `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Separate controllers do not share locks or journals.""",
     ),
 }
+
+DEV_NOTES["yum"] = DEV_NOTES["dnf"] = DEV_NOTES["apt"]
 
 # The overview table. Every cell carries both the Chinese and the English
 # wording, because the two pages are generated from the same run and must not

@@ -339,6 +339,8 @@ Fail the task with an explicit message.
 
 Manage paths and their permissions.
 
+Development builds stop the current attempt if a remote probe or attribute query fails. If a mutation fails or its reply is lost, `until` stops. Verify the path and permissions before rerunning.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -651,6 +653,8 @@ Wait for a TCP port or a file condition to be met.
 
 Create, update, or remove a Linux account.
 
+Development builds use `getent` to look up accounts. Lookup errors prevent changes. If a later update fails, `until` stops because earlier updates may have succeeded. Errors omit the failed command and its output.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -724,7 +728,7 @@ Manage a named crontab entry.
 
 Install or remove a Debian-family package.
 
-In development builds, `apt`, `yum` and `dnf` accept only `present` or `absent`. If a package status query fails, the task stops. Resolve the query error before retrying the install or removal.
+Development builds accept only `present` or `absent`. Query failures prevent installation or removal. An error after dispatch stops `until` retries. The cache refresh may have completed.
 
 **Arguments**:
 
@@ -756,6 +760,8 @@ In development builds, `apt`, `yum` and `dnf` accept only `present` or `absent`.
 
 Install or remove a Red Hat-family package using YUM.
 
+Development builds accept only `present` or `absent`. Query failures prevent installation or removal. An error after dispatch stops `until` retries. The cache refresh may have completed.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -782,6 +788,8 @@ Install or remove a Red Hat-family package using YUM.
 ### `dnf`
 
 Install or remove a Red Hat-family package using DNF.
+
+Development builds accept only `present` or `absent`. Query failures prevent installation or removal. An error after dispatch stops `until` retries. The cache refresh may have completed.
 
 **Arguments**:
 
@@ -810,6 +818,8 @@ Install or remove a Red Hat-family package using DNF.
 
 Manage a service and its startup state. Development builds require systemd and use `systemctl`.
 
+Development builds check unit state before making changes. A combined command may partially succeed, so `until` stops if the command fails.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -837,7 +847,7 @@ Manage a service and its startup state. Development builds require systemd and u
 
 Manage a systemd unit and reload its definitions.
 
-In development builds, `service` and `systemd` complete the required status checks before changing a unit. A query error stops the task. Any completed `daemon-reload` remains in effect.
+In development builds, `until` stops if a query fails after `daemon-reload` or a mutation fails. Check both the active and enabled states.
 
 **Arguments**:
 
@@ -867,7 +877,7 @@ In development builds, `service` and `systemd` complete the required status chec
 
 Clone or update a Git checkout on the target.
 
-Development builds stop on an unexpected directory probe result or an unreadable `origin` in an existing checkout. Check the path, repository permissions and remote configuration.
+Development builds stop the current attempt on an unexpected directory probe or unreadable `origin`. Errors after dispatching `clone`, `fetch` or `checkout` stop `until` retries. A fetch can update remote-tracking refs without changing the working tree.
 
 **Arguments**:
 
