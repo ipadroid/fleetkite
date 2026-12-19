@@ -34,6 +34,58 @@ func ResolveRoleDirectory(name, baseDir, roleWorkspace string) (string, error) {
 	return filepath.Join(baseDir, "roles", name), nil
 }
 
+// loadRoles 按顺序加载一组角色并汇总任务与 handler，通过 formatErr 保留不同调用点的错误上下文。
+func (c *Config) loadRoles(roleNames []string, configDir, roleWorkspace string, formatErr func(roleName string, err error) error) ([]Task, []Task, error) {
+	var tasks []Task
+	var handlers []Task
+	for _, roleName := range roleNames {
+		roleTasks, roleHandlers, err := c.loadRole(roleName, configDir, roleWorkspace)
+		if err != nil {
+			return nil, nil, formatErr(roleName, err)
+		}
+		tasks = append(tasks, roleTasks...)
+		handlers = append(handlers, roleHandlers...)
+	}
+	return tasks, handlers, nil
+}
+
+// assembleRoles 将顶层角色与各 Play 的角色按既有顺序合并到配置中，并在缺少 Play 时补齐默认 Play。
+func (c *Config) assembleRoles(configDir, roleWorkspace string) error {
+	allRoleTasks, allRoleHandlers, err := c.loadRoles(c.Roles, configDir, roleWorkspace, func(roleName string, err error) error {
+		return fmt.Errorf("failed to load role '%s': %w", roleName, err)
+	})
+	if err != nil {
+		return err
+	}
+	c.Tasks = append(allRoleTasks, c.Tasks...)
+	c.Handlers = append(allRoleHandlers, c.Handlers...)
+
+	if len(c.Plays) == 0 && len(c.Tasks) > 0 {
+		c.Plays = []Play{
+			{
+				Name:        "Default Play",
+				Hosts:       "all",
+				GatherFacts: c.GatherFacts,
+				Tasks:       c.Tasks,
+			},
+		}
+	}
+
+	for i := range c.Plays {
+		playName := c.Plays[i].Name
+		playRoleTasks, playRoleHandlers, err := c.loadRoles(c.Plays[i].Roles, configDir, roleWorkspace, func(roleName string, err error) error {
+			return fmt.Errorf("failed to load role '%s' for play '%s': %w", roleName, playName, err)
+		})
+		if err != nil {
+			return err
+		}
+		c.Plays[i].Tasks = append(playRoleTasks, c.Plays[i].Tasks...)
+		c.Plays[i].Handlers = append(append(playRoleHandlers, c.Handlers...), c.Plays[i].Handlers...)
+	}
+
+	return nil
+}
+
 // loadRole loads tasks, handlers, and vars from a role directory.
 func (c *Config) loadRole(roleName, configDir, roleWorkspace string) ([]Task, []Task, error) {
 	roleDir, err := ResolveRoleDirectory(roleName, configDir, roleWorkspace)
