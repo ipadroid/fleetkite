@@ -218,3 +218,140 @@ func TestLineInFileLocalWriteOutcome(t *testing.T) {
 		t.Fatalf("expected 1 backup file, got %v", matches)
 	}
 }
+
+func TestLineInFileArgumentValidation(t *testing.T) {
+	p := &LineInFilePlugin{}
+	withBase := func(overrides map[string]any) map[string]any {
+		args := map[string]any{"path": "/etc/demo.conf", "line": "a=2"}
+		for k, v := range overrides {
+			if v == deleteArgSentinel {
+				delete(args, k)
+				continue
+			}
+			args[k] = v
+		}
+		return args
+	}
+
+	// 静态校验与执行都必须拒绝的参数错误，且不泄露参数值、不发起连接、零写入。
+	invalidCases := []struct {
+		name      string
+		overrides map[string]any
+		wantField string
+		forbidden string
+	}{
+		{name: "missing path", overrides: map[string]any{"path": deleteArgSentinel}, wantField: "path"},
+		{name: "empty path", overrides: map[string]any{"path": ""}, wantField: "path"},
+		{name: "missing line for default present", overrides: map[string]any{"line": deleteArgSentinel}, wantField: "line"},
+		{name: "empty line for present", overrides: map[string]any{"state": "present", "line": ""}, wantField: "line"},
+		{name: "invalid state", overrides: map[string]any{"state": "secret-state"}, wantField: "state", forbidden: "secret-state"},
+		{name: "create invalid string", overrides: map[string]any{"create": "maybe-secret"}, wantField: "create", forbidden: "maybe-secret"},
+		{name: "backup invalid string", overrides: map[string]any{"backup": "nope-secret"}, wantField: "backup", forbidden: "nope-secret"},
+	}
+	for _, field := range []string{"path", "line", "regexp", "state", "insertafter", "insertbefore", "owner", "group", "mode"} {
+		invalidCases = append(invalidCases,
+			struct {
+				name      string
+				overrides map[string]any
+				wantField string
+				forbidden string
+			}{name: field + " wrong type", overrides: map[string]any{field: 12345}, wantField: field, forbidden: "12345"},
+			struct {
+				name      string
+				overrides map[string]any
+				wantField string
+				forbidden string
+			}{name: field + " null", overrides: map[string]any{field: nil}, wantField: field},
+		)
+	}
+	for _, field := range []string{"create", "backup"} {
+		invalidCases = append(invalidCases,
+			struct {
+				name      string
+				overrides map[string]any
+				wantField string
+				forbidden string
+			}{name: field + " wrong type", overrides: map[string]any{field: 12345}, wantField: field, forbidden: "12345"},
+			struct {
+				name      string
+				overrides map[string]any
+				wantField string
+				forbidden string
+			}{name: field + " null", overrides: map[string]any{field: nil}, wantField: field},
+		)
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := withBase(tc.overrides)
+			valErr := p.Validate(args)
+			if valErr == nil || !strings.Contains(valErr.Error(), tc.wantField) {
+				t.Fatalf("Validate err=%v, want field %q", valErr, tc.wantField)
+			}
+			if tc.forbidden != "" && strings.Contains(valErr.Error(), tc.forbidden) {
+				t.Fatalf("Validate error leaked value %q: %v", tc.forbidden, valErr)
+			}
+
+			res, writes, execErr := p.ExecuteWithWriteOutcome(t.Context(), nil, args)
+			if res.Status != plugin.StatusFailed || writes != (plugin.WriteOutcome{}) {
+				t.Fatalf("Execute status=%s writes=%+v, want failed with zero writes", res.Status, writes)
+			}
+			if execErr == nil || !strings.Contains(execErr.Error(), tc.wantField) {
+				t.Fatalf("Execute err=%v, want field %q", execErr, tc.wantField)
+			}
+			if tc.forbidden != "" && strings.Contains(execErr.Error(), tc.forbidden) {
+				t.Fatalf("Execute error leaked value %q: %v", tc.forbidden, execErr)
+			}
+		})
+	}
+
+	// 静态校验允许未解析模板，实际执行必须拒绝且零写入、无连接。
+	templateCases := []struct {
+		name      string
+		overrides map[string]any
+		wantField string
+		forbidden string
+	}{
+		{name: "templated state", overrides: map[string]any{"state": "{{ target_state }}", "line": deleteArgSentinel}, wantField: "state", forbidden: "{{ target_state }}"},
+		{name: "templated create", overrides: map[string]any{"create": "{{ should_create }}"}, wantField: "create", forbidden: "{{ should_create }}"},
+		{name: "templated backup", overrides: map[string]any{"backup": "{{ should_backup }}"}, wantField: "backup", forbidden: "{{ should_backup }}"},
+	}
+	for _, tc := range templateCases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := withBase(tc.overrides)
+			if err := p.Validate(args); err != nil {
+				t.Fatalf("Validate rejected template: %v", err)
+			}
+			res, writes, execErr := p.ExecuteWithWriteOutcome(t.Context(), nil, args)
+			if res.Status != plugin.StatusFailed || writes != (plugin.WriteOutcome{}) {
+				t.Fatalf("Execute status=%s writes=%+v, want failed with zero writes", res.Status, writes)
+			}
+			if execErr == nil || !strings.Contains(execErr.Error(), tc.wantField) {
+				t.Fatalf("Execute err=%v, want field %q", execErr, tc.wantField)
+			}
+			if strings.Contains(execErr.Error(), tc.forbidden) {
+				t.Fatalf("Execute error leaked template %q: %v", tc.forbidden, execErr)
+			}
+		})
+	}
+
+	// 合法布尔字符串与省略 line 的 absent 保持兼容。
+	for _, tc := range []struct {
+		name      string
+		overrides map[string]any
+	}{
+		{name: "absent without line", overrides: map[string]any{"state": "absent", "line": deleteArgSentinel}},
+		{name: "bool strings yes/no", overrides: map[string]any{"create": "YES", "backup": "no"}},
+		{name: "bool strings true/false", overrides: map[string]any{"create": "True", "backup": "FALSE"}},
+		{name: "bool strings 1/0", overrides: map[string]any{"create": "1", "backup": "0"}},
+		{name: "native bools", overrides: map[string]any{"create": true, "backup": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := p.Validate(withBase(tc.overrides)); err != nil {
+				t.Fatalf("Validate unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+var deleteArgSentinel = new(struct{})

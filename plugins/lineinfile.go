@@ -23,23 +23,75 @@ func (p *LineInFilePlugin) Name() string {
 	return "lineinfile"
 }
 
-func (p *LineInFilePlugin) Validate(args map[string]interface{}) error {
-	path, _ := config.GetStringArg(args, "path", "")
-	if path == "" {
-		return fmt.Errorf("path is required for lineinfile plugin")
-	}
+// lineInFileOptions 保存经校验的 lineinfile 参数。
+type lineInFileOptions struct {
+	path         string
+	line         string
+	regexp       string
+	state        string
+	insertafter  string
+	insertbefore string
+	owner        string
+	group        string
+	mode         string
+	create       bool
+	backup       bool
+}
 
-	state, _ := config.GetStringArg(args, "state", "present")
-	if state == "present" {
-		line, _ := config.GetStringArg(args, "line", "")
-		if line == "" {
-			return fmt.Errorf("line is required when state is present")
+// parseLineInFileArgs 统一校验参数；静态校验时允许未解析模板，执行时拒绝。
+func parseLineInFileArgs(args map[string]interface{}, allowTemplates bool) (lineInFileOptions, error) {
+	var opts lineInFileOptions
+	var err error
+
+	if opts.path, err = config.GetStringArg(args, "path", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.path == "" {
+		return lineInFileOptions{}, fmt.Errorf("path is required for lineinfile plugin")
+	}
+	if opts.line, err = config.GetStringArg(args, "line", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.regexp, err = config.GetStringArg(args, "regexp", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.state, err = config.GetStringArg(args, "state", "present"); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.state == "present" {
+		if opts.line == "" {
+			return lineInFileOptions{}, fmt.Errorf("line is required when state is present")
 		}
-	} else if state != "absent" {
-		return fmt.Errorf("invalid state '%s': must be present or absent", state)
+	} else if opts.state != "absent" && !(allowTemplates && strings.Contains(opts.state, "{{")) {
+		return lineInFileOptions{}, fmt.Errorf("invalid state: must be present or absent")
 	}
+	if opts.insertafter, err = config.GetStringArg(args, "insertafter", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.insertbefore, err = config.GetStringArg(args, "insertbefore", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.owner, err = config.GetStringArg(args, "owner", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.group, err = config.GetStringArg(args, "group", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.mode, err = config.GetStringArg(args, "mode", ""); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.create, err = parseBoolOption(args, "create", allowTemplates); err != nil {
+		return lineInFileOptions{}, err
+	}
+	if opts.backup, err = parseBoolOption(args, "backup", allowTemplates); err != nil {
+		return lineInFileOptions{}, err
+	}
+	return opts, nil
+}
 
-	return nil
+func (p *LineInFilePlugin) Validate(args map[string]interface{}) error {
+	_, err := parseLineInFileArgs(args, true)
+	return err
 }
 
 var _ plugin.WriteAwarePlugin = (*LineInFilePlugin)(nil)
@@ -52,24 +104,24 @@ func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnec
 func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
-	if err := p.Validate(args); err != nil {
+	opts, err := parseLineInFileArgs(args, false)
+	if err != nil {
 		return failed, writes, err
 	}
 	if err := ctx.Err(); err != nil {
 		return failed, writes, err
 	}
-	path, _ := config.GetStringArg(args, "path", "")
-	line, _ := config.GetStringArg(args, "line", "")
-	regexpStr, _ := config.GetStringArg(args, "regexp", "")
-	state, _ := config.GetStringArg(args, "state", "present")
-	insertafter, _ := config.GetStringArg(args, "insertafter", "")
-	insertbefore, _ := config.GetStringArg(args, "insertbefore", "")
-	owner, _ := config.GetStringArg(args, "owner", "")
-	group, _ := config.GetStringArg(args, "group", "")
-	mode, _ := config.GetStringArg(args, "mode", "")
-
-	create := getBoolFromArgs(args, "create", false)
-	backup := getBoolFromArgs(args, "backup", false)
+	path := opts.path
+	line := opts.line
+	regexpStr := opts.regexp
+	state := opts.state
+	insertafter := opts.insertafter
+	insertbefore := opts.insertbefore
+	owner := opts.owner
+	group := opts.group
+	mode := opts.mode
+	create := opts.create
+	backup := opts.backup
 
 	if _, local := plugin.LocalFromContext(ctx); local {
 		localPath, err := localTaskPath(ctx, path)
