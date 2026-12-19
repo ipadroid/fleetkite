@@ -31,6 +31,21 @@ type containerReplacement struct {
 	conn                              ServerConnection
 	binary, name, original, candidate string
 	running                           bool
+	writes                            WriteOutcome
+}
+
+// runMutation 执行会变更宿主机容器状态的命令，并按单次调用并集记录写入证据。
+// 仅在 session.Run 实际发起后记录：成功记 Applied，失败或中断记 Unconfirmed。
+func (r *containerReplacement) runMutation(cmd string) (string, string, error) {
+	out, stderr, attempted, err := runContainerCommandAttempt(r.ctx, r.conn, cmd)
+	if attempted {
+		if err == nil {
+			r.writes.Applied = true
+		} else {
+			r.writes.Unconfirmed = true
+		}
+	}
+	return out, stderr, err
 }
 
 func (r *containerReplacement) command(action string, args ...string) error {
@@ -38,7 +53,7 @@ func (r *containerReplacement) command(action string, args ...string) error {
 	for _, arg := range args {
 		cmd += " " + util.ShellEscape(arg)
 	}
-	_, _, err := runContainerCommand(r.ctx, r.conn, cmd)
+	_, _, err := r.runMutation(cmd)
 	return err
 }
 
@@ -92,7 +107,7 @@ func (r *containerReplacement) recreate(args containerArgs, previousImage string
 	token := r.token
 	temp := "fk-new-" + token
 	backup := "fk-old-" + token
-	out, _, err = runContainerCommand(r.ctx, r.conn, containerCreateCommand(binary, "create", temp, args))
+	out, _, err = r.runMutation(containerCreateCommand(binary, "create", temp, args))
 	if err != nil {
 		return failed, fmt.Errorf("create replacement %s: %w", temp, err)
 	}

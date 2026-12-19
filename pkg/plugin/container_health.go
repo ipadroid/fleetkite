@@ -35,14 +35,21 @@ func containerHealthInspectCommand(binary, id string) string {
 // 同时保留 stderr 输出与原始 *ssh.ExitError 错误类型。
 // 取消时仅关闭当前 session 而不关闭底层 SSH 连接，以便调用方继续执行回滚操作。
 func runContainerCommand(ctx context.Context, conn ServerConnection, cmd string) (string, string, error) {
+	out, stderr, _, err := runContainerCommandAttempt(ctx, conn, cmd)
+	return out, stderr, err
+}
+
+// runContainerCommandAttempt 与 runContainerCommand 行为一致，额外返回本次调用
+// 是否已实际进入 session.Run（用于区分写前失败与已尝试写入）。
+func runContainerCommandAttempt(ctx context.Context, conn ServerConnection, cmd string) (string, string, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if conn == nil {
-		return "", "", errors.New("container command connection is nil")
+		return "", "", false, errors.New("container command connection is nil")
 	}
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 
 	// A stalled channel open or a peer ignoring SSH Close must not defeat
@@ -67,7 +74,7 @@ func runContainerCommand(ctx context.Context, conn ServerConnection, cmd string)
 	}()
 	session, err := conn.NewSession()
 	if err != nil {
-		return "", "", errors.Join(ctx.Err(), err)
+		return "", "", false, errors.Join(ctx.Err(), err)
 	}
 	defer session.Close()
 
@@ -89,14 +96,14 @@ func runContainerCommand(ctx context.Context, conn ServerConnection, cmd string)
 	err = session.Run(cmd)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return stdout.String(), stderr.String(), fmt.Errorf("%w: %s", ctxErr, msg)
+			return stdout.String(), stderr.String(), true, fmt.Errorf("%w: %s", ctxErr, msg)
 		}
-		return stdout.String(), stderr.String(), ctxErr
+		return stdout.String(), stderr.String(), true, ctxErr
 	}
 	if err != nil && stderr.Len() != 0 {
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return stdout.String(), stderr.String(), err
+	return stdout.String(), stderr.String(), true, err
 }
 
 // waitHealthy 按完整容器 ID 轮询检查容器运行态与健康状态。

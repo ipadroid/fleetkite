@@ -21,5 +21,10 @@ func (p *PodmanPlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *PodmanPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	return plugin.CommonContainerExecute(ctx, conn, "podman", args)
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (p *PodmanPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
+	return plugin.CommonContainerExecuteWithWriteOutcome(ctx, conn, "podman", args)
 }

@@ -21,5 +21,10 @@ func (p *DockerPlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *DockerPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	return plugin.CommonContainerExecute(ctx, conn, "docker", args)
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (p *DockerPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
+	return plugin.CommonContainerExecuteWithWriteOutcome(ctx, conn, "docker", args)
 }

@@ -110,33 +110,40 @@ func containerCollectionTemplate(value interface{}) bool {
 
 // CommonContainerExecute handles core logic for both docker and podman.
 func CommonContainerExecute(ctx context.Context, conn ServerConnection, binary string, args map[string]interface{}) (Result, error) {
+	result, _, err := CommonContainerExecuteWithWriteOutcome(ctx, conn, binary, args)
+	return result, err
+}
+
+// CommonContainerExecuteWithWriteOutcome 执行 Docker/Podman 容器操作并返回本次调用的宿主机写入证据。
+func CommonContainerExecuteWithWriteOutcome(ctx context.Context, conn ServerConnection, binary string, args map[string]interface{}) (Result, WriteOutcome, error) {
+	var writes WriteOutcome
 	if IsCheckMode(ctx) {
-		return Result{Status: StatusSkipped, Msg: "[check mode] container mutation skipped"}, nil
+		return Result{Status: StatusSkipped, Msg: "[check mode] container mutation skipped"}, writes, nil
 	}
 	parsed, err := parseContainerArgs(args, false)
 	if err != nil {
-		return Result{Status: StatusFailed}, err
+		return Result{Status: StatusFailed}, writes, err
 	}
 
 	if conn == nil || (binary != "docker" && binary != "podman") {
-		return Result{Status: StatusFailed}, errors.New("invalid container connection or engine")
+		return Result{Status: StatusFailed}, writes, errors.New("invalid container connection or engine")
 	}
 	r := containerReplacement{ctx: ctx, conn: conn, binary: binary, name: parsed.name}
 	unlock, err := r.lock(ctx)
 	if err != nil {
-		return Result{Status: StatusFailed}, fmt.Errorf("container recovery lock: %w", err)
+		return Result{Status: StatusFailed}, r.writes, fmt.Errorf("container recovery lock: %w", err)
 	}
 	defer unlock()
 	recovered, err := r.recover()
 	if err != nil {
-		return Result{Status: StatusFailed}, fmt.Errorf("recover interrupted %s replacement for %s: %w", binary, parsed.name, err)
+		return Result{Status: StatusFailed}, r.writes, fmt.Errorf("recover interrupted %s replacement for %s: %w", binary, parsed.name, err)
 	}
 	result, err := r.apply(parsed)
 	if recovered && err == nil {
 		result.Status = StatusChanged
 		result.Msg = "reconciled interrupted replacement; " + result.Msg
 	}
-	return result, err
+	return result, r.writes, err
 }
 
 func (r *containerReplacement) apply(parsed containerArgs) (Result, error) {
@@ -169,7 +176,7 @@ func (r *containerReplacement) apply(parsed containerArgs) (Result, error) {
 			return Result{Status: StatusOk, Msg: "container already absent"}, nil
 		}
 		rmCmd := fmt.Sprintf("%s rm -f -- %s", binary, eName)
-		if _, _, err := runContainerCommand(r.ctx, r.conn, rmCmd); err != nil {
+		if _, _, err := r.runMutation(rmCmd); err != nil {
 			return Result{Status: StatusFailed}, fmt.Errorf("failed to remove: %w", err)
 		}
 		return Result{Status: StatusChanged, Msg: "container removed"}, nil
@@ -182,7 +189,7 @@ func (r *containerReplacement) apply(parsed containerArgs) (Result, error) {
 			return Result{Status: StatusOk, Msg: "already stopped"}, nil
 		}
 		stopCmd := fmt.Sprintf("%s stop -- %s", binary, eName)
-		if _, _, err := runContainerCommand(r.ctx, r.conn, stopCmd); err != nil {
+		if _, _, err := r.runMutation(stopCmd); err != nil {
 			return Result{Status: StatusFailed}, fmt.Errorf("stop failed: %w", err)
 		}
 		return Result{Status: StatusChanged, Msg: "container stopped"}, nil
@@ -193,14 +200,14 @@ func (r *containerReplacement) apply(parsed containerArgs) (Result, error) {
 		}
 		if !exists {
 			runCmd := containerCreateCommand(binary, "run -d", parsed.name, parsed)
-			if _, _, err := runContainerCommand(r.ctx, r.conn, runCmd); err != nil {
+			if _, _, err := r.runMutation(runCmd); err != nil {
 				return Result{Status: StatusFailed}, fmt.Errorf("run failed: %w", err)
 			}
 			return Result{Status: StatusChanged, Msg: fmt.Sprintf("container started with image %s", image)}, nil
 		}
 		if !isRunning {
 			startCmd := fmt.Sprintf("%s start -- %s", binary, eName)
-			if _, _, err := runContainerCommand(r.ctx, r.conn, startCmd); err != nil {
+			if _, _, err := r.runMutation(startCmd); err != nil {
 				return Result{Status: StatusFailed}, fmt.Errorf("start failed: %w", err)
 			}
 			return Result{Status: StatusChanged, Msg: "container started"}, nil
