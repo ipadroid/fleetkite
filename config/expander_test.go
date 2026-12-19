@@ -106,7 +106,7 @@ func TestResolveTargets_ReportsExactServerIndex(t *testing.T) {
 
 func TestExpandInventoryHosts_ValidationAndCompatibility(t *testing.T) {
 	t.Run("full range across octet boundary", func(t *testing.T) {
-		got, err := expandPlainIPRange("10.0.0.254-10.0.1.1")
+		got, err := expandInventoryHosts([]string{"10.0.0.254-10.0.1.1"})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -117,7 +117,7 @@ func TestExpandInventoryHosts_ValidationAndCompatibility(t *testing.T) {
 	})
 
 	t.Run("slash 16 boundary allowed", func(t *testing.T) {
-		got, err := expandPlainIPRange("10.0.0.0-10.0.255.255")
+		got, err := expandInventoryHosts([]string{"10.0.0.0-10.0.255.255"})
 		if err != nil {
 			t.Fatalf("unexpected error for /16: %v", err)
 		}
@@ -180,9 +180,9 @@ func TestExpandInventoryHosts_Errors(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := expandPlainIPRange(tc.in)
+			got, err := expandInventoryHosts([]string{tc.in})
 			if err == nil {
-				t.Fatalf("expandPlainIPRange(%q) succeeded with %d results, want error containing %q", tc.in, len(got), tc.wantContain)
+				t.Fatalf("expandInventoryHosts(%q) succeeded with %d results, want error containing %q", tc.in, len(got), tc.wantContain)
 			}
 			if !strings.Contains(err.Error(), tc.wantContain) {
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantContain)

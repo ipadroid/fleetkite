@@ -10,9 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -256,213 +254,91 @@ func ParseInventory(raw interface{}) (Inventory, error) {
 	return parseNewInventoryFormat(v)
 }
 
-// parseNewInventoryFormat parses the new Ansible-style inventory format
-func parseNewInventoryFormat(data map[string]interface{}) (Inventory, error) {
-	inventory := make(Inventory)
-
-	for groupName, groupData := range data {
-		groupMap, ok := groupData.(map[string]interface{})
-		if !ok {
-			return nil, fmt.Errorf("invalid group '%s': expected map, got %T", groupName, groupData)
+func parseNewInventoryFormat(data map[string]any) (Inventory, error) {
+	inventory := make(Inventory, len(data))
+	for _, name := range slices.Sorted(maps.Keys(data)) {
+		raw, ok := data[name].(map[string]any)
+		if !ok || strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf("%s must be a named group object", name)
 		}
-
-		ig := InventoryGroup{
-			Vars:     make(map[string]interface{}),
-			Hosts:    []string{},
-			HostVars: make(map[string]map[string]interface{}),
+		group, err := parseGroup(raw)
+		if err != nil {
+			return nil, fmt.Errorf("%s.%w", name, err)
 		}
-
-		// Parse vars if present
-		if varsData, hasVars := groupMap["vars"]; hasVars {
-			if vars, ok := varsData.(map[string]interface{}); ok {
-				for k, v := range vars {
-					ig.Vars[k] = v
-				}
-			}
-		}
-
-		// Parse hosts - can be []interface{} or []string
-		if hostsData, hasHosts := groupMap["hosts"]; hasHosts {
-			switch h := hostsData.(type) {
-			case []interface{}:
-				for _, host := range h {
-					switch hostVal := host.(type) {
-					case string:
-						// Simple string: "192.168.1.10"
-						ig.Hosts = append(ig.Hosts, hostVal)
-					case map[string]interface{}:
-						// Host with inline vars: {"192.168.1.10": {user: "admin"}}
-						for ip, hostVars := range hostVal {
-							ig.Hosts = append(ig.Hosts, ip)
-							if vars, ok := hostVars.(map[string]interface{}); ok {
-								ig.HostVars[ip] = vars
-							}
-						}
-					}
-				}
-			case []string:
-				ig.Hosts = append(ig.Hosts, h...)
-			case []map[string]interface{}:
-				// Host override format: [{ip: "x", vars: {password: "y"}}]
-				for _, hostDef := range h {
-					if ip, ok := hostDef["ip"].(string); ok {
-						ig.Hosts = append(ig.Hosts, ip)
-					}
-				}
-			}
-		}
-
-		inventory[groupName] = ig
+		inventory[name] = group
 	}
-
 	return inventory, nil
 }
 
-const maxInventoryRangeHosts = 65536 // 单个 IPv4 区间最多展开的地址数（保留 /16）
-
-var (
-	shortIPRangeRe = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+-\d+$`)
-	fullIPRangeRe  = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+-\d+\.\d+\.\d+\.\d+$`)
-)
-
-type ipRangeSpec struct {
-	start uint32
-	end   uint32
-}
-
-// ExpandInventoryHosts expands hosts in an inventory group, handling:
-// - Single IPs
-// - IP ranges with - separator (e.g., "192.168.1.10-255")
-// - Group references (returns as-is for later resolution)
-// 遇到非法区间时安全返回 nil，避免返回部分展开结果。
-func ExpandInventoryHosts(hosts []string) []string {
-	result, err := expandInventoryHosts(hosts)
-	if err != nil {
+func parseGroup(raw map[string]any) (InventoryGroup, error) {
+	group := InventoryGroup{Vars: make(map[string]any), HostVars: make(map[string]map[string]any)}
+	if raw["vars"] != nil {
+		vars, ok := raw["vars"].(map[string]any)
+		if !ok {
+			return InventoryGroup{}, fmt.Errorf("vars must be an object")
+		}
+		if err := applyInventoryAuth(&Server{}, vars); err != nil {
+			return InventoryGroup{}, fmt.Errorf("vars.%w", err)
+		}
+		maps.Copy(group.Vars, vars)
+	}
+	add := func(i int, name string, rawVars any) error {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("hosts[%d] requires a host or group name", i)
+		}
+		if rawVars != nil {
+			vars, ok := rawVars.(map[string]any)
+			if !ok {
+				return fmt.Errorf("hosts[%d].%s must be an object", i, name)
+			}
+			if err := applyInventoryAuth(&Server{}, vars); err != nil {
+				return fmt.Errorf("hosts[%d].%s.%w", i, name, err)
+			}
+			group.HostVars[name] = vars
+		}
+		group.Hosts = append(group.Hosts, name)
 		return nil
 	}
-	return result
-}
-
-func expandInventoryHosts(hosts []string) ([]string, error) {
-	// 先校验所有区间项，再进行内存分配与展开。
-	parsedRanges := make(map[int]ipRangeSpec)
-	for i, h := range hosts {
-		if isIPRange(h) {
-			spec, err := parseIPRange(h)
-			if err != nil {
-				return nil, fmt.Errorf("hosts[%d]: %w", i, err)
-			}
-			parsedRanges[i] = spec
-		}
-	}
-
-	var result []string
-	seen := make(map[string]bool)
-
-	for i, h := range hosts {
-		if spec, ok := parsedRanges[i]; ok {
-			for _, ip := range expandIPRangeSpec(spec) {
-				if !seen[ip] {
-					seen[ip] = true
-					result = append(result, ip)
+	switch hosts := raw["hosts"].(type) {
+	case nil:
+	case []any:
+		for i, item := range hosts {
+			switch h := item.(type) {
+			case string:
+				if err := add(i, h, nil); err != nil {
+					return InventoryGroup{}, err
 				}
+			case map[string]any:
+				if len(h) == 0 {
+					return InventoryGroup{}, fmt.Errorf("hosts[%d] must name a host", i)
+				}
+				for _, name := range slices.Sorted(maps.Keys(h)) {
+					if err := add(i, name, h[name]); err != nil {
+						return InventoryGroup{}, err
+					}
+				}
+			default:
+				return InventoryGroup{}, fmt.Errorf("hosts[%d] must be a string or host mapping", i)
 			}
-		} else {
-			// Single IP, hostname, IPv6, or group reference
-			if !seen[h] {
-				seen[h] = true
-				result = append(result, h)
+		}
+	case []string:
+		for i, name := range hosts {
+			if err := add(i, name, nil); err != nil {
+				return InventoryGroup{}, err
 			}
 		}
-	}
-
-	return result, nil
-}
-
-// isIPRange checks if a string is an IP range (contains - but not in group context)
-func isIPRange(s string) bool {
-	return strings.Contains(s, "-") && (shortIPRangeRe.MatchString(s) || fullIPRangeRe.MatchString(s))
-}
-
-func parseIPv4Octet(oct string) (uint32, error) {
-	if len(oct) == 0 || (len(oct) > 1 && oct[0] == '0') {
-		return 0, fmt.Errorf("invalid IPv4 octet %q", oct)
-	}
-	o, err := strconv.Atoi(oct)
-	if err != nil || o < 0 || o > 255 {
-		return 0, fmt.Errorf("invalid IPv4 octet %q", oct)
-	}
-	return uint32(o), nil
-}
-
-func parseIPv4Uint32(addr string) (uint32, error) {
-	octets := strings.Split(addr, ".")
-	if len(octets) != 4 {
-		return 0, fmt.Errorf("invalid IPv4 address %q", addr)
-	}
-	var val uint32
-	for _, oct := range octets {
-		o, err := parseIPv4Octet(oct)
-		if err != nil {
-			return 0, fmt.Errorf("invalid IPv4 address %q: %w", addr, err)
+	case []map[string]any:
+		// Preserve ParseInventory's typed Go input form, including its per-host vars.
+		for i, h := range hosts {
+			name, _ := h["ip"].(string)
+			if err := add(i, name, h["vars"]); err != nil {
+				return InventoryGroup{}, err
+			}
 		}
-		val = (val << 8) | o
+	default:
+		return InventoryGroup{}, fmt.Errorf("hosts must be a list")
 	}
-	return val, nil
-}
-
-func parseIPRange(ipRange string) (ipRangeSpec, error) {
-	parts := strings.Split(ipRange, "-")
-	if len(parts) != 2 {
-		return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q", ipRange)
-	}
-
-	startAddr, err := parseIPv4Uint32(parts[0])
-	if err != nil {
-		return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q: %w", ipRange, err)
-	}
-
-	var endAddr uint32
-	if strings.Contains(parts[1], ".") {
-		endAddr, err = parseIPv4Uint32(parts[1])
-		if err != nil {
-			return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q: %w", ipRange, err)
-		}
-	} else {
-		endOctet, err := parseIPv4Octet(parts[1])
-		if err != nil {
-			return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q: %w", ipRange, err)
-		}
-		endAddr = (startAddr & 0xffffff00) | endOctet
-	}
-
-	if startAddr > endAddr {
-		return ipRangeSpec{}, fmt.Errorf("reversed IPv4 range %q", ipRange)
-	}
-	if uint64(endAddr)-uint64(startAddr) >= maxInventoryRangeHosts {
-		return ipRangeSpec{}, fmt.Errorf("IPv4 range %q exceeds maximum of %d hosts", ipRange, maxInventoryRangeHosts)
-	}
-	return ipRangeSpec{start: startAddr, end: endAddr}, nil
-}
-
-func expandIPRangeSpec(spec ipRangeSpec) []string {
-	diff := uint64(spec.end) - uint64(spec.start)
-	results := make([]string, 0, int(diff)+1)
-	for i := uint64(0); i <= diff; i++ {
-		addr := uint32(uint64(spec.start) + i)
-		results = append(results, fmt.Sprintf("%d.%d.%d.%d",
-			addr>>24, (addr>>16)&0xff, (addr>>8)&0xff, addr&0xff))
-	}
-	return results
-}
-
-// expandPlainIPRange expands IP range like "192.168.1.10-15" to individual IPs
-func expandPlainIPRange(ipRange string) ([]string, error) {
-	spec, err := parseIPRange(ipRange)
-	if err != nil {
-		return nil, err
-	}
-	return expandIPRangeSpec(spec), nil
+	return group, nil
 }
 
 // ResolveServersFromInventory resolves group membership and inventory defaults.
@@ -522,25 +398,50 @@ func (c *Config) ResolveServersFromInventory() error {
 		}
 	}
 
+	// Merge each group's file once. Within the combined layer, concrete
+	// connection fields (port, user, ...) take precedence over default_*.
+	layers := make(map[string]map[string]any, len(groupNames))
+	for _, group := range groupNames {
+		if group == "all" || len(groupMembers[group]) == 0 {
+			continue
+		}
+		layer := c.Inventory[group].Vars
+		if file := c.groupVarsFiles[group]; len(file) > 0 {
+			if err := applyInventoryAuth(&Server{}, file); err != nil {
+				return fmt.Errorf("group_vars.%s.%w", group, err)
+			}
+			combined := make(map[string]any, len(layer)+len(file))
+			maps.Copy(combined, layer)
+			maps.Copy(combined, file)
+			layer = combined
+		}
+		layers[group] = layer
+	}
 	all := c.Inventory["all"]
-	c.Servers = make([]Server, 0, len(memberships))
+	servers := make([]Server, 0, len(memberships))
 	for _, host := range slices.Sorted(maps.Keys(memberships)) {
 		groups := memberships[host]
 		server := Server{IP: host, Groups: groups, Vars: make(map[string]any), inventoryVarsResolved: true}
-		apply := func(layer map[string]any) {
+		apply := func(layer map[string]any, scope, name string) error {
+			if len(layer) == 0 {
+				return nil
+			}
+			if err := applyInventoryAuth(&server, layer); err != nil {
+				return fmt.Errorf("%s.%s.%w", scope, name, err)
+			}
 			maps.Copy(server.Vars, layer)
-			applyInventoryAuth(&server, layer)
+			return nil
 		}
-		apply(all.Vars)
-		apply(c.groupVarsFiles["all"])
+		if err := apply(all.Vars, "inventory.all", "vars"); err != nil {
+			return err
+		}
+		if err := apply(c.groupVarsFiles["all"], "group_vars", "all"); err != nil {
+			return err
+		}
 		groupValues := make(map[string]any)
 		groupSources := make(map[string]string)
 		for _, group := range groups {
-			layer := maps.Clone(c.Inventory[group].Vars)
-			if layer == nil {
-				layer = make(map[string]any)
-			}
-			maps.Copy(layer, c.groupVarsFiles[group])
+			layer := layers[group]
 			for _, key := range slices.Sorted(maps.Keys(layer)) {
 				value := layer[key]
 				if previous, ok := groupSources[key]; ok && !reflect.DeepEqual(groupValues[key], value) {
@@ -550,22 +451,32 @@ func (c *Config) ResolveServersFromInventory() error {
 				}
 				groupValues[key], groupSources[key] = value, group
 			}
-			apply(layer)
+			if err := apply(layer, "inventory."+group, "vars"); err != nil {
+				return err
+			}
 		}
-		apply(c.hostVarsFiles[host])
-		apply(all.HostVars[host])
+		if err := apply(c.hostVarsFiles[host], "host_vars", host); err != nil {
+			return err
+		}
+		if err := apply(all.HostVars[host], "inventory.all.hosts", host); err != nil {
+			return err
+		}
 		for _, group := range groups {
-			apply(c.Inventory[group].HostVars[host])
+			if err := apply(c.Inventory[group].HostVars[host], "inventory."+group+".hosts", host); err != nil {
+				return err
+			}
 		}
 		if len(groups) == 0 {
 			server.Groups = []string{"all"}
 		}
-		c.Servers = append(c.Servers, server)
+		servers = append(servers, server)
 	}
+	c.Servers = servers
 	return nil
 }
 
-func applyInventoryAuth(server *Server, layer map[string]any) {
+func applyInventoryAuth(server *Server, layer map[string]any) error {
+	f := inputFields{data: layer}
 	for _, field := range []struct {
 		key   string
 		value *string
@@ -577,18 +488,20 @@ func applyInventoryAuth(server *Server, layer map[string]any) {
 		{"default_key_passphrase", &server.KeyPassphrase}, {"key_passphrase", &server.KeyPassphrase},
 		{"default_root_password", &server.RootPassword}, {"root_password", &server.RootPassword},
 	} {
-		if value, ok := layer[field.key].(string); ok && value != "" {
+		if value := f.text(field.key); value != "" {
 			*field.value = value
 		}
 	}
-	if agent, ok := layer["use_ssh_agent"].(bool); ok {
-		server.UseSSHAgent = &agent
+	if agent := f.optionalFlag("use_ssh_agent"); agent != nil {
+		server.UseSSHAgent = agent
 	}
 	for _, key := range []string{"default_port", "port"} {
-		if value, ok := layer[key].(int); ok && value != 0 {
-			server.Port = value
+		if v := f.port(key); v != 0 {
+			server.Port = v
 		}
 	}
+	f.fail(ValidateConnection(ReadConnection(layer)))
+	return f.err
 }
 
 // GetGroupVars returns the merged variables for a given group name

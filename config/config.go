@@ -1,9 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -272,27 +275,58 @@ func ParseInlineDocument(text string) (*Config, error) {
 	return cfg, nil
 }
 
+// Keep integer precision and reject floating-point controls like 22.0 even
+// when reformatting the value would remove its decimal point.
+func normalizeJSONNumbers(raw any) (any, error) {
+	var err error
+	switch v := raw.(type) {
+	case json.Number:
+		if n, e := strconv.Atoi(v.String()); e == nil {
+			return n, nil
+		}
+		n, e := v.Float64()
+		if e != nil {
+			return nil, fmt.Errorf("JSON number outside supported range")
+		}
+		return n, nil
+	case []any:
+		for i, item := range v {
+			v[i], err = normalizeJSONNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+		}
+	case map[string]any:
+		for key, item := range v {
+			v[key], err = normalizeJSONNumbers(item)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return raw, nil
+}
+
 func parseConfigDocument(data []byte, isJSON bool) (*Config, error) {
 	// First unmarshal into a generic map to avoid type mismatch issues,
 	// especially for inventory which has different formats
 	var root interface{}
 	if isJSON {
-		if err := json.Unmarshal(data, &root); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		if err := decoder.Decode(&root); err != nil {
 			return nil, err
 		}
-		// Normalize JSON numbers into Go integers where possible. YAML already
-		// preserves scalar types and must keep explicit floats such as 1.0.
-		normalized, err := yaml.Marshal(root)
+		if decoder.Decode(new(any)) != io.EOF {
+			return nil, fmt.Errorf("unexpected data after JSON document")
+		}
+		var err error
+		root, err = normalizeJSONNumbers(root)
 		if err != nil {
 			return nil, err
 		}
-		if err := yaml.Unmarshal(normalized, &root); err != nil {
-			return nil, err
-		}
-	} else {
-		if err := yaml.Unmarshal(data, &root); err != nil {
-			return nil, err
-		}
+	} else if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, err
 	}
 	if plays, ok := root.([]interface{}); ok {
 		root = map[string]interface{}{"plays": plays}
@@ -302,12 +336,24 @@ func parseConfigDocument(data []byte, isJSON bool) (*Config, error) {
 		return nil, fmt.Errorf("configuration must be an object or a play list")
 	}
 
-	// Now manually extract and convert fields to avoid type issues
-	cfg := &Config{}
+	return parseConfigRoot(rawData)
+}
 
-	// Extract simple fields
-	if v, ok := rawData["concurrency"].(int); ok {
-		cfg.Concurrency = v
+// LoadConfigFromMap processes a freshly decoded YAML document without a second
+// serialization pass. The caller transfers ownership of the input maps.
+func LoadConfigFromMap(root map[string]any, base, roleWorkspace string) (*Config, error) {
+	cfg, err := parseConfigRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	return processConfig(cfg, base, roleWorkspace)
+}
+
+func parseConfigRoot(rawData map[string]any) (*Config, error) {
+	f := inputFields{data: rawData}
+	cfg := &Config{Concurrency: field[int](&f, "concurrency")}
+	if f.err != nil {
+		return nil, f.err
 	}
 	if raw, exists := rawData["gather_facts"]; exists && raw != nil {
 		b, ok := raw.(bool)
@@ -317,27 +363,16 @@ func parseConfigDocument(data []byte, isJSON bool) (*Config, error) {
 		cfg.GatherFacts = &b
 	}
 
-	// Handle Global config
-	if globalData, ok := rawData["global"].(map[string]interface{}); ok {
-		cfg.Global = parseGlobalConfig(globalData)
-		if raw, ok := globalData["proxy_jump"]; ok {
-			jumps, err := parseSSHJumps(raw)
-			if err != nil {
-				return nil, fmt.Errorf("global.%w", err)
-			}
-			cfg.Global.ProxyJump = jumps
-		}
-	}
-
 	if err := parseExecutionLists(rawData, &cfg.Tasks, &cfg.Handlers, &cfg.Roles); err != nil {
 		return nil, err
 	}
 
-	// Handle GlobalVars
-	if varsData, ok := rawData["vars"].(map[string]interface{}); ok {
-		cfg.GlobalVars = varsData
+	if rawData["vars"] != nil {
+		cfg.GlobalVars = maps.Clone(field[map[string]any](&f, "vars"))
+		if f.err != nil {
+			return nil, f.err
+		}
 	}
-
 	plays, err := parseObjects("plays", rawData["plays"], parsePlay)
 	if err != nil {
 		return nil, err
@@ -357,138 +392,28 @@ func ResolveTargetInventory(raw map[string]interface{}) (*Config, error) {
 	if err := parseTargetInventory(cfg, raw); err != nil {
 		return nil, err
 	}
+	plays, err := parseObjects("plays", raw["plays"], parsePlayTarget)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Plays = plays
 	if err := cfg.resolveTargets(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
-func parseTargetInventory(cfg *Config, rawData map[string]interface{}) error {
-	// Handle Servers
-	if serversData, ok := rawData["servers"].([]interface{}); ok {
-		for _, s := range serversData {
-			if serverMap, ok := s.(map[string]interface{}); ok {
-				server := parseServer(serverMap)
-				if raw, ok := serverMap["proxy_jump"]; ok {
-					jumps, err := parseSSHJumps(raw)
-					if err != nil {
-						return fmt.Errorf("servers[%d].%w", len(cfg.Servers), err)
-					}
-					server.ProxyJump = &jumps
-				}
-				cfg.Servers = append(cfg.Servers, server)
-			}
-		}
-	}
-
-	// Handle Inventory
-	if invData, ok := rawData["inventory"]; ok {
-		parsedInv, err := ParseInventory(invData)
-		if err != nil {
-			return fmt.Errorf("failed to parse inventory: %w", err)
-		}
-		cfg.Inventory = parsedInv
-	}
-
-	return nil
-}
-
-func parseGlobalConfig(data map[string]interface{}) GlobalConfig {
-	global := GlobalConfig{}
-	raw, _ := json.Marshal(data)
-	_ = json.Unmarshal(raw, &global)
-
-	if v, ok := data["default_port"].(int); ok {
-		global.DefaultPort = v
-	}
-	if v, ok := data["default_user"].(string); ok {
-		global.DefaultUser = v
-	}
-	if v, ok := data["default_password"].(string); ok {
-		global.DefaultPassword = v
-	}
-	if v, ok := data["default_key_path"].(string); ok {
-		global.DefaultKeyPath = v
-	}
-	if v, ok := data["default_root_password"].(string); ok {
-		global.DefaultRootPassword = v
-	}
-	if v, ok := data["log_file"].(string); ok {
-		global.LogFile = v
-	}
-	if v, ok := data["log_level"].(string); ok {
-		global.LogLevel = v
-	}
-	if v, ok := data["max_log_size"].(int64); ok {
-		global.MaxLogSize = v
-	}
-	if v, ok := data["max_log_files"].(int); ok {
-		global.MaxLogFiles = v
-	}
-	if v, ok := data["become"].(bool); ok {
-		global.Become = v
-	}
-	if v, ok := data["become_method"].(string); ok {
-		global.BecomeMethod = v
-	}
-	if v, ok := data["become_user"].(string); ok {
-		global.BecomeUser = v
-	}
-	if v, ok := data["become_password"].(string); ok {
-		global.BecomePassword = v
-	}
-	if v, ok := data["strict_host_key_check"].(bool); ok {
-		global.StrictHostKeyCheck = &v
-	}
-	if v, ok := data["known_hosts_path"].(string); ok {
-		global.KnownHostsPath = v
-	}
-
-	return global
-}
-
-func parseServer(data map[string]interface{}) Server {
-	server := Server{Connection: ReadConnection(data)}
-	if v, ok := data["vars"].(map[string]interface{}); ok {
-		server.Vars = v
-	}
-	if v, ok := data["groups"].([]interface{}); ok {
-		for _, g := range v {
-			if name, ok := g.(string); ok {
-				server.Groups = append(server.Groups, name)
-			}
-		}
-	}
-
-	if v, ok := data["ip"].(string); ok {
-		server.IP = v
-	}
-	if v, ok := data["port"].(int); ok {
-		server.Port = v
-	}
-	if v, ok := data["user"].(string); ok {
-		server.User = v
-	}
-	if v, ok := data["password"].(string); ok {
-		server.Password = v
-	}
-	if v, ok := data["key_path"].(string); ok {
-		server.KeyPath = v
-	}
-	if v, ok := data["root_password"].(string); ok {
-		server.RootPassword = v
-	}
-	server.ExplicitSSHAuth, _ = data["explicit_ssh_auth"].(bool)
-	server.KeyPassphrase, _ = data["key_passphrase"].(string)
-	if agent, ok := data["use_ssh_agent"].(bool); ok {
-		server.UseSSHAgent = &agent
-	}
-
-	return server
+func parsePlayTarget(data map[string]any) (Play, error) {
+	f := inputFields{data: data}
+	play := Play{Hosts: f.text("hosts"), Connection: ReadConnection(data)}
+	return play, f.err
 }
 
 func parsePlay(data map[string]interface{}) (Play, error) {
-	play := Play{Connection: ReadConnection(data)}
+	play, err := parsePlayTarget(data)
+	if err != nil {
+		return Play{}, err
+	}
 	play.Serial = data["serial"]
 
 	if raw, exists := data["gather_facts"]; exists && raw != nil {
@@ -498,14 +423,13 @@ func parsePlay(data map[string]interface{}) (Play, error) {
 		}
 		play.GatherFacts = &b
 	}
-	if v, ok := data["name"].(string); ok {
-		play.Name = v
+	f := inputFields{data: data}
+	play.Name = f.text("name")
+	if data["vars"] != nil {
+		play.Vars = field[map[string]any](&f, "vars")
 	}
-	if v, ok := data["hosts"].(string); ok {
-		play.Hosts = v
-	}
-	if v, ok := data["vars"].(map[string]interface{}); ok {
-		play.Vars = v
+	if f.err != nil {
+		return Play{}, f.err
 	}
 	if err := parseExecutionLists(data, &play.Tasks, &play.Handlers, &play.Roles); err != nil {
 		return Play{}, err

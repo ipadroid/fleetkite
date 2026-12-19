@@ -1,9 +1,12 @@
 package config
 
 import (
+	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -24,7 +27,7 @@ func expandIPRange(ip string) ([]string, error) {
 }
 
 func validateBracketRanges(ip string) error {
-	matches := bracketRangeRe.FindAllStringSubmatchIndex(ip, -1)
+	matches := bracketRangeRe.FindAllStringSubmatchIndex(ip, maxIPRangeDepth+1)
 	if len(matches) == 0 {
 		return nil
 	}
@@ -109,4 +112,74 @@ func expandIPRangeRecursive(ip string, depth int, total *int, maxDepth, maxTotal
 		}
 	}
 	return results, nil
+}
+
+const maxInventoryRangeHosts = 1 << 16
+
+var inventoryRange = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+-\d+(?:\.\d+\.\d+\.\d+)?$`)
+
+// ExpandInventoryHosts preserves first occurrence order. Invalid input never
+// yields a partial list. Configuration loading uses the error-returning form.
+func ExpandInventoryHosts(hosts []string) []string {
+	result, _ := expandInventoryHosts(hosts)
+	return result
+}
+
+type ipRangeSpec struct{ start, end netip.Addr }
+
+func parseIPRange(raw string) (ipRangeSpec, error) {
+	left, right, _ := strings.Cut(raw, "-")
+	if !strings.Contains(right, ".") {
+		right = left[:strings.LastIndexByte(left, '.')+1] + right
+	}
+	start, err := netip.ParseAddr(left)
+	end, endErr := netip.ParseAddr(right)
+	if err != nil || endErr != nil || !start.Is4() || !end.Is4() {
+		return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q", raw)
+	}
+	if end.Less(start) {
+		return ipRangeSpec{}, fmt.Errorf("reversed IPv4 range %q", raw)
+	}
+	first, last := start.As4(), end.As4()
+	if binary.BigEndian.Uint32(last[:])-binary.BigEndian.Uint32(first[:]) >= maxInventoryRangeHosts {
+		return ipRangeSpec{}, fmt.Errorf("IPv4 range %q exceeds maximum of %d hosts", raw, maxInventoryRangeHosts)
+	}
+	return ipRangeSpec{start, end}, nil
+}
+
+func expandInventoryHosts(hosts []string) ([]string, error) {
+	// Check every range before allocating addresses for the group.
+	ranges := make(map[int]ipRangeSpec)
+	for i, h := range hosts {
+		if !inventoryRange.MatchString(h) {
+			continue
+		}
+		span, err := parseIPRange(h)
+		if err != nil {
+			return nil, fmt.Errorf("hosts[%d]: %w", i, err)
+		}
+		ranges[i] = span
+	}
+	var result []string
+	seen := make(map[string]bool)
+	add := func(host string) {
+		if !seen[host] {
+			seen[host] = true
+			result = append(result, host)
+		}
+	}
+	for i, h := range hosts {
+		span, ok := ranges[i]
+		if !ok {
+			add(h)
+			continue
+		}
+		for addr := span.start; ; addr = addr.Next() {
+			add(addr.String())
+			if addr == span.end {
+				break
+			}
+		}
+	}
+	return result, nil
 }

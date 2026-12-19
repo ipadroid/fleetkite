@@ -434,9 +434,15 @@ func (r *ExecutionRunner) projectConfigRoot(project *store.Project, defaults *st
 	}
 	global, ok := root["global"].(map[string]interface{})
 	if !ok {
+		if _, exists := root["global"]; exists {
+			return nil, fmt.Errorf("%w: global must be an object", ErrInvalidConfig)
+		}
 		global = make(map[string]interface{})
 	}
-	fallback := map[string]interface{}{"default_port": defaults.DefaultPort, "default_user": defaults.DefaultUser, "default_password": defaults.DefaultPassword, "default_key_path": defaults.DefaultKeyPath, "become": defaults.DefaultBecome, "become_method": defaults.DefaultBecomeMethod, "become_user": defaults.DefaultBecomeUser, "log_level": defaults.LogLevel, "log_file": defaults.LogFile}
+	fallback := map[string]interface{}{"default_user": defaults.DefaultUser, "default_password": defaults.DefaultPassword, "default_key_path": defaults.DefaultKeyPath, "become": defaults.DefaultBecome, "become_method": defaults.DefaultBecomeMethod, "become_user": defaults.DefaultBecomeUser, "log_level": defaults.LogLevel, "log_file": defaults.LogFile}
+	if defaults.DefaultPort != 0 {
+		fallback["default_port"] = defaults.DefaultPort
+	}
 	for key, value := range fallback {
 		if _, exists := global[key]; !exists {
 			global[key] = value
@@ -451,11 +457,8 @@ func (r *ExecutionRunner) projectConfigRoot(project *store.Project, defaults *st
 
 // loadProjectConfig reports whether the project uses the desktop asset inventory.
 func (r *ExecutionRunner) loadProjectConfig(root map[string]interface{}, base, roleWorkspace string) (*config.Config, bool, error) {
-	data, err := yaml.Marshal(root)
-	if err != nil {
-		return nil, false, err
-	}
-	cfg, err := config.LoadConfigWithRoleWorkspace(string(data), base, roleWorkspace)
+	// Re-encoding through YAML would silently turn a value like 22.0 into an integer.
+	cfg, err := config.LoadConfigFromMap(root, base, roleWorkspace)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}

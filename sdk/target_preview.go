@@ -44,12 +44,11 @@ func (a *FleetKite) PreviewProjectTargets(projectID int64, playIndex int, draft 
 	}
 
 	result.Pattern = "all"
-	if plays, ok := root["plays"].([]interface{}); ok {
+	if plays := cfg.Plays; len(plays) > 0 {
 		if playIndex < 0 || playIndex >= len(plays) {
 			return result, fmt.Errorf("play %d not found", playIndex+1)
 		}
-		play, _ := plays[playIndex].(map[string]interface{})
-		result.Pattern, _ = play["hosts"].(string)
+		result.Pattern = plays[playIndex].Hosts
 	}
 
 	names := make(map[string]struct{})

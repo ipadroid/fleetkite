@@ -87,10 +87,12 @@ func readTaskControl[T bool | int](task *Task, data map[string]any, key string) 
 	return value, ok
 }
 
+const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
+
 func parseTaskTimeout(raw any) (string, bool) {
 	switch value := raw.(type) {
 	case int:
-		if value > 0 && int64(value) <= math.MaxInt64/int64(time.Second) {
+		if value > 0 && int64(value) <= maxDurationSeconds {
 			return (time.Duration(value) * time.Second).String(), false
 		}
 	case string:
@@ -136,7 +138,6 @@ func (task Task) validateExecutionControls() error {
 	if len(task.Block) > 0 && task.Loop != nil {
 		return fmt.Errorf("task %q: loop is not supported on a block", task.Name)
 	}
-	const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
 	// Non-positive retry delays retain the existing five-second default.
 	if int64(task.Delay) > maxDurationSeconds {
 		return fmt.Errorf("task %q: delay exceeds the supported duration range", task.Name)
