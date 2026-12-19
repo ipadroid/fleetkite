@@ -136,3 +136,48 @@ func TestDynamicallyIncludedTaskRejectsNonShellAsync(t *testing.T) {
 		t.Fatalf("got %v, want set_fact async rejection", err)
 	}
 }
+
+func TestControlTaskOutcomes(t *testing.T) {
+	base := t.TempDir()
+	writeTestFile(t, filepath.Join(base, "vars.yml"), "value: loaded\n")
+	writeTestFile(t, filepath.Join(base, "tasks.yml"), "- {name: leaf, type: debug, args: {msg: ok}}\n")
+	writeTestFile(t, filepath.Join(base, "roles", "sample", "tasks", "main.yml"), "- {type: set_fact, args: {from_role: true}}\n")
+	cfg, err := config.LoadConfigWithBase(`
+servers: [{ip: local, connection: local}]
+plays:
+  - hosts: all
+    gather_facts: false
+    tasks:
+      - {name: vars, type: include_vars, args: {file: vars.yml}}
+      - {name: tasks, type: include_tasks, args: {file: tasks.yml}}
+      - {name: loop, type: include_tasks, loop: [a], args: {file: tasks.yml}}
+      - {name: role, type: include_role, args: {name: sample}}
+      - {name: skip, type: include_tasks, when: false, args: {file: missing.yml}}
+      - {name: ignored, type: include_role, ignore_errors: true, args: {name: missing}}
+      - name: group
+        block:
+          - {name: check, type: assert, args: {that: 'from_role && value == "loaded"'}}
+`, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := NewTaskRunner(cfg, time.Second, logger.NewDiscardLogger(), 1, nil)
+	statuses := map[string]string{}
+	tr.SetProgressEventCallback(func(e ProgressEvent) {
+		if e.Type == eventTaskEnd {
+			statuses[e.Task] = e.Status
+		}
+	})
+	if err := tr.Run(); err != nil {
+		t.Fatalf("%v: %+v", err, tr.Summary())
+	}
+	for _, name := range []string{"vars", "tasks", "loop", "role", "group", "check"} {
+		if statuses[name] != plugin.StatusOk {
+			t.Errorf("%s = %s, want ok", name, statuses[name])
+		}
+	}
+	want := TaskCounts{OK: 8, Changed: 1, Skipped: 1, Failed: 1}
+	if got := tr.Summary().Tasks; got != want || statuses["skip"] != plugin.StatusSkipped || statuses["ignored"] != plugin.StatusFailed || tr.Summary().SuccessServers != 1 {
+		t.Fatalf("outcomes=%+v events=%v", got, statuses)
+	}
+}

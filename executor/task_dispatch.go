@@ -165,23 +165,32 @@ func (tr *TaskRunner) executeTaskControls(ctx context.Context, sshClient *util.S
 	return tr.executeTaskUnit(ctx, sshClient, server, task, vs, notifiedHandlers, -1)
 }
 
+// A completed control task has its own outcome. Child changes and failures
+// are counted by the children and never trigger parent compensation.
+func controlTaskResult(err error) (*plugin.Result, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &plugin.Result{Status: plugin.StatusOk}, nil
+}
+
 func (tr *TaskRunner) executeTaskUnit(ctx context.Context, client *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, handlers map[string]bool, loopIndex int) (*plugin.Result, error) {
 	switch {
 	case len(task.Block) > 0:
-		return nil, tr.executeBlockContext(ctx, client, server, task, vs, handlers)
+		return controlTaskResult(tr.executeBlockContext(ctx, client, server, task, vs, handlers))
 	case task.Type == "include_vars":
-		return nil, tr.executeIncludeVars(task, vs)
+		return controlTaskResult(tr.executeIncludeVars(task, vs))
 	case task.Type == "include_tasks":
-		return nil, tr.executeIncludeTasksContext(ctx, client, server, task, vs, handlers, loopIndex)
+		return controlTaskResult(tr.executeIncludeTasksContext(ctx, client, server, task, vs, handlers, loopIndex))
 	case task.Type == "include_role" && task.Async > 0:
 		return nil, fmt.Errorf("include_role does not support async")
 	case task.Type == "include_role":
 		err := tr.executeIncludeRoleContext(ctx, client, server, task, vs, handlers, loopIndex)
 		if err != nil && task.IgnoreErrors && ctx.Err() == nil {
 			tr.logger.Warnf("  [warn] %s: %s (ignored)", task.Type, err.Error())
-			return nil, nil
+			return &plugin.Result{Status: plugin.StatusFailed}, nil
 		}
-		return nil, err
+		return controlTaskResult(err)
 	}
 	if task.DelegateTo != "" {
 		task.DelegateTo = plugin.RenderString(task.DelegateTo, vs.VariablesFor(task.DelegateTo))
