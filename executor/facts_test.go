@@ -17,9 +17,9 @@ func TestPlayHostvarsIsolation(t *testing.T) {
 	third := config.Server{IP: second.IP, User: "ops", Port: 2222, Connection: "local"}
 	value := map[string]any{"samples": []any{map[string]any{"label": "cached"}}}
 	tr := &TaskRunner{
-		config: &config.Config{Servers: []config.Server{first, second, third}},
-		logger: logger.NewDiscardLogger(),
-		facts:  &hostFacts{values: map[string]map[string]any{serverKey(first): {"details": value}}},
+		config:   &config.Config{Servers: []config.Server{first, second, third}},
+		logger:   logger.NewDiscardLogger(),
+		runState: runState{facts: &hostFacts{values: map[string]map[string]any{serverKey(first): {"details": value}}}},
 	}
 	ctx := context.WithValue(t.Context(), playFactsKey{}, tr.snapshotFacts())
 	start := func(server config.Server) map[string]any {
@@ -72,9 +72,9 @@ func TestPlayHostvarsRedactsSecretsRegisteredAfterSnapshot(t *testing.T) {
 		},
 	}}
 	tr := &TaskRunner{
-		config: &config.Config{Servers: []config.Server{server}},
-		logger: logger.NewDiscardLogger(),
-		facts:  &hostFacts{},
+		config:   &config.Config{Servers: []config.Server{server}},
+		logger:   logger.NewDiscardLogger(),
+		runState: runState{facts: &hostFacts{}},
 	}
 	ctx := context.WithValue(t.Context(), playFactsKey{}, tr.snapshotFacts())
 	tr.logger.AddSecrets("late-log-fixture")

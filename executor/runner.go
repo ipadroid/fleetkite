@@ -2,6 +2,7 @@ package executor
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"time"
 
 	"github.com/ipadroid/fleetkite/config"
@@ -10,22 +11,30 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 )
 
-// TaskRunner executes tasks on servers
+// runState is reset as a unit, including when preflight or a callback fails.
+// A no_log child copies the handles and can disable counts independently.
+type runState struct {
+	extensions *extension.PluginResolver
+	builtins   map[string]plugin.Plugin
+	semaphore  chan struct{}
+	facts      *hostFacts
+	connPool   *SSHConnectionPool
+	counts     *taskOutcomeAccumulator
+}
+
+// TaskRunner executes tasks on servers. Configure it between runs.
 type TaskRunner struct {
-	extensions      *extension.PluginResolver
+	runState
+	running         *atomic.Bool // shared by shallow copies, including no_log children
 	config          *config.Config
 	timeout         time.Duration
 	taskTimeout     time.Duration
 	logger          *logger.Logger
 	maxConcurrency  int
-	semaphore       chan struct{}
 	taskTags        config.TaskTags
-	facts           *hostFacts
-	connPool        *SSHConnectionPool // Persistent SSH connections
-	jsonSummaryPath string             // Path to save JSON summary
+	jsonSummaryPath string // Path to save JSON summary
 	htmlReportPath  string
 	summary         ExecutionSummaryJSON
-	counts          *taskOutcomeAccumulator
 	historyFile     string                // Path to save execution history
 	progressEventCb ProgressEventCallback // Rich event callback
 	checkMode       bool                  // Dry-run check mode
@@ -61,6 +70,7 @@ func NewTaskRunner(cfg *config.Config, timeout time.Duration, logger *logger.Log
 	}
 
 	tr := &TaskRunner{
+		running:        new(atomic.Bool),
 		config:         cfg,
 		timeout:        timeout,
 		logger:         logger,

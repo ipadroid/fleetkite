@@ -123,7 +123,7 @@ func benchmarkPlayScheduling(b *testing.B, cfg *config.Config, expectedOK int, s
 func BenchmarkHostvarsPreparation(b *testing.B) {
 	for _, size := range []int{16, 64} {
 		cfg := &config.Config{Servers: schedulingInventory(size)}
-		tr := &TaskRunner{config: cfg, logger: logger.NewDiscardLogger(), facts: &hostFacts{}}
+		tr := &TaskRunner{config: cfg, logger: logger.NewDiscardLogger(), runState: runState{facts: &hostFacts{}}}
 		for i, server := range cfg.Servers {
 			cfg.Servers[i] = cfg.GetEffectiveServer(server)
 		}

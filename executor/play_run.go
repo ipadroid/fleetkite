@@ -37,6 +37,9 @@ func (e *hostConnectionError) Unwrap() error { return e.err }
 
 var errNoExecutionTargets = errors.New("no play matched an execution target")
 
+// ErrRunnerBusy signals overlapping calls on the same runner.
+var ErrRunnerBusy = errors.New("task runner is already running")
+
 // Run executes all plays on matching servers
 func (tr *TaskRunner) Run() error {
 	return tr.RunWithContext(context.Background())
@@ -45,17 +48,20 @@ func (tr *TaskRunner) Run() error {
 // RunWithContext executes all plays with support for context cancellation and event progress reporting.
 // Calls on the same runner must be sequential.
 func (tr *TaskRunner) RunWithContext(ctx context.Context) (runErr error) {
-	tr.connPool = tr.newConnectionPool()
-	tr.semaphore = make(chan struct{}, tr.maxConcurrency)
+	if !tr.running.CompareAndSwap(false, true) {
+		return ErrRunnerBusy
+	}
+	defer tr.running.Store(false)
+	tr.runState = runState{
+		builtins:  plugin.SnapshotRegistry(),
+		semaphore: make(chan struct{}, tr.maxConcurrency),
+		counts:    &taskOutcomeAccumulator{},
+		facts:     &hostFacts{values: make(map[string]map[string]any)},
+		connPool:  tr.newConnectionPool(),
+	}
+	defer func() { tr.runState = runState{} }()
+	defer tr.connPool.CloseAll()
 	tr.summary = ExecutionSummaryJSON{}
-	defer func() {
-		tr.connPool.CloseAll()
-		tr.connPool = nil
-		tr.semaphore = nil
-		tr.extensions = nil
-		tr.counts = nil
-		tr.facts = nil
-	}()
 
 	startTime := time.Now()
 	tr.logger.Infof("Preparing %d plays with %d inventory candidates, concurrency limit: %d",
@@ -63,8 +69,6 @@ func (tr *TaskRunner) RunWithContext(ctx context.Context) (runErr error) {
 
 	// Track execution results across all plays
 	executionResults := make(map[string]*serverExecutionResult)
-	tr.counts = &taskOutcomeAccumulator{}
-	tr.facts = &hostFacts{values: make(map[string]map[string]any)}
 	defer func() {
 		status := statusSuccess
 		switch {

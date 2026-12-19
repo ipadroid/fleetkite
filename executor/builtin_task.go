@@ -10,7 +10,11 @@ import (
 )
 
 func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) actionExecution {
-	p, ok := plugin.GetPlugin(task.Type)
+	p, ok := tr.builtins[task.Type]
+	if tr.builtins == nil {
+		// Standalone actions have no enclosing Run.
+		p, ok = plugin.GetPlugin(task.Type)
+	}
 	if !ok {
 		return actionExecution{engineError: fmt.Errorf("task '%s': plugin '%s' not found", task.Name, task.Type)}
 	}

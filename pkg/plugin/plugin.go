@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 
@@ -120,9 +121,18 @@ var (
 
 // Register adds a plugin to the global registry
 func Register(plugin Plugin) {
+	name := plugin.Name()
 	mu.Lock()
 	defer mu.Unlock()
-	registry[plugin.Name()] = plugin
+	registry[name] = plugin
+}
+
+// SnapshotRegistry fixes name-to-implementation bindings for one run.
+// Registered implementations remain shared and must be concurrency safe.
+func SnapshotRegistry() map[string]Plugin {
+	mu.RLock()
+	defer mu.RUnlock()
+	return maps.Clone(registry)
 }
 
 // GetPlugin retrieves a plugin by its name
