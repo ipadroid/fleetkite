@@ -121,8 +121,13 @@ func (p *gojaPool) run(ctx context.Context, guest guestInvocation) (result Outpu
 			p.put(w)
 		} else {
 			w.stop()
-			if w.cmd.ProcessState != nil && w.cmd.ProcessState.ExitCode() == workerMemoryExit {
-				failure = fmt.Errorf("isolated Goja worker exceeded the heap budget: %w", failure)
+			if w.cmd.ProcessState != nil {
+				switch w.cmd.ProcessState.ExitCode() {
+				case workerMemoryExit:
+					failure = fmt.Errorf("isolated Goja worker exceeded the heap budget: %w", failure)
+				case workerAddressSpaceExit:
+					failure = fmt.Errorf("isolated Goja worker failed to apply virtual address space limit: %w", failure)
+				}
 			}
 		}
 	}()

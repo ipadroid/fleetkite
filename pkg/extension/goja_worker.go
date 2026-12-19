@@ -19,11 +19,12 @@ import (
 // Private protocol between two copies of the same executable. No plugin
 // executable, approval scopes, host credentials or paths cross the pipe.
 const (
-	workerArg        = "--fleetkite-internal-goja-worker"
-	workerEnv        = "FLEETKITE_INTERNAL_GOJA"
-	workerMemoryExit = 79
-	workerHeapBudget = 128 << 20
-	maxWorkerFrame   = 2 << 20 // 1 MiB args plus base64-encoded 512 KiB entry
+	workerArg              = "--fleetkite-internal-goja-worker"
+	workerEnv              = "FLEETKITE_INTERNAL_GOJA"
+	workerMemoryExit       = 79
+	workerAddressSpaceExit = 80
+	workerHeapBudget       = 128 << 20
+	maxWorkerFrame         = 2 << 20 // 1 MiB args plus base64-encoded 512 KiB entry
 )
 
 type workerRequest struct {
@@ -82,6 +83,11 @@ func init() {
 		return
 	}
 	debug.SetMemoryLimit(96 << 20)
+	// 已确认 worker 身份且尚未读取任何插件前，应用 OS 级虚拟地址空间上限（Linux）。
+	if err := applyWorkerAddressSpaceLimit(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "goja worker address-space limit failed: %v\n", err)
+		os.Exit(workerAddressSpaceExit)
+	}
 
 	if err := serveGoja(os.Stdin, os.Stdout); err != nil {
 		os.Exit(1)
