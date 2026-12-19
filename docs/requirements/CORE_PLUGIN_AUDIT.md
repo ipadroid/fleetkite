@@ -561,3 +561,19 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 | D78 · 交互命令 | `expect` 在创建会话前渲染提示符键，拒绝重复键、非法正则、非字符串应答和非正超时。命令派发后缺少独立退出回执，失败或 `until` 未满足时停止重发。 | `TestInvalidRenderedArgumentsStopBeforeInvocation`、`TestExpectPlugin_ExecuteWithWriteOutcome`、`TestBuiltinWriteRetryLostReceipt/expect` |
 
 **验收**　macOS 核心包和 SDK 竞态检测、静态检查通过。CLI 普通、严格、内联模式各验证 5 份合法和 8 份非法输入。Ubuntu 测试机 `fleetkite-test-noble` 临时目录内通过 41 组插件和 3 组执行器测试。SSH 写入使用回环模拟，未运行长稳测试。
+
+<a id="builtin-contracts"></a>
+
+## 内置插件参数契约与后台任务预检
+
+基线 `42a2dd8`，开发版核心提交截至 `4b1b47b`。按真实注册表逐项检查，基线有 6 个插件缺少渲染后校验，另有 `http` 将小数秒截断。现在 27 个内置插件都实现了 `RenderedValidator`。第三方实现仍可使用原有 `Validate` 回退路径。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D79 · 交互和后台命令 | `shell` 在派发前检查非空白命令、提示符正则和字符串回复。后台任务拒绝交互选项及需要密码应答的 `su`。渲染为空白的后台命令在拨号前失败。 | `TestShellArgs_InvalidRejectedWithoutIO`、`TestTaskExecutionControlValidation`、`TestAsyncShellPreflightBeforeDial` |
+| D80 · 调试和失败条件 | `debug` 的错误参数不再触发全量输出，空参数仍可显示脱敏变量。`fail.args.when` 严格要求字符串，任务级条件保持原语义。 | `TestDebugArgsValidSemanticsAndMasking`、`TestFailArgsValidationRejectsInvalidInputs` |
+| D81 · 数值边界 | 公共整数读取拒绝小数、非有限值和溢出。`http` 在请求前检查 1 到 600 整秒的超时和 1 到 100 项状态码，每项为 100 到 599。 | `TestIntegerArgumentsRejectTruncation`、`TestHTTPTimeoutValidation`、`TestHTTPStatusCodeValidation` |
+| D82 · 作业和事实 | `async_status` 在查询前校验渲染后的作业 ID。`set_fact` 至少需要一个可写变量，`cacheable` 必须是有效布尔值。`setup` 只允许执行器的内部提权字段。 | `TestInvalidRenderedArgumentsStopBeforeInvocation`、`TestAsyncStatusArgsValidation`、`TestSetFactArgsValidation`、`TestSetupArgsValidation` |
+| D83 · 注册表回归 | 在 `plugins/builtin_contract_test.go` 维护插件名、本地模式、检查模式、写入回执和非法输入样例。增删插件或改变能力时必须核对契约表。 | `TestBuiltinContractRegistryMatch`、`TestBuiltinContractCapabilitiesAndValidation`、`TestValidatePluginArgumentTypes` |
+
+**验收**　macOS 核心包、SDK 与插件 SDK 的竞态检测及静态检查通过。Ubuntu 测试机 `fleetkite-test-noble` 临时目录内通过 24 组专项测试。CLI 普通、严格、内联模式各验证 10 份合法输入和 16 份非法输入。另用本地剧本验证正常运行、错误参数退出和非法渲染正则零重试，确认未创建命令目标文件。SSH 变更使用模拟连接，未运行长稳测试。

@@ -390,6 +390,7 @@ ABI 版本字符串为 `"1"`。请求、响应与输出的 JSON 载荷上限各 
 - [异步重试与插件参数校验](CORE_PLUGIN_AUDIT.md#async-argument-boundaries)规定异步查询的退出码格式和三个内置插件的参数校验规则。
 - [插件参数校验与重试终止](CORE_PLUGIN_AUDIT.md#plugin-argument-retries)说明渲染后校验接口、参数类型和插件调用前的失败处理。
 - [文件、等待、断言和交互插件的执行前校验](CORE_PLUGIN_AUDIT.md#plugin-preflight)说明模板键预处理、参数校验顺序和交互命令重发边界。
+- [内置插件参数契约与后台任务预检](CORE_PLUGIN_AUDIT.md#builtin-contracts)说明新增内置插件时需要维护的契约表和非法输入回归。
 - [写入结果、按需读取与插件运行指标](CORE_PLUGIN_AUDIT.md#write-outcomes-and-hostvars)已在开发版接入。内置插件可通过 `WriteAwarePlugin` 返回写入证据，首个接入的是 `http`。外置插件使用宿主记录。两者均不依赖插件输出中的字段决定是否重试。
 - [写入重试与 Linux 进程限制](CORE_PLUGIN_AUDIT.md#extension-write-retries)适用于开发版。外置插件执行出错且已写入或写入结果不明时，终止外层 `until` 重试。Linux Goja 子进程将虚拟地址空间软硬上限收紧至启动用量加 512 MiB，原有更低限制继续生效。
 - [运行时资源隔离](CORE_PLUGIN_AUDIT.md#runtime-recovery)已完成开发版验收。Goja 由当前程序启动工作进程，宿主保留审批、凭据和 Host 调度。每个宿主最多同时执行 4 个 Goja 调用和 4 个 Wasm 实例。等待名额计入 60 秒调用时限。Goja 的 128 MiB 堆对象采样阈值允许短时超出，Wasm 每个实例的线性内存上限保持 128 MiB。

@@ -18,6 +18,7 @@
 - [异步重试与插件参数校验](requirements/CORE_PLUGIN_AUDIT.md#async-argument-boundaries)
 - [插件参数校验与重试终止](requirements/CORE_PLUGIN_AUDIT.md#plugin-argument-retries)
 - [文件、等待、断言和交互插件的执行前校验](requirements/CORE_PLUGIN_AUDIT.md#plugin-preflight)
+- [内置插件参数契约与后台任务预检](requirements/CORE_PLUGIN_AUDIT.md#builtin-contracts)
 - [写入结果、按需读取与插件运行指标](requirements/CORE_PLUGIN_AUDIT.md#write-outcomes-and-hostvars)
 - [外置插件写入与重试、运行资源回收](requirements/CORE_PLUGIN_AUDIT.md#extension-write-retries)
 - [执行器脱敏隔离、异常终态与运行指标](requirements/CORE_PLUGIN_AUDIT.md#runner-policy-metrics)
