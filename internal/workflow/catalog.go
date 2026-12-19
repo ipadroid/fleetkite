@@ -157,7 +157,7 @@ var catalogue = map[string]PluginInfo{
 		optional("get_checksum", "boolean", false, "Calculate SHA-256."), optional("get_md5", "boolean", false, "Calculate MD5."),
 		optional("follow", "boolean", false, "Follow symbolic links.")),
 	"systemd": info("Manage a systemd unit on the target.", map[string]any{"name": "nginx.service", "state": "started"},
-		append(append([]Argument{}, serviceArgs...), optional("daemon_reload", "boolean", false, "Reload systemd unit definitions."))...),
+		append(append([]Argument{arg("name", "string", "Systemd unit name. Omit only for a standalone daemon reload.")}, serviceArgs[1:]...), optional("daemon_reload", "boolean", false, "Reload systemd unit definitions."))...),
 	"template": info("Render a controller-side template to a remote file.", map[string]any{"src": "templates/example.j2", "dest": "/tmp/fleetkite-example.conf"},
 		required("src", "string", "Local template source."), required("dest", "string", "Remote destination."),
 		filePermissions[0], filePermissions[1], filePermissions[2],

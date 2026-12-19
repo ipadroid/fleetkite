@@ -29,7 +29,7 @@ import { ProjectExecutionOverview } from '../components/Project/ProjectExecution
 import { ProjectTargetPicker } from '../components/Project/ProjectTargetPicker';
 import type { RoleDestination } from './Roles';
 import type { TerminalHost } from './TerminalWorkspace';
-import { TaskItem, getPluginByType, previewTaskArguments } from '../components/Project/pluginSchema';
+import { TaskItem, getPluginByType, previewTaskArguments, taskControlLabels } from '../components/Project/pluginSchema';
 import {
   getPlaybookCounts,
   type ParsedPlaybook,
@@ -236,7 +236,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
   }, [projects, selectedProjectId]);
 
   const roleProjectId = currentSelectedProject?.id;
-  const { plugins: projectPlugins, versions: pluginVersions, missing: missingPlugins } =
+  const { refresh: refreshPlugins, plugins: projectPlugins, versions: pluginVersions, missing: missingPlugins } =
     useProjectPluginCatalogue(roleProjectId, isDrawerOpen, currentSelectedProject?.config);
   useEffect(() => {
     setShowAddGroup(false);
@@ -291,13 +291,15 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
     previewDraft: detailTab === 'tasks' && playbookMode === 'visual',
     requestConfirm,
     onSaved: (projectId, config) => {
+      refreshPlugins();
       setProjects(previous => previous.map(project => project.id === projectId ? { ...project, config } : project));
       void loadProjectTaskFiles(projectId);
     },
   });
 
   const {
-    activeProjectFile, isTaskFileDirty, taskFileDraft, taskFileSavedContent, setTaskFileDraft,
+    activeProjectFile, isTaskFileDirty, taskFileDraft, taskFileSavedContent, taskFileDraftPins,
+    setTaskFileDraft, discardTaskFileDraft,
     loadingTaskFile, savingTaskFile, taskFileMode, setTaskFileMode, projectFileSwitchItems,
     openMainPlaybook, handleSelectProjectFileItem, handleCreateProjectTaskFile, handleRenameProjectTaskFile,
     handleDeleteProjectTaskFile, handleSaveProjectTaskFile, handleJumpProjectIncludeTask,
@@ -307,6 +309,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
     loadProjectTaskFiles,
     inOverview: detailTab === 'overview',
     onOpenEditor: () => setDetailTab('tasks'),
+    onPinsSaved: refreshPlugins,
     isYamlDirty,
     discardYamlDraft,
     requestConfirm,
@@ -328,7 +331,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
     }
   };
 
-  const activePlaybookMode = yamlValidation.valid ? playbookMode : 'yaml';
+  const activePlaybookMode = yamlValidation.valid && !playbookData.visualError ? playbookMode : 'yaml';
 
   const openMainYaml = async () => {
     if (isSavingYaml || savingTaskFile || loadingTaskFile || !await openMainPlaybook()) return;
@@ -992,11 +995,12 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                   entry={projectTaskFiles.find((entry) => entry.path === activeProjectFile)}
                   content={taskFileDraft}
                   savedContent={taskFileSavedContent}
+                  draftPins={taskFileDraftPins}
                   mode={taskFileMode}
                   onModeChange={setTaskFileMode}
                   onDraftChange={setTaskFileDraft}
                   onSave={handleSaveProjectTaskFile}
-                  onDiscard={() => setTaskFileDraft(taskFileSavedContent)}
+                  onDiscard={discardTaskFileDraft}
                   onJumpIncludeTask={(includeFile) => void handleJumpProjectIncludeTask(activeProjectFile, includeFile)}
                   projectPlugins={projectPlugins}
                   pluginVersions={pluginVersions}
@@ -1011,6 +1015,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                     mode={activePlaybookMode} dirty={isYamlDirty} valid={yamlValidation.valid}
                     errorLine={yamlValidation.line} busy={isSavingYaml}
                     onModeChange={mode => {
+                      if (mode === 'visual' && playbookData.visualError) return showToast(playbookData.visualError, 'warning');
                       if (mode === 'visual' && !yamlValidation.valid) {
                         showToast(t('projects.playbookYamlInvalidSwitch'), 'warning');
                         return;
@@ -1018,19 +1023,20 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                       setPlaybookMode(mode);
                     }}
                     onDiscard={discardYamlDraft} onSave={() => void handleSaveYamlInline()}>
-                    <button type="button" className="btn btn-secondary btn-sm" disabled={isSavingYaml || !yamlValidation.valid}
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={isSavingYaml || !yamlValidation.valid || !!playbookData.visualError}
                       onClick={() => setVariablesOpen(true)}>{t('projects.variables')}</button>
                     {activePlaybookMode === 'visual' ? (
                       <button type="button" className="btn btn-primary btn-sm" disabled={isSavingYaml}
                         onClick={() => { setEditingTask(null); setIsDrawerOpen(true); }}>➕ {t('projects.addTaskStep')}</button>
                     ) : <>
-                      <button type="button" className="btn btn-secondary btn-sm" disabled={isSavingYaml || !yamlValidation.valid}
+                      <button type="button" className="btn btn-secondary btn-sm" disabled={isSavingYaml || !yamlValidation.valid || !!playbookData.visualError}
                         onClick={formatYamlDraft}>{t('projects.yamlFormat')}</button>
                       <button type="button" className="btn btn-secondary btn-sm" disabled={isSavingYaml}
                         onClick={checkYamlDraft}>{t('projects.yamlCheck')}</button>
                     </>}
                   </ProjectEditorToolbar>
                   {activePlaybookMode === 'yaml' && <>
+                    {playbookData.visualError && <p role="alert">{playbookData.visualError}</p>}
                     {/* 语法错误警示条 */}
                     {!yamlValidation.valid && (
                       <div
@@ -1397,6 +1403,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                               const pluginDef = getPluginByType(task.type)
                                 ?? projectPlugins.find(plugin => plugin.type === task.type)
                                 ?? pluginVersions[task.type]?.find(plugin => plugin.sha256 === draftPins?.[task.type]);
+                              const controls = taskControlLabels(task);
                               const summary = previewTaskArguments(task, pluginDef) || t('projects.noParams');
 
                               return (
@@ -1664,7 +1671,8 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                                           changed_when
                                         </span>
                                       )}
-                                      {!task.when &&
+                                      {controls.map(label => <small key={label}>{label}</small>)}
+                                      {!controls.length && !task.when &&
                                         !task.ignore_errors &&
                                         !task.register &&
                                         (!task.tags || task.tags.length === 0) &&

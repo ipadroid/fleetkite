@@ -54,13 +54,20 @@ func ValidateDraftDocument(kind, source string) error {
 
 	switch kind {
 	case "playbook":
-		cfg, err := ParseInlineDocument(source)
+		if plays, ok := probe.([]any); ok {
+			probe = map[string]any{"plays": plays}
+		}
+		root, ok := probe.(map[string]any)
+		if !ok {
+			return fmt.Errorf("configuration must be an object or a play list")
+		}
+		cfg, err := parseConfigRoot(root)
 		if err != nil {
 			return err
 		}
 		return cfg.ValidateDraft()
 	case "tasks":
-		tasks, err := ParseTaskList([]byte(source))
+		tasks, err := parseObjects("tasks", probe, parseTask)
 		if err != nil {
 			return err
 		}
@@ -87,11 +94,11 @@ func (c *Config) ValidateDraft() error {
 		return nil
 	}
 	baseCtx := draftContext{globalBecome: c.Global.Become}
-	if len(c.Plays) == 0 {
-		if err := validateDraftTasks(c.Tasks, "tasks", baseCtx); err != nil {
-			return err
-		}
-		return validateDraftTasks(c.Handlers, "handlers", baseCtx)
+	if err := validateDraftTasks(c.Tasks, "tasks", baseCtx); err != nil {
+		return err
+	}
+	if err := validateDraftTasks(c.Handlers, "handlers", baseCtx); err != nil {
+		return err
 	}
 	for pIdx := range c.Plays {
 		play := &c.Plays[pIdx]
@@ -105,6 +112,11 @@ func (c *Config) ValidateDraft() error {
 		}
 		if err := validateDraftTasks(play.Tasks, playPath+".tasks", playCtx); err != nil {
 			return err
+		}
+		if play.Connection == "local" {
+			if err := validateDraftTasks(c.Handlers, "handlers", playCtx); err != nil {
+				return err
+			}
 		}
 		if err := validateDraftTasks(play.Handlers, playPath+".handlers", playCtx); err != nil {
 			return err
@@ -132,14 +144,11 @@ func validateDraftTask(task *Task, path string, ctx draftContext) error {
 	effectiveCtx := ctx.forTask(*task)
 
 	if len(task.Compensate) > 0 {
-		if task.Loop != nil || task.Async > 0 || task.DelegateTo != "" || len(task.Block) > 0 ||
-			task.Type == "include_tasks" || task.Type == "include_vars" || task.Type == "include_role" {
+		if !task.canCompensate() {
 			return fmt.Errorf("%s.compensate: compensate requires a synchronous task on the current host", path)
 		}
 		for cIdx, action := range task.Compensate {
-			if len(action.Compensate) > 0 || action.Loop != nil || action.Async > 0 || action.DelegateTo != "" ||
-				action.RunOnce || action.IgnoreErrors || len(action.Block) > 0 ||
-				action.Type == "include_tasks" || action.Type == "include_vars" || action.Type == "include_role" {
+			if !action.canCompensate() || len(action.Compensate) > 0 || action.RunOnce || action.IgnoreErrors {
 				return fmt.Errorf("%s.compensate[%d]: compensation steps must be synchronous tasks on the current host", path, cIdx)
 			}
 		}
@@ -202,6 +211,9 @@ func validateDraftTask(task *Task, path string, ctx draftContext) error {
 		return fmt.Errorf("%s.type: plugin '%s' not found", path, task.Type)
 	}
 	if effectiveCtx.connection == "local" {
+		if task.DelegateTo != "" && task.DelegateTo != "localhost" && !strings.Contains(task.DelegateTo, "{{") {
+			return fmt.Errorf("%s.delegate_to: connection: local may only delegate to localhost", path)
+		}
 		if effectiveCtx.becomeEnabled() {
 			return fmt.Errorf("%s.become: connection: local does not support become; set become: false for this task", path)
 		}

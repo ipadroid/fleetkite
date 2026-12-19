@@ -221,3 +221,17 @@ plays:
 		})
 	}
 }
+
+func TestDesktopDraftNestedAndGlobalBoundaries(t *testing.T) {
+	for _, tc := range []struct{ source, path string }{
+		{"plays: [{tasks: [{type: wait_for, args: {port: 65536}}]}]", "plays[0].tasks[0].args"},
+		{"tasks: [{type: shell, args: {command: echo, expect_pairs: [{prompt: '[', answer: ok}]}}]", "tasks[0].args"},
+		{"{plays: [{tasks: []}], handlers: [{type: http, args: {timeout: 601}}]}", "handlers[0].args"},
+		{"tasks: [{type: debug, compensate: [{type: set_fact, args: {cacheable: true}}]}]", "tasks[0].compensate[0].args"},
+		{"tasks: [{type: debug, connection: local, delegate_to: remote}]", "tasks[0].delegate_to"},
+	} {
+		if err := new(App).ValidateDesktopDraft("playbook", tc.source); err == nil || !strings.Contains(err.Error(), tc.path) {
+			t.Errorf("%s: %v", tc.path, err)
+		}
+	}
+}

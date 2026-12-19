@@ -224,6 +224,12 @@ func (a *FleetKite) UpdateProjectWithPluginPins(id int64, project *Project, choi
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.saveWithPluginPinsLocked(id, choices, func() error { return a.UpdateProject(id, project) })
+}
+
+// Caller holds a.mu. Both project editors must resolve the exact digest and
+// check an existing project pin under the same lock before saving.
+func (a *FleetKite) saveWithPluginPinsLocked(id int64, choices map[string]string, save func() error) error {
 	current, err := a.store.GetProject(id)
 	if err != nil {
 		return err
@@ -240,7 +246,6 @@ func (a *FleetKite) UpdateProjectWithPluginPins(id int64, project *Project, choi
 		}
 		pins[pluginID] = extension.Pin{Version: bundle.Manifest.Version, Digest: bundle.Digest}
 	}
-	save := func() error { return a.UpdateProject(id, project) }
 	if len(pins) == 0 {
 		return save()
 	}

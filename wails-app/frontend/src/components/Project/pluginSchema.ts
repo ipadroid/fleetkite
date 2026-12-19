@@ -1,11 +1,11 @@
-export type PluginArgType = 'text' | 'textarea' | 'select' | 'boolean' | 'number' | 'mapping' | 'list' | 'expression' | 'password';
+export type PluginArgType = 'text' | 'textarea' | 'select' | 'boolean' | 'number' | 'mapping' | 'list' | 'expression' | 'password' | 'yaml' | 'headers';
 
 export interface PluginArg {
   key: string;
   label: string;
   type: PluginArgType;
   required?: boolean;
-  requiredUnless?: string;
+  requiredState?: string;
   options?: string[];
   placeholder?: string;
   description?: string;
@@ -27,6 +27,7 @@ export interface PluginDefinition {
   special?: boolean;
   external?: boolean;
   yamlOnly?: boolean;
+  schema?: SchemaField;
   version?: string;
   sha256?: string;
   examples?: PluginExample[];
@@ -64,7 +65,7 @@ const attrs = [field('mode', 'text', false, '0644'), field('owner'), field('grou
 const services = ['started', 'stopped', 'restarted', 'reloaded'];
 const container = [
   field('name', 'text', true),
-  { ...field('image', 'text', true, 'redis:alpine'), requiredUnless: 'absent' },
+  { ...field('image', 'text', true, 'redis:alpine'), requiredState: 'started' },
   state('started', 'stopped', 'absent'),
   field('ports', 'list', false, '["6379:6379"]'),
   field('env', 'mapping', false, '{APP_ENV: production}'),
@@ -87,7 +88,7 @@ export const PLUGIN_DEFINITIONS: PluginDefinition[] = [
     field('that', 'expression', true, 'result.rc == 0'), field('success_msg'), field('fail_msg'), field('quiet', 'boolean'),
   ] },
   { type: 'debug', name: 'Debug', icon: '◉', category: 'command', description: 'Show a message or variable.', args: [field('msg', 'textarea'), field('var'), field('verbosity', 'number')] },
-  { type: 'fail', name: 'Fail', icon: '!', category: 'command', description: 'Fail the current task with a message.', args: [field('msg')] },
+  { type: 'fail', name: 'Fail', icon: '!', category: 'command', description: 'Fail the current task with a message.', args: [field('msg'), { ...field('when'), label: 'fail.args.when' }] },
   { type: 'set_fact', name: 'Set Fact', icon: '≔', category: 'command', description: 'Set one or more typed variables for the current play.', args: [], mappingArgs: true },
   { type: 'setup', name: 'Setup', icon: '⌕', category: 'system', description: 'Gather facts from a Linux host.', args: [] },
   { type: 'service', name: 'Service', icon: '⚙', category: 'system', description: 'Manage service state and boot settings.', args: service },
@@ -97,7 +98,7 @@ export const PLUGIN_DEFINITIONS: PluginDefinition[] = [
     field('home'), field('comment'), field('create_home', 'boolean'), field('remove', 'boolean'), field('password', 'password'),
   ] },
   { type: 'cron', name: 'Cron', icon: '◷', category: 'system', description: 'Manage a named crontab entry.', args: [
-    field('name', 'text', true), { ...field('job', 'text', true), requiredUnless: 'absent' }, state('present', 'absent'), field('user'),
+    field('name', 'text', true), { ...field('job', 'text', true), requiredState: 'present' }, state('present', 'absent'), field('user'),
     ...['minute', 'hour', 'day', 'month', 'weekday'].map((key) => field(key, 'text', false, '*')), field('disabled', 'boolean'),
   ] },
   { type: 'wait_for', name: 'Wait For', icon: '◷', category: 'system', description: 'Wait for a path or a TCP port on the managed host.', args: [
@@ -114,7 +115,7 @@ export const PLUGIN_DEFINITIONS: PluginDefinition[] = [
     field('path', 'text', true), field('get_checksum', 'boolean'), field('get_md5', 'boolean'), field('follow', 'boolean'),
   ] },
   { type: 'lineinfile', name: 'Line In File', icon: '≡', category: 'file', description: 'Insert, replace or remove a configuration line.', args: [
-    field('path', 'text', true), { ...field('line', 'text', true), requiredUnless: 'absent' }, field('regexp'), state('present', 'absent'),
+    field('path', 'text', true), { ...field('line', 'text', true), requiredState: 'present' }, field('regexp'), state('present', 'absent'),
     field('create', 'boolean'), field('backup', 'boolean'), field('insertbefore'), field('insertafter'), ...attrs,
   ] },
   { type: 'transfer_file', name: 'SFTP Transfer', icon: '↕', category: 'file', description: 'Upload or download a file through SFTP.', args: [
@@ -123,7 +124,7 @@ export const PLUGIN_DEFINITIONS: PluginDefinition[] = [
       description: 'Optional gzip stream for recursive uploads over bandwidth-limited links.' }, field('exclude', 'list'), ...attrs,
   ] },
   { type: 'template', name: 'Template', icon: '▤', category: 'file', description: 'Render a local FleetKite template on a managed host.', args: [
-    field('src', 'text', true), field('dest', 'text', true), field('mode', 'text', false, '0644'),
+    field('src', 'text', true), field('dest', 'text', true), ...attrs,
     { ...field('engine', 'select'), options: ['default', 'gotmpl'] }, field('delimiters', 'list'),
   ] },
   { type: 'unarchive', name: 'Unarchive', icon: '▥', category: 'file', description: 'Extract a local or remote archive on the managed host.', args: [
@@ -131,13 +132,13 @@ export const PLUGIN_DEFINITIONS: PluginDefinition[] = [
   ] },
   { type: 'http', name: 'HTTP', icon: '↔', category: 'system', description: 'Probe an HTTP endpoint from the controller or through the target over SSH.', args: [
     field('url', 'text', true), { ...field('method', 'select'), options: ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'] },
-    { ...field('location', 'select'), options: ['control', 'target'] }, field('status_code', 'number'),
-    field('timeout', 'number'), field('headers', 'mapping'), field('json_body', 'mapping'),
+    { ...field('location', 'select'), options: ['control', 'target'] }, field('status_code', 'yaml', false, '[200, 204]'),
+    field('timeout', 'number'), field('headers', 'mapping'), field('json_body', 'yaml'),
     { ...field('body_format', 'select'), options: ['text', 'json'] }, field('return_content', 'boolean'),
   ] },
   { type: 'get_url', name: 'Get URL', icon: '↓', category: 'file', description: 'Download an HTTP(S) resource on the managed host.', args: [
     field('url', 'text', true), field('dest', 'text', true), field('checksum', 'text', false, 'sha256:<digest>'),
-    field('headers', 'mapping'), field('force', 'boolean'), field('timeout', 'number'), ...attrs,
+    field('headers', 'headers', false, 'X-Name: value / {X-Name: value}'), field('force', 'boolean'), field('timeout', 'number'), ...attrs,
   ] },
   { type: 'git', name: 'Git', icon: '⑂', category: 'deploy', description: 'Clone or update a repository on the managed host.', args: [
     field('repo', 'text', true), field('dest', 'text', true), field('version'), field('force', 'boolean'),
@@ -194,7 +195,7 @@ export interface ProjectPluginCatalogue {
   available?: ExternalPluginInfo[];
 }
 
-const compoundSchema = ['$ref', 'allOf', 'oneOf', 'anyOf', 'not', 'if', 'dependencies', 'patternProperties'];
+const compoundSchema = ['$ref', 'allOf', 'oneOf', 'anyOf', 'not', 'if', 'then', 'else', 'dependencies', 'patternProperties', 'contains', 'additionalItems', 'propertyNames'];
 const knownTypes = ['string', 'integer', 'number', 'boolean', 'object', 'array'];
 function isFormField(field: SchemaField | boolean): field is SchemaField {
   return typeof field !== 'boolean' && !compoundSchema.some(key => key in field) &&
@@ -210,7 +211,7 @@ function manifestField(key: string, field: SchemaField, required: boolean): Plug
   const widget = field['x-ui']?.widget;
   const sensitive = field['x-sensitive'] === true || widget === 'password';
   let type: PluginArgType = 'text';
-  if (sensitive) type = 'password';
+  if (sensitive && field.type === 'string') type = 'password';
   else if (field.enum?.length && field.type === 'string') type = 'select';
   else if (field.type === 'boolean') type = 'boolean';
   else if (field.type === 'integer' || field.type === 'number') type = 'number';
@@ -229,15 +230,16 @@ function manifestField(key: string, field: SchemaField, required: boolean): Plug
 export function pluginFromManifest(info: ExternalPluginInfo): PluginDefinition {
   const schema = info.manifest.argsSchema;
   const properties = Object.entries(schema.properties || {});
-  const yamlOnly = compoundSchema.some(key => key in schema) || properties.some(([, field]) => !isFormField(field));
+  const yamlOnly = compoundSchema.some(key => key in schema) || properties.some(([, field]) =>
+    !isFormField(field) || ((field['x-sensitive'] || field['x-ui']?.widget === 'password') && field.type !== 'string'));
   const args = properties.flatMap(([key, field]): PluginArg[] => {
     if (typeof field === 'boolean') return [];
     const control = manifestField(key, field, schema.required?.includes(key) ?? false);
     const items = field.items;
-    if (control.type === 'list' && items && typeof items === 'object' && !Array.isArray(items) && items.type === 'object') {
+    if (control.type === 'list' && items && typeof items === 'object' && !Array.isArray(items) && items.type === 'object' && isFormField(items)) {
       const itemProperties = Object.entries(items.properties ?? {});
       if (itemProperties.length && itemProperties.every(([, item]) =>
-        isFormField(item) && item.type !== 'array' && item.type !== 'object')) {
+        isFormField(item) && (!(item['x-sensitive'] || item['x-ui']?.widget === 'password') || item.type === 'string') && item.type !== 'array' && item.type !== 'object')) {
         control.itemFields = itemProperties.flatMap(([name, item]) => typeof item === 'boolean' ? [] :
           [manifestField(name, item, items.required?.includes(name) ?? false)]);
         control.maxItems = field.maxItems;
@@ -246,18 +248,55 @@ export function pluginFromManifest(info: ExternalPluginInfo): PluginDefinition {
     return [control];
   });
   return { type: info.name, name: info.manifest.title, description: info.description,
-    external: true, yamlOnly, version: info.version, sha256: info.sha256, examples: info.manifest.examples, args, icon: '◇', category: 'deploy' };
+    external: true, schema, yamlOnly, version: info.version, sha256: info.sha256, examples: info.manifest.examples, args, icon: '◇', category: 'deploy' };
 }
 
 export function getPluginByType(type: string): PluginDefinition | undefined {
   return PLUGIN_DEFINITIONS.find((plugin) => plugin.type === type);
 }
 
+export function selectedVersion(versions: PluginDefinition[], digest?: string) {
+  return digest ? versions.find(entry => entry.sha256 === digest) : versions[0];
+}
+
+const sensitiveKey = /pass(word|phrase)?|secret|token|credential|api[_-]?key|private[_-]?key|authorization|cookie|responses|expect_pairs|headers|^env$/i;
+
+function previewValue(key: string, value: unknown, schema?: SchemaField | boolean): unknown {
+  if (sensitiveKey.test(key)) return '••••';
+  if (schema && typeof schema === 'object') {
+    if (schema['x-sensitive'] || schema['x-ui']?.widget === 'password' || compoundSchema.some(k => k in schema)) return '••••';
+  }
+  const node = typeof schema === 'object' ? schema : undefined;
+  if (Array.isArray(value)) {
+    const items = node?.items;
+    return value.map((item, i) => previewValue('', item, Array.isArray(items) ? items[i] : items));
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) =>
+      [k, previewValue(k, v, node?.properties?.[k] ?? node?.additionalProperties as SchemaField | undefined)]));
+  }
+  return value;
+}
+
 export function previewTaskArguments(task: TaskItem, definition?: PluginDefinition): string {
-  const sensitive = /pass(word|phrase)?|secret|token|credential|api[_-]?key|private[_-]?key|authorization|cookie|responses|expect_pairs|headers|^env$/i;
+  const schema = definition?.schema;
+  const hide = task.rawTask?.no_log === true || (task.type?.includes('/') && !schema) ||
+    schema?.['x-sensitive'] || schema?.['x-ui']?.widget === 'password' || (schema && compoundSchema.some(k => k in schema));
   return Object.entries(task.action_args).map(([key, value]) => {
-    const redacted = task.rawTask?.no_log === true || sensitive.test(key) || definition?.args.some(field => field.key === key && field.sensitive);
-    const text = redacted ? '••••' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const masked = hide || definition?.args.some(field => field.key === key && field.sensitive)
+      ? '••••' : previewValue(key, value, schema?.properties?.[key] ?? schema?.additionalProperties as SchemaField | undefined);
+    const text = typeof masked === 'object' ? JSON.stringify(masked) : String(masked);
     return key + ': ' + text.replace(/\s+/g, ' ');
   }).join(' · ');
+}
+
+export function taskControlLabels(task: TaskItem): string[] {
+  const raw = task.rawTask ?? {};
+  const labels = ['become', 'run_once', 'ignore_errors'].filter(key => raw[key] === false).map(key => key + '=false');
+  for (const key of ['connection', 'async', 'poll', 'retries', 'delay', 'timeout', 'no_log', 'diff']) {
+    if (raw[key] !== undefined) labels.push(key + '=' + String(raw[key]));
+  }
+  if (raw.until !== undefined) labels.push(typeof raw.until === 'boolean' ? 'until=' + raw.until : 'until');
+  if (raw.loop_control !== undefined) labels.push('loop_control');
+  return labels;
 }

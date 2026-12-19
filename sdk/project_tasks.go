@@ -374,6 +374,21 @@ func (a *FleetKite) ReadProjectTaskFile(projectID int64, relPath string) (string
 
 // SaveProjectTaskFile 原子写入项目任务文件；普通项目严格写入项目私有目录以保证隔离。
 func (a *FleetKite) SaveProjectTaskFile(projectID int64, relPath, content string, createOnly bool) error {
+	return a.SaveProjectTaskFileWithPluginPins(projectID, relPath, content, createOnly, nil)
+}
+
+func (a *FleetKite) saveProjectTaskFileLocked(projectID int64, clean, content string, createOnly bool) error {
+	root, err := a.openProjectRoleWorkspace(projectID, true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return writeRegularFileInRoot(root, clean, content, createOnly)
+}
+
+// SaveProjectTaskFileWithPluginPins 在持有项目插件锁的情况下原子保存独立任务文件及首次使用的插件版本钉选。
+// 若已有钉选与提交的摘要冲突，或任务文件写入失败，则拒绝保存并回滚新增钉选。
+func (a *FleetKite) SaveProjectTaskFileWithPluginPins(projectID int64, relPath, content string, createOnly bool, choices map[string]string) error {
 	clean, err := validateProjectTaskPath(relPath)
 	if err != nil {
 		return err
@@ -384,12 +399,13 @@ func (a *FleetKite) SaveProjectTaskFile(projectID int64, relPath, content string
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	root, err := a.openProjectRoleWorkspace(projectID, true)
-	if err != nil {
-		return err
+	save := func() error {
+		return a.saveProjectTaskFileLocked(projectID, clean, content, createOnly)
 	}
-	defer root.Close()
-	return writeRegularFileInRoot(root, clean, content, createOnly)
+	if len(choices) == 0 {
+		return save()
+	}
+	return a.saveWithPluginPinsLocked(projectID, choices, save)
 }
 
 // RenameProjectTaskFile 重命名项目自有目录（bundle 或 private）内的任务文件。

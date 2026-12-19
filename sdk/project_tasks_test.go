@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ipadroid/fleetkite/pkg/extension"
 )
 
 func TestProjectTaskFilesBundleDualScope(t *testing.T) {
@@ -266,5 +268,141 @@ func TestProjectTaskFilesSecurityAndValidation(t *testing.T) {
 	}
 	if err := client.DeleteProjectTaskFile(projID, "tasks/symlink.yml"); err == nil {
 		t.Fatal("expected symlink task delete to be rejected")
+	}
+}
+
+func TestSaveProjectTaskFileWithPluginPins(t *testing.T) {
+	client, cleanup := setupTestSDK(t)
+	defer cleanup()
+
+	install := func(version string) ManagedPlugin {
+		t.Helper()
+		source := filepath.Join("..", "examples", "plugins", "service-health")
+		dir := t.TempDir()
+		for _, name := range []string{"index.js", "manifest.yaml"} {
+			data, err := os.ReadFile(filepath.Join(source, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "manifest.yaml" {
+				data = []byte(strings.Replace(string(data), "version: 0.1.0", "version: "+version, 1))
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		item, err := client.InstallPlugin(dir)
+		if err != nil || item.Info.Version != version {
+			t.Fatalf("install %s: %#v, %v", version, item, err)
+		}
+		return item
+	}
+
+	v1, v2 := install("1.0.0"), install("1.1.0")
+	pluginID := v1.Info.Name
+
+	projID, err := client.CreateProject(&Project{Name: "TaskFilePins", Config: "plays: []\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateDir := client.Store().ProjectRolesDir(projID)
+
+	// 1. 缺省空 pins：直接写入文件，不生成 plugins.lock.json
+	if err := client.SaveProjectTaskFileWithPluginPins(projID, "tasks/plain.yml", "- type: debug\n", true, nil); err != nil {
+		t.Fatalf("empty pins save failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(privateDir, extension.LockName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no lock file for empty pins, got %v", err)
+	}
+
+	// 2. 空摘要或不存在摘要：拒绝保存且不落盘
+	if err := client.SaveProjectTaskFileWithPluginPins(projID, "tasks/bad.yml", "- type: debug\n", true, map[string]string{pluginID: ""}); err == nil {
+		t.Fatal("expected empty digest to fail")
+	}
+	if _, err := client.ReadProjectTaskFile(projID, "tasks/bad.yml"); err == nil {
+		t.Fatal("bad task file should not have been created")
+	}
+
+	// 3. 写入失败回滚：目标已存在且 createOnly=true，新增 pin 不得保留
+	if err := client.SaveProjectTaskFileWithPluginPins(projID, "tasks/plain.yml", "- type: "+pluginID+"\n", true, map[string]string{pluginID: v1.Info.SHA256}); err == nil {
+		t.Fatal("expected createOnly conflict to fail")
+	}
+	if _, err := os.Stat(filepath.Join(privateDir, extension.LockName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first-use rollback left a lock file: %v", err)
+	}
+	lockAfterRollback, err := extension.ReadLock(privateDir)
+	if err != nil {
+		t.Fatalf("read lock after rollback: %v", err)
+	}
+	if len(lockAfterRollback.Plugins) != 0 {
+		t.Fatalf("expected rolled back empty pins, got %#v", lockAfterRollback.Plugins)
+	}
+
+	// 4. 首次钉选并保存任务文件成功
+	contentV1 := "- name: Health check v1\n  type: " + pluginID + "\n"
+	if err := client.SaveProjectTaskFileWithPluginPins(projID, "tasks/check.yml", contentV1, true, map[string]string{pluginID: v1.Info.SHA256}); err != nil {
+		t.Fatalf("first pin save failed: %v", err)
+	}
+	lock, err := extension.ReadLock(privateDir)
+	if err != nil {
+		t.Fatalf("read lock: %v", err)
+	}
+	if got := lock.Plugins[pluginID]; got.Digest != v1.Info.SHA256 || got.Version != v1.Info.Version {
+		t.Fatalf("unexpected pin recorded: %#v", got)
+	}
+	savedText, err := client.ReadProjectTaskFile(projID, "tasks/check.yml")
+	if err != nil || savedText != contentV1 {
+		t.Fatalf("unexpected saved task content: %q, %v", savedText, err)
+	}
+
+	// 5. 版本锁冲突：拒绝切换已有 pin，原文件与锁保持不变
+	contentV2 := "- name: Health check v2\n  type: " + pluginID + "\n"
+	if err := client.SaveProjectTaskFileWithPluginPins(projID, "tasks/check.yml", contentV2, false, map[string]string{pluginID: v2.Info.SHA256}); err == nil {
+		t.Fatal("expected pin conflict to be rejected")
+	}
+	afterConflictText, err := client.ReadProjectTaskFile(projID, "tasks/check.yml")
+	if err != nil || afterConflictText != contentV1 {
+		t.Fatalf("conflict must not overwrite task file: %q, %v", afterConflictText, err)
+	}
+	lockAfterConflict, err := extension.ReadLock(privateDir)
+	if err != nil {
+		t.Fatalf("read lock after conflict: %v", err)
+	}
+	if got := lockAfterConflict.Plugins[pluginID]; got.Digest != v1.Info.SHA256 {
+		t.Fatalf("conflict must not alter lock: %#v", got)
+	}
+
+	// 6. 相同 pin 允许再次保存更新内容
+	contentV1Updated := "- name: Health check v1 updated\n  type: " + pluginID + "\n"
+	if err := client.SaveProjectTaskFileWithPluginPins(projID, "tasks/check.yml", contentV1Updated, false, map[string]string{pluginID: v1.Info.SHA256}); err != nil {
+		t.Fatalf("same pin update failed: %v", err)
+	}
+	if got, err := client.ReadProjectTaskFile(projID, "tasks/check.yml"); err != nil || got != contentV1Updated {
+		t.Fatalf("unexpected updated content: %q, %v", got, err)
+	}
+
+	// 7. Bundle 项目钉选写入 bundle 目录
+	zipPath := filepath.Join(t.TempDir(), "bundle-pins.zip")
+	writeImportZip(t, zipPath, []importFixtureFile{
+		{name: "playbook.yml", text: "plays:\n  - name: Main\n    hosts: all\n    tasks:\n      - type: include_tasks\n        args:\n          file: tasks/init.yml\n"},
+		{name: "tasks/init.yml", text: "- type: debug\n"},
+	})
+	imported, err := client.ImportProject(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SaveProjectTaskFileWithPluginPins(imported.ID, "tasks/init.yml", contentV2, false, map[string]string{pluginID: v2.Info.SHA256}); err != nil {
+		t.Fatalf("bundle pin save failed: %v", err)
+	}
+	bundleDir, err := client.Store().ProjectBundleDirectory(imported.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundleLock, err := extension.ReadLock(bundleDir)
+	if err != nil {
+		t.Fatalf("read bundle lock: %v", err)
+	}
+	if got := bundleLock.Plugins[pluginID]; got.Digest != v2.Info.SHA256 {
+		t.Fatalf("unexpected bundle pin: %#v", got)
 	}
 }

@@ -4,7 +4,7 @@ import { api, type ProjectTaskFileEntry } from '../../services/api';
 import type { ConfirmDialogProps } from '../common/ConfirmDialog';
 import { useToast } from '../common/Toast';
 import type { FileSwitchItem } from './FileSwitchBar';
-import { DEFAULT_PROJECT_TASK_FILE_TEMPLATE } from './ProjectTaskFileEditor';
+import { DEFAULT_PROJECT_TASK_FILE_TEMPLATE, filterPinsUsedInTaskYaml } from './ProjectTaskFileEditor';
 import { resolveProjectIncludeTaskPath } from './taskFilePaths';
 
 interface ProjectTaskFilesOptions {
@@ -13,13 +13,14 @@ interface ProjectTaskFilesOptions {
   loadProjectTaskFiles: (projectId: number) => Promise<ProjectTaskFileEntry[]>;
   inOverview: boolean;
   onOpenEditor: () => void;
+  onPinsSaved: () => void;
   isYamlDirty: boolean;
   discardYamlDraft: () => void;
   requestConfirm: (options: Pick<ConfirmDialogProps, 'title' | 'message' | 'confirmLabel' | 'danger'>) => Promise<boolean>;
 }
 
 export function useProjectTaskFiles({
-  projectId, projectTaskFiles, loadProjectTaskFiles, inOverview, onOpenEditor,
+  projectId, projectTaskFiles, loadProjectTaskFiles, inOverview, onOpenEditor, onPinsSaved,
   isYamlDirty, discardYamlDraft, requestConfirm,
 }: ProjectTaskFilesOptions) {
   const { t } = useI18n();
@@ -27,16 +28,20 @@ export function useProjectTaskFiles({
   const [activeProjectFile, setActiveProjectFile] = useState<string | null>(null);
   const [taskFileDraft, setTaskFileDraft] = useState('');
   const [taskFileSavedContent, setTaskFileSavedContent] = useState('');
+  const [taskFileDraftPins, setTaskFileDraftPins] = useState<Record<string, string>>({});
   const [loadingTaskFile, setLoadingTaskFile] = useState(false);
   const [savingTaskFile, setSavingTaskFile] = useState(false);
   const [taskFileMode, setTaskFileMode] = useState<'visual' | 'yaml'>('visual');
 
-  const isTaskFileDirty = activeProjectFile !== null && taskFileDraft !== taskFileSavedContent;
+  const isTaskFileDirty = activeProjectFile !== null && (
+    taskFileDraft !== taskFileSavedContent || Object.keys(taskFileDraftPins).length > 0
+  );
 
   useEffect(() => {
     setActiveProjectFile(null);
     setTaskFileDraft('');
     setTaskFileSavedContent('');
+    setTaskFileDraftPins({});
   }, [projectId]);
 
   const activateTaskFile = (path: string | null, content: string) => {
@@ -44,6 +49,19 @@ export function useProjectTaskFiles({
     setActiveProjectFile(path);
     setTaskFileSavedContent(content);
     setTaskFileDraft(content);
+    setTaskFileDraftPins({});
+  };
+
+  const updateTaskFileDraft = (nextContent: string, nextPins?: Record<string, string>) => {
+    setTaskFileDraft(nextContent);
+    if (nextPins !== undefined) {
+      setTaskFileDraftPins(nextPins);
+    }
+  };
+
+  const discardTaskFileDraft = () => {
+    setTaskFileDraft(taskFileSavedContent);
+    setTaskFileDraftPins({});
   };
 
   const openFromOverview = () => {
@@ -153,13 +171,21 @@ export function useProjectTaskFiles({
     showToast(t('projects.taskFileDeleted', { path: item.path }), 'info');
   };
 
-  const handleSaveProjectTaskFile = async (content: string): Promise<boolean> => {
+  const handleSaveProjectTaskFile = async (content: string, explicitPins?: Record<string, string>): Promise<boolean> => {
     if (projectId === undefined || activeProjectFile === null) return false;
     setSavingTaskFile(true);
     try {
-      await api.projects.saveTaskFile(projectId, activeProjectFile, content, false);
+      await api.projects.validateDraft('tasks', content);
+      const pinsToSave = filterPinsUsedInTaskYaml(content, explicitPins ?? taskFileDraftPins);
+      if (Object.keys(pinsToSave).length > 0) {
+        await api.projects.saveTaskFileWithPluginPins(projectId, activeProjectFile, content, false, pinsToSave);
+        onPinsSaved();
+      } else {
+        await api.projects.saveTaskFile(projectId, activeProjectFile, content, false);
+      }
       setTaskFileSavedContent(content);
       setTaskFileDraft(content);
+      setTaskFileDraftPins({});
       await loadProjectTaskFiles(projectId);
       showToast(t('projects.taskFileSaved', { path: activeProjectFile }), 'success');
       return true;
@@ -225,7 +251,8 @@ export function useProjectTaskFiles({
   }, [projectTaskFiles, isYamlDirty, activeProjectFile, isTaskFileDirty, t]);
 
   return {
-    activeProjectFile, isTaskFileDirty, taskFileDraft, taskFileSavedContent, setTaskFileDraft,
+    activeProjectFile, isTaskFileDirty, taskFileDraft, taskFileSavedContent, taskFileDraftPins,
+    setTaskFileDraft: updateTaskFileDraft, discardTaskFileDraft,
     loadingTaskFile, savingTaskFile, taskFileMode, setTaskFileMode, projectFileSwitchItems,
     openMainPlaybook, handleSelectProjectFileItem, handleCreateProjectTaskFile, handleRenameProjectTaskFile,
     handleDeleteProjectTaskFile, handleSaveProjectTaskFile, handleJumpProjectIncludeTask,

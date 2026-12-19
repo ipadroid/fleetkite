@@ -13,6 +13,7 @@ export interface ParsedPlaybook {
   tasks: TaskItem[];
   rawObject?: any;
   parseError?: string;
+  visualError?: string;
   playIndex?: number;
 }
 
@@ -24,10 +25,39 @@ export interface YamlValidationResult {
 }
 
 const yamlOptions = { indent: 2, lineWidth: -1, noRefs: true };
-const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+const clone = <T,>(value: T): T => structuredClone(value);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 export const isMapping = (value: any): value is Record<string, any> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// Inspect source tokens before JS number conversion. Quoted scalars, comments
+// and block text are safe. Keep the original YAML editor available on refusal.
+export function visualYamlError(text: string): string | undefined {
+  let events;
+  try { events = yaml.parseEvents(text, {}); } catch { return; } // syntax errors handled by load
+  for (const event of events) {
+    if (event.type === yaml.EVENT_ALIAS || ('tagStart' in event && event.tagStart >= 0)) {
+      return '请使用 YAML 编辑带标签或别名的文档 · Edit tagged or aliased values in YAML.';
+    }
+    if (event.type !== yaml.EVENT_SCALAR || event.style !== yaml.SCALAR_STYLE_PLAIN) continue;
+    const token = yaml.getScalarValue(text, event);
+    const ambiguous = /^[+-]?(?:0[0-9_]|0[xob][\da-f_]|\.inf$|\.nan$)/i.test(token)
+      || /^[+-]?(?=[\d.])[\d_]*_[\d_]*(?:\.[\d_]*)?(?:e[+-]?[\d_]+)?$/i.test(token)
+      || /^\d{4}-\d\d?-\d\d?(?:$|[Tt\s])/.test(token);
+    const numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(token);
+    if (ambiguous || (numeric && (!Number.isFinite(Number(token)) ||
+        (Number.isInteger(Number(token)) && (!Number.isSafeInteger(Number(token)) || /[.e]/i.test(token)))))) {
+      const line = text.slice(0, event.valueStart).split('\n').length;
+      return '第 ' + line + ' 行的值可能改变类型或精度，请使用 YAML · Use YAML to preserve the value on line ' + line;
+    }
+  }
+}
+
+export function loadEditableYaml(text: string): unknown {
+  const issue = visualYamlError(text);
+  if (issue) throw new Error(issue);
+  return yaml.load(text);
+}
 
 export function validateYaml(text: string): YamlValidationResult {
   try {
@@ -62,6 +92,11 @@ export function parsePlaybookYaml(text: string, playIndex = 0): ParsedPlaybook {
     const plays = editablePlays(doc);
     if (plays.length === 0 || plays.some((play) => !isMapping(play))) throw new Error('至少需要一个有效的 Play');
     for (const play of plays) {
+      if (play.gather_facts !== undefined && typeof play.gather_facts !== 'boolean') throw new Error('gather_facts must be a boolean');
+      if (play.hosts !== undefined && typeof play.hosts !== 'string') throw new Error('hosts must be a string');
+      if (play.roles !== undefined && (!Array.isArray(play.roles) || play.roles.some((r: unknown) => typeof r !== 'string'))) {
+        throw new Error('roles must be a list of names');
+      }
       for (const key of ['tasks', 'handlers']) {
         if (play[key] !== undefined && (!Array.isArray(play[key]) || play[key].some((task: unknown) => !isMapping(task)))) {
           throw new Error(key + ' 必须是任务映射的数组');
@@ -77,13 +112,14 @@ export function parsePlaybookYaml(text: string, playIndex = 0): ParsedPlaybook {
       name: String(play.name ?? 'Play ' + (index + 1)),
       hosts: String(play.hosts ?? 'all'),
       gatherFacts: play.gather_facts === false ? false : true,
-      roles: !flat && Array.isArray(play.roles) ? play.roles.map(String) : [],
+      roles: Array.isArray(play.roles) ? play.roles.map(String) : [],
       globalVars: isMapping(doc.vars) ? { ...doc.vars } : {},
       vars: !flat && isMapping(play.vars) ? { ...play.vars } : {},
       inventory: groups,
       allVars,
       tasks: (play.tasks || []).map(normalizeTask),
       rawObject: doc,
+      visualError: visualYamlError(text),
       playIndex: index,
     };
   } catch (error) {
@@ -115,6 +151,11 @@ function normalizeInventory(raw: any) {
   };
 }
 
+function conditionText(value: unknown): string {
+  if (!Array.isArray(value)) return String(value);
+  return value.map(part => '(' + conditionText(part) + ')').join(' && ') || 'true';
+}
+
 export function normalizeTask(raw: any, index = 0): TaskItem {
   if (!isMapping(raw)) throw new Error('任务必须是 YAML 映射');
   return {
@@ -123,7 +164,7 @@ export function normalizeTask(raw: any, index = 0): TaskItem {
     name: String(raw.name ?? ''),
     type: typeof raw.type === 'string' ? raw.type : Array.isArray(raw.block) ? 'block' : '',
     action_args: isMapping(raw.args) ? { ...raw.args } : {},
-    when: raw.when === undefined ? undefined : Array.isArray(raw.when) ? raw.when.join(' && ') : String(raw.when),
+    when: raw.when === undefined ? undefined : conditionText(raw.when),
     register: raw.register,
     ignore_errors: raw.ignore_errors,
     retries: raw.retries,
@@ -200,26 +241,29 @@ export function writeBlockTask(task: TaskItem, name: string, sections: BlockTask
 
 export function dumpPlaybookYaml(data: ParsedPlaybook): string {
   if (data.parseError) throw new Error(data.parseError);
+  if (data.visualError) throw new Error(data.visualError);
   const original = clone(data.rawObject || {});
   const root: any = Array.isArray(original) ? { plays: original } : original;
-  if (!Array.isArray(root.plays)) {
+  // Flat roles and tasks share a single implicit play. Only introduce an
+  // explicit play when the edit requires a play-specific scope.
+  if (!Array.isArray(root.plays) && (Object.keys(data.vars).length || data.hosts !== (root.hosts ?? 'all'))) {
     const play: any = {};
-    for (const key of ['name', 'hosts', 'gather_facts', 'tasks', 'serial']) {
+    for (const key of ['name', 'hosts', 'gather_facts', 'roles', 'tasks', 'serial']) {
       if (root[key] !== undefined) { play[key] = root[key]; delete root[key]; }
     }
     root.plays = [play];
   }
   const index = data.playIndex ?? 0;
-  const play = root.plays[index];
+  const play = root.plays?.[index] ?? root;
   const rawPlay = editablePlays(data.rawObject)[index] || {};
   if (play.name !== undefined || data.name !== 'Play ' + (index + 1)) play.name = data.name || 'Play ' + (index + 1);
-  play.hosts = data.hosts || 'all';
+  if (play !== root || play.hosts !== undefined) play.hosts = data.hosts || 'all';
   if (rawPlay.gather_facts !== undefined || !data.gatherFacts) {
     play.gather_facts = data.gatherFacts;
   }
   if (data.roles.length || play.roles) play.roles = clone(data.roles);
   if (Object.keys(data.globalVars).length || isMapping(root.vars)) root.vars = clone(data.globalVars);
-  if (Object.keys(data.vars).length || play.vars) play.vars = clone(data.vars);
+  if (play !== root && (Object.keys(data.vars).length || play.vars)) play.vars = clone(data.vars);
 
   const before = normalizeInventory(root.inventory);
   if (!same(before.groups, data.inventory) || !same(before.allVars, data.allVars)) {
@@ -258,6 +302,17 @@ export function dumpTaskYaml(task: TaskItem): string {
   return yaml.dump(taskObject(task), yamlOptions);
 }
 
+export function argumentRequired(type: string, field: import('./pluginSchema').PluginArg, args: Record<string, unknown>): boolean {
+  if (!field.required) return false;
+  if (type === 'systemd' && field.key === 'name' && !args.state &&
+      (args.enabled === undefined || args.enabled === '')) {
+    const reload = String(args.daemon_reload);
+    return !(/^(true|yes|1)$/i.test(reload) || reload.includes('{{'));
+  }
+  if (field.requiredState) return !args.state || args.state === field.requiredState;
+  return true;
+}
+
 // Only rewrite edited fields. Imported arguments can include types or future
 // fields the visual form does not know about.
 export function parseTaskArguments(
@@ -267,7 +322,7 @@ export function parseTaskArguments(
   validate: boolean,
 ): Record<string, any> {
   if (plugin.mappingArgs) {
-    const args = draft.args === undefined ? original : yaml.load(draft.args) ?? {};
+    const args = draft.args === undefined ? original : loadEditableYaml(draft.args) ?? {};
     if (!isMapping(args)) throw new Error('args must be a YAML mapping');
     if (validate && !Object.keys(args).length) throw new Error('set_fact requires at least one variable');
     return args;
@@ -278,16 +333,17 @@ export function parseTaskArguments(
     const input = draft[field.key];
     if (input === undefined) continue;
     const text = input.trim();
-    if (!text && !(plugin.external && field.required && ['text', 'textarea', 'password'].includes(field.type))) {
+    if (!input && !(plugin.external && field.required && ['text', 'textarea', 'password'].includes(field.type))) {
       delete args[field.key];
       continue;
     }
-    if (plugin.external && /^\{\{[\s\S]+\}\}$/.test(text)) {
+    if (/^\{\{[\s\S]+\}\}$/.test(text)) {
       args[field.key] = input;
       continue;
     }
     let value: any = input;
     if (field.type === 'number') {
+      if (!plugin.external && !/^\d+$/.test(input)) throw new Error(field.key + ' must be an unsigned integer');
       value = Number(text);
       if (field.decimal
         ? !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text) || !Number.isFinite(value)
@@ -295,10 +351,23 @@ export function parseTaskArguments(
         throw new Error(field.key + (field.decimal ? ' must be a number' : ' must be an integer'));
       }
     }
-    if (field.type === 'boolean') value = text === 'true';
+    if (field.type === 'boolean') {
+      if (text === 'true' || text === 'false') value = text === 'true';
+      else if (plugin.external || !/^(yes|no|true|false|1|0)$/i.test(input)) throw new Error(field.key + ' must be a boolean');
+    }
+    if (field.type === 'yaml') {
+      if (!text) throw new Error(field.key + ' requires a YAML value');
+      value = loadEditableYaml(input);
+    }
+    if (field.type === 'headers') {
+      // Keep a single header line as text. Explicit flow mappings and
+      // multi-line YAML remain objects, including numeric-looking values.
+      value = text.startsWith('{') || text.includes('\n') ? loadEditableYaml(input) : input;
+    }
     if (field.type === 'mapping' || field.type === 'list' || field.type === 'expression') {
       if (field.type === 'expression' && !/^(\[|-(?:\s|$))/.test(text)) value = input;
-      else value = yaml.load(input);
+      else if (field.type === 'expression' && text.startsWith('[') && !text.endsWith(']')) value = input;
+      else value = loadEditableYaml(input);
       if (field.type === 'mapping' ? !isMapping(value) : field.type === 'list' ? !Array.isArray(value) :
         typeof value !== 'string' && (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))) {
         throw new Error(field.key + ' has an invalid YAML value (' + field.type + ')');
@@ -308,14 +377,63 @@ export function parseTaskArguments(
   }
   if (validate) {
     for (const field of plugin.args) {
-      if (field.required && (!field.requiredUnless || args.state !== field.requiredUnless) &&
+      if (argumentRequired(plugin.type, field, args) &&
           (args[field.key] === undefined || args[field.key] === null ||
-           (!plugin.external && typeof args[field.key] === 'string' && !args[field.key].trim()))) {
+           (!plugin.external && args[field.key] === ''))) {
         throw new Error(field.key + ' is required');
       }
     }
-    if (plugin.type === 'wait_for' && !args.path && !args.host && !args.port) throw new Error('wait_for requires path, host or port');
+    if (plugin.type === 'wait_for' && !args.path && !args.host && args.port === undefined) throw new Error('wait_for requires path, host or port');
     if (plugin.type === 'assert' && Array.isArray(args.that) && !args.that.length) throw new Error('that requires an expression');
   }
   return args;
+}
+
+/**
+ * 递归提取任务列表（含 block/rescue/always/compensate）中实际引用到的插件版本钉选。
+ * 兼容 TaskItem[]（读取 rawTask 以保留 compensate 等扩展字段）与 yaml.load 得到的原始对象。
+ */
+export function pinsUsedInTasks(tasks: unknown, choices: Record<string, string>): Record<string, string> {
+  const pins: Record<string, string> = {};
+  if (!choices || Object.keys(choices).length === 0) return pins;
+  const visited = new WeakSet<object>();
+  const nestedSections = [...blockSections, 'compensate'] as const;
+
+  function visit(list: unknown) {
+    if (!Array.isArray(list) || visited.has(list)) return;
+    visited.add(list);
+    for (const item of list) {
+      if (!isMapping(item)) continue;
+      const raw = isMapping(item.rawTask) ? item.rawTask : item;
+      const taskType = typeof item.type === 'string'
+        ? item.type
+        : (typeof raw.type === 'string' ? raw.type : undefined);
+      if (taskType && Object.prototype.hasOwnProperty.call(choices, taskType)) {
+        pins[taskType] = choices[taskType];
+      }
+      for (const section of nestedSections) {
+        visit(raw[section]);
+        if (raw !== item) visit(item[section]);
+      }
+    }
+  }
+
+  visit(tasks);
+  return pins;
+}
+
+/**
+ * 解析任务文件 YAML 并过滤出实际仍被引用的插件版本钉选。
+ */
+export function filterPinsUsedInTaskYaml(content: string, choices: Record<string, string>): Record<string, string> {
+  if (!choices || Object.keys(choices).length === 0) return {};
+  try {
+    const documents = yaml.loadAll(content);
+    if (documents.length === 1 && Array.isArray(documents[0])) {
+      return pinsUsedInTasks(documents[0], choices);
+    }
+    return {};
+  } catch {
+    return {};
+  }
 }

@@ -271,6 +271,14 @@ func (a *App) SaveProjectTaskFile(projectID int64, relPath, content string, crea
 	return a.sdk.SaveProjectTaskFile(projectID, relPath, content, createOnly)
 }
 
+// SaveProjectTaskFileWithPluginPins 在持有项目插件锁的情况下原子保存独立任务文件及插件版本钉选。
+func (a *App) SaveProjectTaskFileWithPluginPins(projectID int64, relPath, content string, createOnly bool, choices map[string]string) error {
+	if a.sdk == nil {
+		return fmt.Errorf("SDK not initialized")
+	}
+	return a.sdk.SaveProjectTaskFileWithPluginPins(projectID, relPath, content, createOnly, choices)
+}
+
 // RenameProjectTaskFile 重命名项目级任务文件。
 func (a *App) RenameProjectTaskFile(projectID int64, oldPath, newPath string) error {
 	if a.sdk == nil {

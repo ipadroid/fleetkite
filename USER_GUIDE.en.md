@@ -127,6 +127,12 @@ Open the playbook workbench and edit steps in the table and task drawer, or swit
 
 Click "Diff preview" in the top right to confirm the real changes with `--check --diff`, then click "Run now". The run dialog can add and skip tags; a tag can only be selected on one side.
 
+**Development build · Editing playbooks safely**
+
+Renaming a task in a flat playbook keeps top-level roles and handlers in place. The editor switches to YAML for values that could change during conversion, such as `0123`, `22.0` or integers outside JavaScript’s safe range. Edit the original source there. Quote a value only when it should be a string.
+
+Saving checks built-in arguments and task controls offline. For example, a stopped container needs no image, and a standalone systemd daemon reload needs no unit name. HTTP accepts a list such as `[200, 204]`. For `get_url.headers`, enter a single header as text or use braces for a mapping. A task file saved through the project drawer records the selected external plugin version in the project lock. Approval remains separate. Templates and host-dependent checks still run at execution time.
+
 ![The playbook workbench shows the task list and the switch to YAML](website/public/images/docs/playbook-workbench.webp)
 
 ![The diff preview dialog with Check Mode and Diff Mode enabled and the target limited to staging](website/public/images/docs/diff-preview.webp)

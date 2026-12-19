@@ -12,6 +12,7 @@ import { useProjectPluginCatalogue } from '../components/Project/useProjectPlugi
 import { TaskItem, getPluginByType } from '../components/Project/pluginSchema';
 import { reorderTasks, TaskDragHandle, TaskRowActions, useTaskRowOrder } from '../components/Project/TaskRowControls';
 import {
+  visualYamlError,
   parseTasksYaml,
   dumpTasksYaml,
   isMapping,
@@ -334,7 +335,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
   const [detailTab, setDetailTab] = useState<RoleFileSection>('tasks');
 
   // 双模式切换 ('visual' | 'yaml')
-  const [detailMode, setDetailMode] = useState<'visual' | 'yaml'>('visual');
+  const [preferredMode, setDetailMode] = useState<'visual' | 'yaml'>('visual');
 
   // 4 个目录的多文件列表、当前激活文件及各文件草稿状态
   const [roleFilesBySection, setRoleFilesBySection] = useState<Record<RoleFileSection, RoleFileEntry[]>>(fallbackEntriesFromDetail);
@@ -432,6 +433,10 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
   const currentSelectedRole = roles.find(role => roleKey(role) === selectedRoleKey);
   const selectedProject = projects.find(project => project.id === currentSelectedRole?.projectId);
   const { plugins: projectPlugins } = useProjectPluginCatalogue(selectedProject?.id, isDrawerOpen);
+  const activeYaml = detailTab === 'tasks' ? tasksDraft : detailTab === 'handlers' ? handlersDraft : detailTab === 'vars' ? varsDraft : '';
+  const visualError = useMemo(() => visualYamlError(activeYaml), [activeYaml]);
+  const activeValid = detailTab === 'tasks' ? tasksValid : detailTab === 'handlers' ? handlersValid : varsValid;
+  const detailMode = visualError || !activeValid ? 'yaml' : preferredMode;
   const detailReady = selectedRoleKey !== null && selectedRoleKey === loadedRoleKey;
 
   const applySectionContentToState = (section: RoleFileSection, txt: string) => {
@@ -706,6 +711,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
 
   // 模式切换
   const handleToggleMode = (targetMode: 'visual' | 'yaml') => {
+    if (targetMode === 'visual' && visualError) return showToast(visualError, 'warning');
     if (targetMode === 'visual') {
       // 从 YAML 切换到 可视化前检查语法
       if (detailTab === 'tasks' && !tasksValid) {
@@ -977,6 +983,21 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
 
     setSaving(true);
     try {
+      // Preflight the complete batch before writing its first file.
+      const checkTasks = async (path: string, source: string) => {
+        try { await api.projects.validateDraft('tasks', source); }
+        catch (error) { throw new Error(path + ': ' + String(error)); }
+      };
+      if (multiFileAvailable) {
+        for (const item of dirtyEntries) {
+          if (item.section === 'tasks' || item.section === 'handlers') {
+            await checkTasks(item.section + '/' + item.relPath, item.draftContent);
+          }
+        }
+      } else {
+        await checkTasks('tasks', tasksDraft);
+        await checkTasks('handlers', handlersDraft);
+      }
       const nameChanged = !currentSelectedRole.projectId && name !== currentSelectedRole.name;
       if (multiFileAvailable) {
         for (const item of dirtyEntries) {
@@ -1880,7 +1901,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
                               }}
                             >
                               <span>{tasksValid ? '✓' : '⚠️'}</span>
-                              <span>{tasksValid ? t('roles.yamlValid') : tasksError}</span>
+                              <span>{tasksValid ? visualError || t('roles.yamlValid') : tasksError}</span>
                             </span>
                             <span style={{ fontSize: '11px', color: '#94a3b8' }}>支持实时双向同步</span>
                           </div>
@@ -1959,7 +1980,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
                               }}
                             >
                               <span>{varsValid ? '✓' : '⚠️'}</span>
-                              <span>{varsValid ? t('roles.yamlValid') : varsError}</span>
+                              <span>{varsValid ? visualError || t('roles.yamlValid') : varsError}</span>
                             </span>
                             <span style={{ fontSize: '11px', color: '#94a3b8' }}>支持实时双向同步</span>
                           </div>
@@ -2148,7 +2169,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
                               }}
                             >
                               <span>{handlersValid ? '✓' : '⚠️'}</span>
-                              <span>{handlersValid ? t('roles.yamlValid') : handlersError}</span>
+                              <span>{handlersValid ? visualError || t('roles.yamlValid') : handlersError}</span>
                             </span>
                             <span style={{ fontSize: '11px', color: '#94a3b8' }}>支持实时双向同步</span>
                           </div>

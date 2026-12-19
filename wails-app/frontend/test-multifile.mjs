@@ -97,7 +97,7 @@ const bundle = await esbuild.build({
       export { I18nProvider } from './src/i18n/index.tsx';
       export { ToastProvider } from './src/components/common/Toast.tsx';
       export { FileSwitchBar } from './src/components/Project/FileSwitchBar.tsx';
-      export { ProjectTaskFileEditor, extractIncludeTaskPaths } from './src/components/Project/ProjectTaskFileEditor.tsx';
+      export { ProjectTaskFileEditor, extractIncludeTaskPaths, pinsUsedInTasks, filterPinsUsedInTaskYaml } from './src/components/Project/ProjectTaskFileEditor.tsx';
       export { useProjectTaskFiles } from './src/components/Project/useProjectTaskFiles.ts';
     `,
     resolveDir: frontendDir,
@@ -118,7 +118,7 @@ const bundle = await esbuild.build({
 });
 const mod = { exports: {} };
 new Function('exports', 'require', 'module', bundle.outputFiles[0].text)(mod.exports, require, mod);
-const { I18nProvider, ToastProvider, FileSwitchBar, ProjectTaskFileEditor, extractIncludeTaskPaths, useProjectTaskFiles } = mod.exports;
+const { I18nProvider, ToastProvider, FileSwitchBar, ProjectTaskFileEditor, extractIncludeTaskPaths, pinsUsedInTasks, filterPinsUsedInTaskYaml, useProjectTaskFiles } = mod.exports;
 
 const blockTask = normalizeTask({
   name: 'Outer Block',
@@ -238,6 +238,84 @@ const editorHtml = renderToStaticMarkup(
 );
 assert.match(editorHtml, /tasks\/core\.yml/);
 assert.match(editorHtml, /\.\.\/fixtures\/included\.yml/);
+
+// 7. 验证任务文件插件版本钉选提取与过滤（含 block/rescue/always/compensate 嵌套与删除过滤）
+const sampleChoices = {
+  'acme/top': 'sha-top',
+  'acme/block': 'sha-block',
+  'acme/rescue': 'sha-rescue',
+  'acme/always': 'sha-always',
+  'acme/comp': 'sha-comp',
+  'acme/deleted': 'sha-deleted',
+};
+const nestedTaskItems = [
+  { id: 't1', name: 'Top', type: 'acme/top', action_args: {} },
+  {
+    id: 't2',
+    name: 'Block',
+    type: 'block',
+    action_args: {},
+    rawTask: {
+      block: [{ type: 'acme/block' }],
+      rescue: [{ type: 'acme/rescue' }],
+      always: [{ type: 'acme/always' }],
+      compensate: [{ type: 'acme/comp' }],
+    },
+  },
+];
+assert.deepEqual(pinsUsedInTasks(nestedTaskItems, sampleChoices), {
+  'acme/top': 'sha-top',
+  'acme/block': 'sha-block',
+  'acme/rescue': 'sha-rescue',
+  'acme/always': 'sha-always',
+  'acme/comp': 'sha-comp',
+});
+const filteredYaml = `
+- name: Keep compensate only
+  type: block
+  block:
+    - type: debug
+  compensate:
+    - type: acme/comp
+`;
+assert.deepEqual(filterPinsUsedInTaskYaml(filteredYaml, sampleChoices), {
+  'acme/comp': 'sha-comp',
+});
+assert.deepEqual(filterPinsUsedInTaskYaml('- broken: [', sampleChoices), {});
+
+// 验证 draftPins 回显对应版本定义名称
+const pinnedEditorHtml = renderToStaticMarkup(
+  React.createElement(
+    I18nProvider,
+    null,
+    React.createElement(
+      ToastProvider,
+      null,
+      React.createElement(ProjectTaskFileEditor, {
+        filePath: 'tasks/pinned.yml',
+        content: '- name: Check\n  type: acme/health\n',
+        savedContent: '- name: Check\n  type: acme/health\n',
+        draftPins: { 'acme/health': 'sha-v1' },
+        mode: 'visual',
+        onModeChange: () => {},
+        onDraftChange: () => {},
+        onSave: async () => true,
+        onDiscard: () => {},
+        onJumpIncludeTask: () => {},
+        projectPlugins: [],
+        pluginVersions: {
+          'acme/health': [
+            { type: 'acme/health', name: 'Health v2', category: 'ops', icon: '🩺', sha256: 'sha-v2', fields: [] },
+            { type: 'acme/health', name: 'Health v1', category: 'ops', icon: '🩺', sha256: 'sha-v1', fields: [] },
+          ],
+        },
+        saving: false,
+        loading: false,
+      }),
+    ),
+  ),
+);
+assert.match(pinnedEditorHtml, /Health v1/);
 
 delete globalThis.window;
 delete globalThis.localStorage;

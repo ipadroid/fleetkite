@@ -932,7 +932,7 @@ _无参数。_
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `name` | string | 是 | — | Remote service or systemd unit name. |
+| `name` | string |  | — | Systemd unit name. Omit only for a standalone daemon reload. |
 | `state` | string |  | `started`, `stopped`, `restarted`, `reloaded` | Desired state or operation. |
 | `enabled` | boolean |  | — | Whether to enable startup at boot. Omit to leave it unchanged. |
 | `daemon_reload` | boolean |  | `false` | Reload systemd unit definitions. |

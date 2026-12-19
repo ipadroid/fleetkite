@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { ProjectTaskFileEntry } from '../../services/api';
 import { useToast } from '../common/Toast';
-import { dumpTasksYaml, parseTasksYaml, readBlockTasks } from './playbookParser';
+import { visualYamlError, pinsUsedInTasks, dumpTasksYaml, parseTasksYaml, readBlockTasks } from './playbookParser';
 import { getPluginByType, previewTaskArguments, type PluginDefinition, type TaskItem } from './pluginSchema';
 import { isDynamicTemplatePath } from './taskFilePaths';
 import { TaskDrawer } from './TaskDrawer';
@@ -21,10 +21,11 @@ interface ProjectTaskFileEditorProps {
   entry?: ProjectTaskFileEntry;
   content: string;
   savedContent: string;
+  draftPins?: Record<string, string>;
   mode: ProjectEditorMode;
   onModeChange: (mode: ProjectEditorMode) => void;
-  onDraftChange: (nextContent: string) => void;
-  onSave: (content: string) => Promise<boolean>;
+  onDraftChange: (nextContent: string, nextPins?: Record<string, string>) => void;
+  onSave: (content: string, pins?: Record<string, string>) => Promise<boolean>;
   onDiscard: () => void;
   onJumpIncludeTask: (includeFile: string) => void;
   projectPlugins: PluginDefinition[];
@@ -57,6 +58,8 @@ export function extractIncludeTaskPaths(task: TaskItem): string[] {
   return Array.from(new Set(paths));
 }
 
+export { pinsUsedInTasks, filterPinsUsedInTaskYaml } from './playbookParser';
+
 /**
  * 项目级任务文件独立编辑器（支持可视化任务编排与 YAML 源码双模式）
  */
@@ -66,6 +69,7 @@ export function ProjectTaskFileEditor({
   entry,
   content,
   savedContent,
+  draftPins = {},
   mode,
   onModeChange,
   onDraftChange,
@@ -96,25 +100,33 @@ export function ProjectTaskFileEditor({
     }
   }, [content]);
 
-  const dirty = content !== savedContent;
+  const visualError = useMemo(() => visualYamlError(content), [content]);
+  const canEditVisually = parsed.valid && !visualError;
+  const effectivePins = useMemo(
+    () => (parsed.valid ? pinsUsedInTasks(parsed.tasks, draftPins) : draftPins),
+    [parsed, draftPins],
+  );
+
+  const dirty = content !== savedContent || Object.keys(effectivePins).length > 0;
 
   const handleToggleMode = (nextMode: ProjectEditorMode) => {
-    if (nextMode === 'visual' && !parsed.valid) {
-      showToast(t('projects.taskFileYamlInvalidSwitch'), 'warning');
+    if (nextMode === 'visual' && !canEditVisually) {
+      showToast(visualError || t('projects.taskFileYamlInvalidSwitch'), 'warning');
       return;
     }
     onModeChange(nextMode);
   };
 
-  const applyVisualTasks = (nextTasks: TaskItem[]) => {
-    onDraftChange(dumpTasksYaml(nextTasks));
+  const applyVisualTasks = (nextTasks: TaskItem[], nextPinCandidates?: Record<string, string>) => {
+    const filteredPins = pinsUsedInTasks(nextTasks, nextPinCandidates ?? draftPins);
+    onDraftChange(dumpTasksYaml(nextTasks), filteredPins);
   };
 
-  const handleSaveDrawerTask = (task: TaskItem) => {
+  const handleSaveDrawerTask = (task: TaskItem, pins: Record<string, string> = {}) => {
     const nextTasks = editingTask
       ? parsed.tasks.map((item) => (item.id === editingTask.id ? task : item))
       : [...parsed.tasks, task];
-    applyVisualTasks(nextTasks);
+    applyVisualTasks(nextTasks, { ...draftPins, ...pins });
     setIsDrawerOpen(false);
     setEditingTask(null);
     showToast(t('projects.taskFileDraftUpdated'), 'info');
@@ -145,17 +157,18 @@ export function ProjectTaskFileEditor({
 
   return (
     <div className="card project-file-editor">
-      <ProjectEditorToolbar title={filePath} fileControls={fileControls} badge={locationLabel} mode={parsed.valid ? mode : 'yaml'}
+      <ProjectEditorToolbar title={filePath} fileControls={fileControls} badge={locationLabel} mode={canEditVisually ? mode : 'yaml'}
         onModeChange={handleToggleMode} dirty={dirty} valid={parsed.valid} busy={saving}
-        onDiscard={onDiscard} onSave={() => void onSave(content)}>
+        onDiscard={onDiscard} onSave={() => void onSave(content, effectivePins)}>
         <button type="button" className="btn btn-secondary btn-sm" disabled={saving}
-          onClick={() => onDraftChange(DEFAULT_PROJECT_TASK_FILE_TEMPLATE)}>📋 {t('roles.fillExample')}</button>
-        {mode === 'visual' && parsed.valid && (
+          onClick={() => onDraftChange(DEFAULT_PROJECT_TASK_FILE_TEMPLATE, {})}>📋 {t('roles.fillExample')}</button>
+        {mode === 'visual' && canEditVisually && (
           <button type="button" className="btn btn-primary btn-sm" disabled={saving}
             onClick={() => { setEditingTask(null); setIsDrawerOpen(true); }}>➕ {t('projects.addTaskStep')}</button>
         )}
       </ProjectEditorToolbar>
 
+      {visualError && <p role="alert">{visualError}</p>}
       {!parsed.valid && (
         <div
           style={{
@@ -170,7 +183,7 @@ export function ProjectTaskFileEditor({
         </div>
       )}
 
-      {mode === 'visual' && parsed.valid ? (
+      {mode === 'visual' && canEditVisually ? (
         parsed.tasks.length > 0 ? (
           <div style={{ overflowX: 'auto' }}>
             <table className="table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', margin: 0 }}>
@@ -186,7 +199,9 @@ export function ProjectTaskFileEditor({
               </thead>
               <tbody>
                 {parsed.tasks.map((task, index) => {
-                  const pluginDef = getPluginByType(task.type) ?? projectPlugins.find((p) => p.type === task.type);
+                  const pluginDef = getPluginByType(task.type)
+                    ?? projectPlugins.find((p) => p.type === task.type)
+                    ?? pluginVersions[task.type]?.find((p) => p.sha256 === effectivePins[task.type]);
                   const summary = previewTaskArguments(task, pluginDef) || t('projects.noParams');
                   const includeTargets = extractIncludeTaskPaths(task);
                   return (
@@ -321,6 +336,7 @@ export function ProjectTaskFileEditor({
         isOpen={isDrawerOpen}
         externalPlugins={projectPlugins}
         pluginVersions={pluginVersions}
+        initialPins={effectivePins}
         task={editingTask}
         onClose={() => {
           setIsDrawerOpen(false);

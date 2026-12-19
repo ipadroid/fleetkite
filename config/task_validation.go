@@ -48,13 +48,11 @@ func (v taskValidator) validate(tasks []Task) error {
 			task.Name = fmt.Sprintf("Task %d", i)
 		}
 		if len(task.Compensate) > 0 {
-			if task.Loop != nil || task.Async > 0 || task.DelegateTo != "" || len(task.Block) > 0 ||
-				task.Type == "include_tasks" || task.Type == "include_vars" || task.Type == "include_role" {
+			if !task.canCompensate() {
 				return fmt.Errorf("task %q: compensate requires a synchronous task on the current host", task.Name)
 			}
 			for _, action := range task.Compensate {
-				if len(action.Compensate) > 0 || action.Loop != nil || action.Async > 0 || action.DelegateTo != "" ||
-					action.RunOnce || action.IgnoreErrors || len(action.Block) > 0 || action.Type == "include_tasks" || action.Type == "include_vars" || action.Type == "include_role" {
+				if !action.canCompensate() || len(action.Compensate) > 0 || action.RunOnce || action.IgnoreErrors {
 					return fmt.Errorf("task %q: compensation steps must be synchronous tasks on the current host", task.Name)
 				}
 			}
@@ -122,4 +120,9 @@ func (v taskValidator) validate(tasks []Task) error {
 		}
 	}
 	return nil
+}
+
+func (task Task) canCompensate() bool {
+	return task.Loop == nil && task.Async <= 0 && task.DelegateTo == "" && len(task.Block) == 0 &&
+		task.Type != "include_tasks" && task.Type != "include_vars" && task.Type != "include_role"
 }

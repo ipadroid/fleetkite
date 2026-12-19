@@ -573,6 +573,14 @@ export interface ProjectAutomation {
 }
 
 export const projectApi = {
+  async validateDraft(kind: 'playbook' | 'tasks' | 'task', source: string): Promise<void> {
+    await getApp().ValidateDesktopDraft(kind, source);
+  },
+
+  async localPlugins(): Promise<string[]> {
+    return (await getApp().DesktopLocalPlugins()) ?? [];
+  },
+
   async formatYaml(source: string): Promise<string> {
     const app = getApp();
     if (!app?.FormatProjectYAML) throw new Error('YAML formatting requires the current desktop backend');
@@ -645,16 +653,19 @@ export const projectApi = {
   async createProject(project: Partial<Project>): Promise<number> {
     const app = getApp();
     if (!app) throw new Error('Wails bridge not available');
+    if (project.config !== undefined) await projectApi.validateDraft('playbook', project.config);
     return await app.CreateProject(project);
   },
 
   async updateProject(id: number, project: Partial<Project>): Promise<void> {
     const app = getApp();
     if (!app) throw new Error('Wails bridge not available');
+    if (project.config !== undefined) await projectApi.validateDraft('playbook', project.config);
     return await app.UpdateProject(id, project);
   },
 
   async updateWithPluginPins(id: number, project: Partial<Project>, pins: Record<string, string>): Promise<void> {
+    if (project.config !== undefined) await projectApi.validateDraft('playbook', project.config);
     await getApp().UpdateProjectWithPluginPins(id, project, pins);
   },
 
@@ -684,6 +695,28 @@ export const projectApi = {
       throw new Error('Project task files require the current desktop backend');
     }
     await app.SaveProjectTaskFile(projectId, relPath, content, createOnly);
+  },
+
+  async saveTaskFileWithPluginPins(
+    projectId: number,
+    relPath: string,
+    content: string,
+    createOnly: boolean,
+    pins: Record<string, string>,
+  ): Promise<void> {
+    const app = getApp() as {
+      SaveProjectTaskFileWithPluginPins?: (
+        projectId: number,
+        relPath: string,
+        content: string,
+        createOnly: boolean,
+        choices: Record<string, string>,
+      ) => Promise<void>;
+    } | null;
+    if (!app || typeof app.SaveProjectTaskFileWithPluginPins !== 'function') {
+      throw new Error('Project task file plugin pins require the current desktop backend');
+    }
+    await app.SaveProjectTaskFileWithPluginPins(projectId, relPath, content, createOnly, pins);
   },
 
   async renameTaskFile(projectId: number, oldPath: string, newPath: string): Promise<void> {

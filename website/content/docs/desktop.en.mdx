@@ -64,6 +64,12 @@ Open "SFTP files" in the right toolbar to manage remote directories. Drag-and-dr
 
 ![Demo playbook tasks with a YAML view switch and a diff preview action](/images/docs/playbook-workbench.webp)
 
+**Development build · Editing playbooks safely**
+
+Renaming a task in a flat playbook keeps top-level roles and handlers in place. The editor switches to YAML for values that could change during conversion, such as `0123`, `22.0` or integers outside JavaScript’s safe range. Edit the original source there. Quote a value only when it should be a string.
+
+Saving checks built-in arguments and task controls offline. For example, a stopped container needs no image, and a standalone systemd daemon reload needs no unit name. HTTP accepts a list such as `[200, 204]`. For `get_url.headers`, enter a single header as text or use braces for a mapping. A task file saved through the project drawer records the selected external plugin version in the project lock. Approval remains separate. Templates and host-dependent checks still run at execution time.
+
 ## Role management
 
 The left column lists the public roles and the project roles grouped by project; imported ZIP projects appear there too. With a role selected, the four tabs on the right — task definitions, role variables, event handlers and rendered templates — each carry a multi-file switcher that can create, edit, rename and delete the files in that directory (the role entry point `tasks/main.yml` / `main.yaml` is protected from being deleted or moved away). Clicking an `include_tasks` path on a task row jumps to the file or creates it inside the role.

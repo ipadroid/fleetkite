@@ -108,10 +108,17 @@ func SaveWithProjectPins(dir string, pins map[string]Pin, save func() error) err
 		if len(added) == 0 {
 			return save()
 		}
+		_, statErr := os.Lstat(filename)
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
+		}
 		if err := atomicJSON(filename, lock); err != nil {
 			return err
 		}
 		if err := save(); err != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				return errors.Join(err, os.Remove(filename))
+			}
 			for _, id := range added {
 				delete(lock.Plugins, id)
 			}

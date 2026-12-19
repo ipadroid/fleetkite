@@ -3,8 +3,8 @@ import { parseGroupVariables, parseVariableValue, formatVariableValue } from './
 import * as yaml from 'js-yaml';
 import { readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { PLUGIN_DEFINITIONS, getPluginByType, previewTaskArguments, pluginFromManifest } from './src/components/Project/pluginSchema.ts';
-import { parsePlaybookYaml, dumpPlaybookYaml, parseTasksYaml, dumpTasksYaml, validatePlaybookYaml, parseTaskArguments, normalizeTask, taskObject, readBlockTasks, writeBlockTask } from './src/components/Project/playbookParser.ts';
+import { selectedVersion, taskControlLabels, PLUGIN_DEFINITIONS, getPluginByType, previewTaskArguments, pluginFromManifest } from './src/components/Project/pluginSchema.ts';
+import { visualYamlError, loadEditableYaml, parsePlaybookYaml, dumpPlaybookYaml, parseTasksYaml, dumpTasksYaml, validatePlaybookYaml, parseTaskArguments, normalizeTask, taskObject, readBlockTasks, writeBlockTask } from './src/components/Project/playbookParser.ts';
 
 const groupVariables = { port: 8080, enabled: false, label: 'true', id: '0102', multiline: 'one\ntwo', tags: ['web'], options: { retries: 2 }, empty: null };
 const groupJSON = JSON.stringify(groupVariables);
@@ -156,8 +156,35 @@ const flatFactsDoc = { name: 'flat', hosts: 'all', gather_facts: false, tasks: [
 const parsedFlatFacts = parsePlaybookYaml(yaml.dump(flatFactsDoc));
 assert.equal(parsedFlatFacts.gatherFacts, false);
 const dumpedFlatFacts = yaml.load(dumpPlaybookYaml(parsedFlatFacts));
-assert.equal(dumpedFlatFacts.gather_facts, undefined);
-assert.equal(dumpedFlatFacts.plays[0].gather_facts, false);
+assert.deepEqual(dumpedFlatFacts, flatFactsDoc);
+for (const tasks of [undefined, [{ name: 'one', type: 'debug' }]]) {
+  const flat = { roles: ['common'], handlers: [{ type: 'debug' }], ...(tasks ? { tasks } : {}) };
+  const edit = parsePlaybookYaml(yaml.dump(flat));
+  assert.deepEqual(edit.roles, ['common']);
+  if (tasks) edit.tasks[0].name = 'edited';
+  const saved = yaml.load(dumpPlaybookYaml(edit));
+  assert.deepEqual(saved.roles, flat.roles);
+  assert.equal(saved.plays, undefined);
+  assert.deepEqual(saved.handlers, flat.handlers);
+  const migrated = yaml.load(dumpPlaybookYaml({ ...edit, vars: { port: 22 } }));
+  assert.equal(migrated.roles, undefined);
+  assert.deepEqual(migrated.plays[0].roles, flat.roles);
+  assert.deepEqual(migrated.handlers, flat.handlers);
+  if (tasks) assert.equal(migrated.plays[0].tasks[0].name, 'edited');
+}
+for (const token of ['0123', '9007199254740993', '22.0', '.inf', '.nan', '2026-12-20', '!!str 22']) {
+  const text = 'servers: [{ip: 192.0.2.1, port: ' + token + '}]';
+  assert.equal(validatePlaybookYaml(text).valid, true);
+  assert.throws(() => dumpPlaybookYaml(parsePlaybookYaml(text)), /YAML/);
+  assert.throws(() => loadEditableYaml('- type: set_fact\n  args: {val: ' + token + '}'), /YAML/);
+}
+assert.equal(visualYamlError('mode: "0644"\nmsg: |\n  22.0\n# 0123'), undefined);
+assert.equal(validatePlaybookYaml('gather_facts: "false"').valid, false);
+const controlled = normalizeTask({type:'debug', become:false, ignore_errors:false, run_once:false,
+  when: [['a','b'], 'c'], until:false, retries:3, poll:0});
+assert.equal(controlled.when, '((a) && (b)) && (c)');
+assert.deepEqual(taskControlLabels(controlled), ['become=false', 'run_once=false','ignore_errors=false','poll=0','retries=3','until=false']);
+assert.deepEqual(taskObject(controlled).when, [['a','b'], 'c']);
 
 const pluginDir = new URL('../../plugins/', import.meta.url);
 const registered = readdirSync(pluginDir).filter(name => name.endsWith('.go') && !name.endsWith('_test.go')).flatMap(name =>
@@ -236,6 +263,44 @@ assert.doesNotMatch(previewTaskArguments(normalizeTask(tasks.find(task => task.t
 assert.throws(() => parseTaskArguments(getPluginByType('expect'), {}, { ...inputs.expect, responses: 'bad' }, true));
 assert.throws(() => parseTaskArguments(getPluginByType('wait_for'), {}, { port: '22.5' }, true));
 assert.throws(() => parseTaskArguments(getPluginByType('docker'), {}, { name: 'test' }, true));
+const editedArgs = (type, draft) => parseTaskArguments(getPluginByType(type), {}, draft, true);
+for (const type of ['docker','podman']) {
+  assert.equal(editedArgs(type, {name:'app', state:'stopped'}).image, undefined);
+  assert.equal(editedArgs(type, {name:'app',state:'{{ state }}',ports:'{{ ports }}'}).ports, '{{ ports }}');
+}
+assert.deepEqual(editedArgs('systemd',{daemon_reload:'true'}), {daemon_reload:true});
+assert.throws(() => editedArgs('systemd',{daemon_reload:'true', enabled:'false'}));
+assert.equal(editedArgs('cron',{name:'test',state:'{{ state }}'}).job, undefined);
+for (const enabled of ['yes', 'NO', '{{ flag }}']) {
+  assert.equal(editedArgs('service',{name:'demo', enabled}).enabled, enabled);
+}
+assert.throws(() => editedArgs('service',{name:'demo', enabled:'invalid'}));
+assert.equal(editedArgs('debug',{msg:'   '}).msg, '   ');
+assert.equal(editedArgs('wait_for',{port:'{{ port }}'}).port, '{{ port }}');
+assert.equal(editedArgs('assert',{that:'[1, 2].size() == 2'}).that, '[1, 2].size() == 2');
+assert.deepEqual(editedArgs('http',{url:'https://example.invalid',method:'POST',status_code:'[200,204]',json_body:'[1, 2]',timeout:'{{ secs }}'}),
+  {url:'https://example.invalid',method:'POST',status_code:[200,204],json_body:[1,2],timeout:'{{ secs }}'});
+assert.equal(editedArgs('get_url',{...inputs.get_url,headers:'X-Foo: 123'}).headers,'X-Foo: 123');
+assert.equal(editedArgs('fail',{when:'false'}).when, 'false');
+assert.equal(editedArgs('template',{...inputs.template,owner:'abc',group:'staff'}).group, 'staff');
+const secret = 'REDACTION_SENTINEL';
+const manifest = properties => pluginFromManifest({name:'acme/test',manifest:{title:'Test',argsSchema:{properties}}});
+const nested = manifest({entries:{type:'array', items:{type:'object',properties:{
+  opaque:{type:'string','x-sensitive':true},value:{type:'string'}}}}});
+const sample = normalizeTask({type:'acme/test',args:{entries:[{opaque:secret,value:'public'}]}});
+assert.doesNotMatch(previewTaskArguments(sample, nested), /REDACTION_SENTINEL/);
+assert.match(previewTaskArguments(sample, nested), /public/);
+assert.doesNotMatch(previewTaskArguments(sample), /REDACTION_SENTINEL/);
+assert.doesNotMatch(previewTaskArguments(normalizeTask({type:'set_fact',args:{cfg:{password:secret}}})), /REDACTION_SENTINEL/);
+const complex = manifest({items:{type:'array',items:{type:'object',oneOf:[{}],properties:{a:{type:'number'}}}}});
+assert.equal(complex.args[0].itemFields, undefined);
+const hidden = manifest({cfg:{type:'object','x-sensitive':true}});
+assert.equal(hidden.yamlOnly,true);
+assert.equal(hidden.args[0].type,'mapping');
+const versions = [{...nested,sha256:'a'},{...hidden,sha256:'b'}];
+assert.equal(selectedVersion(versions,'b').yamlOnly,true);
+assert.equal(selectedVersion(versions,'a').yamlOnly,false);
+assert.equal(selectedVersion(versions,'missing'),undefined);
 if (process.env.FLEETKITE_TEST_CLI) {
   const input = yaml.dump({ servers: [{ ip: '192.0.2.10' }], plays: [{ hosts: 'all', tasks }] });
   const result = spawnSync(process.env.FLEETKITE_TEST_CLI, ['validate', '--inline', '--config', '-'], { input, encoding: 'utf8' });

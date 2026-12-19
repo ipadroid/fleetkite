@@ -4,8 +4,8 @@ import { useI18n } from '../../i18n';
 import { api } from '../../services/api';
 import { PluginListField } from './PluginListField';
 import type { PluginExample } from './pluginSchema';
-import { PLUGIN_DEFINITIONS, PluginDefinition, TaskItem } from './pluginSchema';
-import { blockSections, dumpTaskYaml, isMapping, normalizeTask, parseTaskArguments, readBlockTasks, taskObject, writeBlockTask } from './playbookParser';
+import { selectedVersion, PLUGIN_DEFINITIONS, PluginDefinition, TaskItem } from './pluginSchema';
+import { argumentRequired, loadEditableYaml, blockSections, dumpTaskYaml, isMapping, normalizeTask, parseTaskArguments, readBlockTasks, taskObject, writeBlockTask } from './playbookParser';
 import type { BlockSection, BlockTasks } from './playbookParser';
 import { reorderTasks, TaskRowActions } from './TaskRowControls';
 import './TaskDrawer.css';
@@ -27,9 +27,11 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
   const { language, t } = useI18n();
   const zh = language === 'zh';
   const headingId = useId();
+  const [localPlugins, setLocalPlugins] = useState<string[]>();
   const [mode, setMode] = useState<'form' | 'block' | 'yaml'>('form');
   const [name, setName] = useState('');
   const [selectedType, setSelectedType] = useState('shell');
+  const [versionTask, setVersionTask] = useState<TaskItem>();
   const [draftArgs, setDraftArgs] = useState<Record<string, string>>({});
   const [register, setRegister] = useState('');
   const [taskTimeout, setTaskTimeout] = useState('');
@@ -55,6 +57,10 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
 
   useEffect(() => {
     if (!isOpen) return;
+    let current = true;
+    api.projects.localPlugins().then(names => { if (current) setLocalPlugins(names); })
+      .catch(() => { if (current) setLocalPlugins(undefined); });
+    setVersionTask(undefined);
     resetForm(task);
     setYamlDraft(task ? dumpTaskYaml(task) : '');
     setBlockTasks({});
@@ -71,20 +77,25 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
         setError(String(error));
       }
     } else {
-      const entry = definitions.find(plugin => plugin.type === task?.type);
+      const entry = definitionsFor(initialPins ?? {}).find(plugin => plugin.type === task?.type);
       setMode(task && (!entry || entry.yamlOnly) ? 'yaml' : 'form');
     }
+    return () => { current = false; };
   }, [isOpen, task]);
 
-  const definitions = [...PLUGIN_DEFINITIONS, ...externalPlugins, ...Object.values(pluginVersions).flatMap(versions => {
-    const chosen = versions.find(entry => entry.sha256 === pins[entry.type]) ?? versions[0];
-    return chosen ? [chosen] : [];
-  })];
+  function definitionsFor(choices: Record<string, string>) {
+    return [...PLUGIN_DEFINITIONS, ...externalPlugins, ...Object.values(pluginVersions).flatMap(versions => {
+      const chosen = selectedVersion(versions, choices[versions[0]?.type]);
+      return chosen ? [chosen] : [];
+    })];
+  }
+  const definitions = definitionsFor(pins);
   const plugin = definitions.find(definition => definition.type === selectedType);
-  const originalArgs = selectedType === task?.type ? task.action_args : {};
+  const currentTask = versionTask ?? task;
+  const originalArgs = selectedType === currentTask?.type ? currentTask.action_args : {};
   const matches = definitions.filter((entry) =>
     entry.type === selectedType || (entry.type + ' ' + entry.name + ' ' + entry.category).toLowerCase().includes(search.trim().toLowerCase()));
-  const baseTask: TaskItem = task || {
+  const baseTask: TaskItem = currentTask || {
     id: 'task_' + Math.random().toString(36).slice(2),
     name: '', type: 'shell', action_args: {},
   };
@@ -113,15 +124,15 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
   }
 
   function fromYaml(): TaskItem {
-    const raw = yaml.load(yamlDraft);
+    const raw = loadEditableYaml(yamlDraft);
     function validate(value: unknown) {
-      if (!isMapping(value) || (typeof value.type !== 'string' && (!Array.isArray(value.block) || !value.block.length))) {
+      if (!isMapping(value) || ((typeof value.type !== 'string' || !value.type.trim()) && (!Array.isArray(value.block) || !value.block.length))) {
         throw new Error(zh ? '任务需要 type 或非空 block' : 'A task needs a type or a nonempty block.');
       }
       if (value.args !== undefined && !isMapping(value.args)) {
         throw new Error(zh ? 'args 必须是 YAML 映射' : 'args must be a YAML mapping.');
       }
-      for (const group of blockSections) {
+      for (const group of [...blockSections, 'compensate']) {
         const tasks = value[group];
         if (tasks === undefined) continue;
         if (!Array.isArray(tasks)) throw new Error(group + ' must be a task list');
@@ -149,11 +160,15 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
     try {
       const next = mode === 'block' ? fromBlock(true) : mode === 'form' ? fromForm(true) : fromYaml();
       setSaving(true);
+      await api.projects.validateDraft('task', dumpTaskYaml(next));
       const used: Record<string, string> = {};
       const validations: Promise<void>[] = [];
       function collect(raw: Record<string, unknown>) {
         if (typeof raw.type === 'string') {
           const selected = definitions.find(entry => entry.type === raw.type);
+          if (raw.type.includes('/') && !selected?.sha256) {
+            throw new Error(zh ? '请先安装并选择外置插件版本。' : 'Install and select the external plugin version first.');
+          }
           if (selected?.sha256) {
             used[selected.type] = selected.sha256;
             const args = isMapping(raw.args) ? raw.args : {};
@@ -227,6 +242,29 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
     return <label>{zh ? '首次使用版本' : 'Version for this project'}
       <select className="form-input" value={plugin.sha256} disabled={saving} onChange={event => {
         const digest = event.target.value;
+        const next = selectedVersion(options, digest);
+        if (!next) return;
+        try {
+          // Preserve edits under their old types. Never reinterpret the same
+          // draft strings using fields from a different plugin version.
+          const pending = mode === 'form' ? fromForm(false) : fromYaml();
+          if (pending.type !== plugin.type) throw new Error(zh ? '任务类型已改变，请先核对 YAML。' : 'Task type changed. Review the YAML first.');
+          const before = new Set(plugin.args.map(arg => arg.key));
+          const after = new Set(next.args.map(arg => arg.key));
+          const changes = [...next.args.filter(arg => !before.has(arg.key)).map(arg => '+' + arg.key),
+            ...plugin.args.filter(arg => !after.has(arg.key)).map(arg => '-' + arg.key),
+            ...next.args.filter(arg => plugin.args.some(old => old.key === arg.key &&
+              (old.type !== arg.type || old.required !== arg.required))).map(arg => '~' + arg.key)];
+          if (!window.confirm((zh ? '切换版本并核对参数？' : 'Switch version and review arguments?') +
+              '\n' + plugin.version + ' → ' + next.version + '\n' + changes.join(', '))) return;
+          setVersionTask(pending);
+          resetForm(pending);
+          setYamlDraft(dumpTaskYaml(pending));
+          setMode(next.yamlOnly ? 'yaml' : 'form');
+        } catch (err) {
+          setError(String(err));
+          return;
+        }
         setPins(previous => ({ ...previous, [plugin.type]: digest }));
         setError('');
       }}>
@@ -238,13 +276,16 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
   }
 
   function renderConnection() {
+    const unsupported = mode === 'form' && plugin && !plugin.special && !plugin.external && localPlugins &&
+      !localPlugins.includes(plugin.type);
     return <label>{zh ? '执行位置' : 'Execution location'}
       <select className="form-input" value={connection || ''} disabled={saving}
         onChange={event => setConnection((event.target.value || undefined) as TaskItem['connection'])}>
         <option value="">{zh ? '继承上层设置' : 'Inherit connection'}</option>
         <option value="ssh">{zh ? '目标主机 · SSH' : 'Target host · SSH'}</option>
-        <option value="local">{zh ? '本机控制端' : 'Local controller'}</option>
+        <option value="local" disabled={unsupported}>{zh ? '本机控制端' : 'Local controller'}</option>
       </select>
+      {unsupported && <small>{zh ? '此插件不支持本机执行。' : 'This plugin does not support local execution.'}</small>}
     </label>;
   }
 
@@ -292,6 +333,7 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
               </label>
               <label>{zh ? '插件' : 'Plugin'}
                 <select className="form-input" value={selectedType} onChange={(event) => {
+                  setVersionTask(undefined);
                   setSelectedType(event.target.value);
                   setDraftArgs({});
                   setError('');
@@ -320,21 +362,25 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
                     onChange={(event) => setDraftArgs({ args: event.target.value })} />
                 </label>
               ) : plugin.args.map((arg) => {
-                const value = draftArgs[arg.key] ?? argumentText(originalArgs[arg.key]);
+                const raw = originalArgs[arg.key];
+                const originalText = arg.type === 'yaml' && raw !== undefined ? yaml.dump(raw).trimEnd()
+                  : arg.type === 'headers' && isMapping(raw) ? yaml.dump(raw, { flowLevel: 0 }).trimEnd() : argumentText(raw);
+                const value = draftArgs[arg.key] ?? originalText;
                 const update = (next: string) => setDraftArgs((prev) => ({ ...prev, [arg.key]: next }));
                 if (arg.itemFields) return <PluginListField key={arg.key} field={arg} value={value} zh={zh} disabled={saving}
                   typed={draftArgs[arg.key] !== undefined || originalArgs[arg.key] === undefined || Array.isArray(originalArgs[arg.key])}
                   onChange={update} />;
-                const multiline = ['textarea', 'mapping', 'list', 'expression'].includes(arg.type);
+                const multiline = ['textarea', 'mapping', 'list', 'expression', 'yaml', 'headers'].includes(arg.type);
                 const options = arg.type === 'boolean' ? ['true', 'false'] : arg.options;
-                const required = arg.required && (!arg.requiredUnless || (draftArgs.state ?? originalArgs.state) !== arg.requiredUnless);
+                const required = argumentRequired(plugin.type, arg, { ...originalArgs, ...draftArgs });
                 return <label key={arg.key}>
-                  <span>{arg.label}{required ? ' *' : ''}{arg.type === 'mapping' || arg.type === 'list' ? ' (YAML)' : ''}</span>
+                  <span>{arg.label}{required ? ' *' : ''}{['mapping', 'list', 'yaml'].includes(arg.type) ? ' (YAML)' : ''}</span>
                   {options ? (
                     <select className="form-input" value={value} onChange={(event) => update(event.target.value)}>
                       <option value="">{arg.defaultLabel ? (zh ? '默认 ' : 'Default: ') + arg.defaultLabel :
                         plugin.external ? (zh ? '不填写' : 'Omit') : (zh ? '使用默认值' : 'Use default')}</option>
-                      {value && !options.includes(value) && <option value={value}>{value}</option>}
+                      {originalText && !options.includes(originalText) && <option value={originalText}>{originalText}</option>}
+                      {value && value !== originalText && !options.includes(value) && <option value={value}>{value}</option>}
                       {options.map((option) => <option key={option}>{option}</option>)}
                     </select>
                   ) : multiline ? (

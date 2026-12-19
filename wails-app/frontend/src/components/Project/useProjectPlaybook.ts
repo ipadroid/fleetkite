@@ -3,7 +3,7 @@ import { useI18n } from '../../i18n';
 import { api, type Project, type TargetPreview } from '../../services/api';
 import type { ConfirmDialogProps } from '../common/ConfirmDialog';
 import { useToast } from '../common/Toast';
-import { blockSections, dumpPlaybookYaml, editablePlays, isMapping, parsePlaybookYaml, validateYaml, type ParsedPlaybook } from './playbookParser';
+import { pinsUsedInTasks, dumpPlaybookYaml, editablePlays, isMapping, parsePlaybookYaml, validateYaml, type ParsedPlaybook } from './playbookParser';
 import { targetSourceLabels } from './ProjectTargetPicker';
 
 interface ProjectPlaybookOptions {
@@ -28,22 +28,10 @@ interface DraftUpdateOptions {
 
 function pinsUsedInPlaybook(raw: unknown, choices: Record<string, string>) {
   const pins: Record<string, string> = {};
-  const visited = new WeakSet<object>();
-  const nestedSections = [...blockSections, 'compensate'];
-  function visitTasks(tasks: unknown) {
-    if (!Array.isArray(tasks) || visited.has(tasks)) return;
-    visited.add(tasks);
-    for (const task of tasks) {
-      if (!isMapping(task)) continue;
-      if (typeof task.type === 'string' && Object.prototype.hasOwnProperty.call(choices, task.type)) {
-        pins[task.type] = choices[task.type];
-      }
-      for (const section of nestedSections) visitTasks(task[section]);
-    }
-  }
-  for (const play of editablePlays(raw)) {
-    visitTasks(play.tasks);
-    visitTasks(play.handlers);
+  const scopes = [...editablePlays(raw)];
+  if (isMapping(raw) && Array.isArray(raw.plays)) scopes.push(raw);
+  for (const scope of scopes) {
+    Object.assign(pins, pinsUsedInTasks(scope.tasks, choices), pinsUsedInTasks(scope.handlers, choices));
   }
   return pins;
 }
@@ -166,8 +154,15 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
     }
   };
 
-  const checkYamlDraft = () => showToast(t(yamlValidation.valid ? 'projects.yamlCheckPassed' : 'projects.yamlCheckFailed'),
-    yamlValidation.valid ? 'success' : 'error');
+  const checkYamlDraft = async () => {
+    if (!yamlValidation.valid) return showToast(t('projects.yamlCheckFailed'), 'error');
+    try {
+      await api.projects.validateDraft('playbook', yamlDraft);
+      showToast(t('projects.yamlCheckPassed'), 'success');
+    } catch (error) {
+      showToast(String(error), 'error');
+    }
+  };
 
   const formatYamlDraft = async () => {
     if (busy.current || !yamlValidation.valid) return;

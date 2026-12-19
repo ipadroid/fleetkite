@@ -1,5 +1,5 @@
 import * as yaml from 'js-yaml';
-import { isMapping } from './playbookParser';
+import { isMapping, loadEditableYaml } from './playbookParser';
 import type { PluginArg } from './pluginSchema';
 
 export function PluginListField({ field, value, typed, zh, disabled, onChange }: {
@@ -12,12 +12,14 @@ export function PluginListField({ field, value, typed, zh, disabled, onChange }:
 }) {
   let parsed: unknown = [];
   try {
-    if (value.trim()) parsed = yaml.load(value);
+    if (value.trim()) parsed = loadEditableYaml(value);
   } catch {
     parsed = undefined;
   }
   const label = field.label + (field.required ? ' *' : '');
-  if (!typed || !Array.isArray(parsed) || !parsed.every(isMapping)) {
+  if (!typed || !Array.isArray(parsed) || !parsed.every(row => isMapping(row) &&
+    field.itemFields?.every(arg => row[arg.key] === undefined ||
+      typeof row[arg.key] === (arg.type === 'number' || arg.type === 'boolean' ? arg.type : 'string')))) {
     return <fieldset className="task-plugin-list">
       <legend>{label}</legend>
       {field.description && <small>{field.description}</small>}
@@ -38,7 +40,7 @@ export function PluginListField({ field, value, typed, zh, disabled, onChange }:
     const next = { ...rows[index] };
     if (raw === '') delete next[arg.key];
     else if (arg.type === 'boolean') next[arg.key] = raw === 'true';
-    else if (arg.type === 'number') next[arg.key] = Number.isFinite(number) ? number : raw;
+    else if (arg.type === 'number') next[arg.key] = (arg.decimal ? Number.isFinite(number) : Number.isSafeInteger(number)) ? number : raw;
     else next[arg.key] = raw;
     write(rows.map((row, i) => i === index ? next : row));
   }
