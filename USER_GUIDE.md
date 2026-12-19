@@ -440,7 +440,9 @@ roles/nginx_proxy/
 
 **开发版**中，若 `failed_when`、`changed_when` 或 `until` 表达式无法求值，任务和注册变量均标记为 `failed`。即使任务设置了 `ignore_errors: true`，执行器也会返回错误，不会为此重复执行动作。首次执行可能已产生改动，重新运行前请先核实。在 `until` 循环中，引擎报错且返回结果时，`register` 会更新为 `failed` 并保存脱敏消息。若上层取消循环或最后一次尝试没有结果，则恢复循环前的变量绑定。
 
-**开发版 · 外置插件写入**　设置 `until` 时，如果宿主已记录写入或无法确认写入结果，本次执行一旦报错就停止重试。例如，POST 发出后丢失响应，或写入成功后脚本抛错。此时即使设置 `ignore_errors: true` 或 `failed_when: false`，任务仍返回失败。重新执行前请先核对目标状态。若插件执行成功但 `until` 为假，执行器仍会重复整个动作。非幂等操作请只写一次，再用单独的只读任务轮询。
+**开发版 · 写入与重试**　外置插件和内置 `http` 使用 `until` 时，如果写入后报错，或写入结果不明且轮询条件仍为假，任务立即失败并更新注册变量。`ignore_errors: true` 和 `failed_when: false` 不能让执行器重试这些写入。请先核对目标状态。
+
+例如，POST 收到 503 时，服务端可能已经处理了请求。即使脚本正常返回或 `status_code` 接受 503，执行器也不会因为 `until` 为假再发一次。若未设置 `until` 或条件已满足，仍按插件正常返回的结果处理。只读请求和已确认成功的写入仍可重复执行。对非幂等操作，请只写一次，再用单独的只读任务轮询。
 
 以下字段写在任务对象根层级（**与 `name`/`type`/`args` 平级，不要放进 `args` 内**）：
 
@@ -1145,6 +1147,9 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 
 #### 19. `http` — 从控制端或受控端发起 HTTP(S) 请求
 - **用途**：进行服务健康检查，或向内部 API / Webhook 发送 HTTP 请求并结构化解析响应状态、JSON 或原始响应体。
+
+开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。
+
 - **特性**：`--check` 仅放行只读方法（`GET` / `HEAD` / `OPTIONS`），自动跳过写方法（`POST` / `PUT` / `PATCH` / `DELETE`）；默认**不跟随重定向**；支持 `connection: local`（仅允许 `location: control`）。
 - **输入参数**：
   - `url`（`string`，**必填**）：目标 URL（请勿在 URL 中拼接明文账号密码；凭据请放请求头）。
@@ -1605,7 +1610,9 @@ CLI 对所有命令维持稳定的退出码约定（可通过 `fleetkite schema`
 | `4` | 产物写出失败 | 任务成功完成，但 `--json-summary`、`--history`、`--report-html` 写入文件或编码出错 |
 | `130` | 已中止 | 收到 `SIGINT` / `SIGTERM`（Ctrl+C）中断信号 |
 
-**开发版运行指标**　使用 `fleetkite run --config playbook.yml --level debug`。结束时，`RUN_METRICS` 记录动作尝试数、重试数、峰值并发、累计尝试耗时、总耗时和 SSH 连接池活动。尝试数包含补偿动作，累计尝试耗时不含重试等待，并发时可超过总耗时。`CEL_CACHE` 统计整个进程自上次清空缓存以来的命中和未命中次数。这两条调试日志不改变 JSON 报告格式。
+**开发版运行指标**　使用 `fleetkite run --config playbook.yml --level debug`。结束时，`RUN_METRICS` 记录动作尝试数、重试数、峰值并发、累计尝试耗时、总耗时和 SSH 连接池活动。尝试数包含补偿动作，累计尝试耗时不含重试等待，并发时可超过总耗时。`CEL_CACHE` 统计整个进程自上次清空缓存以来的命中和未命中次数。
+
+开发版还会输出 `PLUGIN_RUNTIME scope=process`，记录 Goja 和 Wasm 的当前执行数、并发上限、累计执行和失败次数。排队时取消不计入执行数。`goja_heap_exits` 统计堆预算触发的退出，`goja_as_policy` 表示该平台是否启用地址空间限制，`goja_as_setup_failures` 统计设置限制失败的退出。这些进程级数据不含插件名和参数，不改变 JSON 报告。
 
 **结构化报告字段概览**（`--format json` / `--json-summary`，`schema_version: 2`）：
 - 顶层状态：`status`（`success` / `failed` / `stopped` / `no_targets`）、`check_mode`、`total_servers`、`success_servers`、`failed_servers`、`unreachable_servers`、`stopped_servers`；

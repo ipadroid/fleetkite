@@ -610,6 +610,8 @@ _无参数。_
 
 `--check` 仅放行只读方法（`GET` / `HEAD` / `OPTIONS`），自动跳过写方法（`POST` / `PUT` / `PATCH` / `DELETE`）；默认**不跟随重定向**；支持 `connection: local`（仅允许 `location: control`）。
 
+开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。
+
 **参数**：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |

@@ -496,7 +496,9 @@ Each entry in a task or handler list must be an object. Use a list of strings fo
 
 **Development build.** If FleetKite cannot evaluate `failed_when`, `changed_when` or `until`, the task and its register report `failed`. The task stops even with `ignore_errors: true`. FleetKite does not replay the action for this error. Check for effects of the first attempt before rerunning. In an `until` loop, an engine error with a result now updates `register` to `failed` with a redacted message. If the parent cancels the loop or the final attempt produces no result, FleetKite restores the previous binding.
 
-**Development build · External plugin writes.** With `until`, a failed attempt stops immediately if the host recorded a write or cannot confirm its outcome. This includes a lost POST response or a script error after a write. Neither `ignore_errors: true` nor `failed_when: false` permits replay in these cases. Check the target before rerunning. If the plugin succeeds but `until` is false, FleetKite still repeats the whole action. For a non-idempotent operation, write once and poll with a separate read-only task.
+**Development build · Writes and retries.** For external plugins and the built-in `http` action with `until`, FleetKite stops and registers a failure if a write is followed by an error or its outcome is unknown and the condition remains false. Neither `ignore_errors: true` nor `failed_when: false` permits replay in these cases. Check the target before rerunning.
+
+For example, a server may have processed a POST even if it returns 503. If the script handles the response or `status_code` accepts 503, a false `until` condition still cannot trigger another request. With no `until` or a satisfied condition, the plugin’s successful result stands. Read-only requests and confirmed successful writes can still repeat. For non-idempotent operations, write once and poll with a separate read-only task.
 
 These fields sit at the root of the task object, **level with `name` / `type` / `args`, not inside `args`**:
 
@@ -1313,6 +1315,8 @@ Download a URL to the target.
 
 Send an HTTP(S) request from the controller or the target.
 
+In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -1901,7 +1905,9 @@ The CLI keeps a stable exit code contract across all commands (`fleetkite schema
 
 #### The structured report
 
-**Development build metrics.** Run `fleetkite run --config playbook.yml --level debug`. At completion, `RUN_METRICS` lists action attempts, retries, peak concurrency, cumulative attempt time, elapsed time and SSH pool activity. Attempts include compensation. Their time excludes retry delays and can exceed elapsed time when actions overlap. `CEL_CACHE` counts hits and misses across the process since the last cache reset. These debug records leave the JSON report schema unchanged.
+**Development build metrics.** Run `fleetkite run --config playbook.yml --level debug`. At completion, `RUN_METRICS` lists action attempts, retries, peak concurrency, cumulative attempt time, elapsed time and SSH pool activity. Attempts include compensation. Their time excludes retry delays and can exceed elapsed time when actions overlap. `CEL_CACHE` counts hits and misses across the process since the last cache reset.
+
+Development builds also log `PLUGIN_RUNTIME scope=process` with active calls, concurrency limits, total executions and failures for Goja and Wasm. Calls canceled while queued are excluded. `goja_heap_exits` counts exits triggered by the heap budget. `goja_as_policy` indicates platform support for the address space policy. `goja_as_setup_failures` counts exits caused by failure to apply it. These process-wide metrics omit plugin names and arguments and leave JSON reports unchanged.
 
 The report written by `--format json` and `--json-summary` (`schema_version: 2`):
 

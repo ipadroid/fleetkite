@@ -39,7 +39,9 @@ CLI 对所有命令维持稳定的退出码约定（可通过 `fleetkite schema`
 
 ### 结构化报告字段
 
-**开发版运行指标**　使用 `fleetkite run --config playbook.yml --level debug`。结束时，`RUN_METRICS` 记录动作尝试数、重试数、峰值并发、累计尝试耗时、总耗时和 SSH 连接池活动。尝试数包含补偿动作，累计尝试耗时不含重试等待，并发时可超过总耗时。`CEL_CACHE` 统计整个进程自上次清空缓存以来的命中和未命中次数。这两条调试日志不改变 JSON 报告格式。
+**开发版运行指标**　使用 `fleetkite run --config playbook.yml --level debug`。结束时，`RUN_METRICS` 记录动作尝试数、重试数、峰值并发、累计尝试耗时、总耗时和 SSH 连接池活动。尝试数包含补偿动作，累计尝试耗时不含重试等待，并发时可超过总耗时。`CEL_CACHE` 统计整个进程自上次清空缓存以来的命中和未命中次数。
+
+开发版还会输出 `PLUGIN_RUNTIME scope=process`，记录 Goja 和 Wasm 的当前执行数、并发上限、累计执行和失败次数。排队时取消不计入执行数。`goja_heap_exits` 统计堆预算触发的退出，`goja_as_policy` 表示该平台是否启用地址空间限制，`goja_as_setup_failures` 统计设置限制失败的退出。这些进程级数据不含插件名和参数，不改变 JSON 报告。
 
 `--format json` 与 `--json-summary` 的报告（`schema_version: 2`）：
 

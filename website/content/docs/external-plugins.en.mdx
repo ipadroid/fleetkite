@@ -175,7 +175,9 @@ Development builds allow up to four Goja workers and four Wasm instances at once
 
 On Linux, each Goja worker also sets both `RLIMIT_AS` limits to at most its starting virtual address space plus 512 MiB. Stricter inherited limits remain in force. If the worker cannot read `/proc/self/statm` or apply the limit, it exits before running the plugin. This caps virtual address space, not resident memory (RSS). Other platforms retain the Go heap checks.
 
-**Development build · External plugin writes.** With `until`, a failed attempt stops immediately if the host recorded a write or cannot confirm its outcome. This includes a lost POST response or a script error after a write. Neither `ignore_errors: true` nor `failed_when: false` permits replay in these cases. Check the target before rerunning. If the plugin succeeds but `until` is false, FleetKite still repeats the whole action. For a non-idempotent operation, write once and poll with a separate read-only task.
+**Development build · Writes and retries.** For external plugins and the built-in `http` action with `until`, FleetKite stops and registers a failure if a write is followed by an error or its outcome is unknown and the condition remains false. Neither `ignore_errors: true` nor `failed_when: false` permits replay in these cases. Check the target before rerunning.
+
+For example, a server may have processed a POST even if it returns 503. If the script handles the response or `status_code` accepts 503, a false `until` condition still cannot trigger another request. With no `until` or a satisfied condition, the plugin’s successful result stands. Read-only requests and confirmed successful writes can still repeat. For non-idempotent operations, write once and poll with a separate read-only task.
 
 ## Next steps
 

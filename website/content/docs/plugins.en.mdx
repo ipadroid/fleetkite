@@ -572,6 +572,8 @@ Download a URL to the target.
 
 Send an HTTP(S) request from the controller or the target.
 
+In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |

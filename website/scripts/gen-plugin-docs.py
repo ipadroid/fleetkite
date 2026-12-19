@@ -516,6 +516,10 @@ EN_PURPOSE = {
 
 # Keep development-only guarantees separate from the released CLI's behaviour.
 DEV_NOTES = {
+    "http": (
+        "开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。",
+        "In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling.",
+    ),
     "apt": (
         "开发版的 `apt`、`yum` 和 `dnf` 只接受 `present` 或 `absent`。如果软件包状态查询出错，任务会停止。请先排查查询错误，再重试安装或卸载。",
         "In development builds, `apt`, `yum` and `dnf` accept only `present` or `absent`. If a package status query fails, the task stops. Resolve the query error before retrying the install or removal.",

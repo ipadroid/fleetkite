@@ -39,7 +39,9 @@ The CLI keeps a stable exit code contract across all commands (`fleetkite schema
 
 ### The structured report
 
-**Development build metrics.** Run `fleetkite run --config playbook.yml --level debug`. At completion, `RUN_METRICS` lists action attempts, retries, peak concurrency, cumulative attempt time, elapsed time and SSH pool activity. Attempts include compensation. Their time excludes retry delays and can exceed elapsed time when actions overlap. `CEL_CACHE` counts hits and misses across the process since the last cache reset. These debug records leave the JSON report schema unchanged.
+**Development build metrics.** Run `fleetkite run --config playbook.yml --level debug`. At completion, `RUN_METRICS` lists action attempts, retries, peak concurrency, cumulative attempt time, elapsed time and SSH pool activity. Attempts include compensation. Their time excludes retry delays and can exceed elapsed time when actions overlap. `CEL_CACHE` counts hits and misses across the process since the last cache reset.
+
+Development builds also log `PLUGIN_RUNTIME scope=process` with active calls, concurrency limits, total executions and failures for Goja and Wasm. Calls canceled while queued are excluded. `goja_heap_exits` counts exits triggered by the heap budget. `goja_as_policy` indicates platform support for the address space policy. `goja_as_setup_failures` counts exits caused by failure to apply it. These process-wide metrics omit plugin names and arguments and leave JSON reports unchanged.
 
 The report written by `--format json` and `--json-summary` (`schema_version: 2`):
 
