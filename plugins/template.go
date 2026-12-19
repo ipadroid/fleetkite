@@ -25,33 +25,75 @@ func (p *TemplatePlugin) Name() string {
 	return "template"
 }
 
+type templateOptions struct {
+	src        string
+	dest       string
+	mode       string
+	owner      string
+	group      string
+	engine     string
+	delimiters []string
+}
+
 func (p *TemplatePlugin) Validate(args map[string]interface{}) error {
-	src, _ := config.GetStringArg(args, "src", "")
-	if src == "" {
-		return fmt.Errorf("src is required for template plugin")
-	}
-	dest, _ := config.GetStringArg(args, "dest", "")
-	if dest == "" {
-		return fmt.Errorf("dest is required for template plugin")
-	}
-	_, _, err := templateOptions(args)
+	_, err := parseTemplateOptions(args, true)
 	return err
 }
 
-func templateOptions(args map[string]any) (string, []string, error) {
-	engine, err := config.GetStringArg(args, "engine", "default")
-	if err != nil || (engine != "default" && engine != "gotmpl") {
-		return "", nil, fmt.Errorf("template engine must be default or gotmpl")
+// ValidateRendered 对渲染后的 template 参数执行严格校验。
+func (p *TemplatePlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseTemplateOptions(args, false)
+	return err
+}
+
+// parseTemplateOptions 统一解析并校验 template 参数；仅静态校验允许未渲染的 engine 模板。
+func parseTemplateOptions(args map[string]any, allowTemplates bool) (templateOptions, error) {
+	var opts templateOptions
+	var err error
+
+	if opts.src, err = config.GetStringArg(args, "src", ""); err != nil {
+		return templateOptions{}, err
 	}
+	if opts.src == "" {
+		return templateOptions{}, fmt.Errorf("src is required for template plugin")
+	}
+	if opts.dest, err = config.GetStringArg(args, "dest", ""); err != nil {
+		return templateOptions{}, err
+	}
+	if opts.dest == "" {
+		return templateOptions{}, fmt.Errorf("dest is required for template plugin")
+	}
+	if opts.mode, err = config.GetStringArg(args, "mode", ""); err != nil {
+		return templateOptions{}, err
+	}
+	if opts.owner, err = config.GetStringArg(args, "owner", ""); err != nil {
+		return templateOptions{}, err
+	}
+	if opts.group, err = config.GetStringArg(args, "group", ""); err != nil {
+		return templateOptions{}, err
+	}
+
+	opts.engine, err = config.GetStringArg(args, "engine", "default")
+	if err != nil {
+		return templateOptions{}, err
+	}
+	engineIsTemplate := allowTemplates && strings.Contains(opts.engine, "{{")
+	if !engineIsTemplate && opts.engine != "default" && opts.engine != "gotmpl" {
+		return templateOptions{}, fmt.Errorf("template engine must be default or gotmpl")
+	}
+
 	if raw, set := args["delimiters"]; set {
 		delimiters, err := config.GetStringSliceArg(args, "delimiters")
-		if engine != "gotmpl" || raw == nil || err != nil || len(delimiters) != 2 ||
-			delimiters[0] == "" || delimiters[1] == "" || delimiters[0] == delimiters[1] {
-			return "", nil, fmt.Errorf("delimiters requires gotmpl and two distinct nonempty strings")
+		if err != nil {
+			return templateOptions{}, err
 		}
-		return engine, delimiters, nil
+		if (!engineIsTemplate && opts.engine != "gotmpl") || raw == nil || len(delimiters) != 2 ||
+			delimiters[0] == "" || delimiters[1] == "" || delimiters[0] == delimiters[1] {
+			return templateOptions{}, fmt.Errorf("delimiters requires gotmpl and two distinct nonempty strings")
+		}
+		opts.delimiters = delimiters
 	}
-	return engine, nil, nil
+	return opts, nil
 }
 
 func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -61,14 +103,15 @@ func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 
 func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
-	src, _ := config.GetStringArg(args, "src", "")
-	dest, _ := config.GetStringArg(args, "dest", "")
-	mode, _ := config.GetStringArg(args, "mode", "")
+	opts, err := parseTemplateOptions(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
+	}
 
 	// 1. Read local template
-	content, err := readLocalTransferFile(ctx, src)
+	content, err := readLocalTransferFile(ctx, opts.src)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to read source template %s: %w", src, err)
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to read source template %s: %w", opts.src, err)
 	}
 
 	// 2. Prepare template variables using secure methods
@@ -92,17 +135,13 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	}
 
 	// 3. Render content
-	engine, delimiters, err := templateOptions(args)
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, err
-	}
 	var rendered string
-	if engine == "gotmpl" {
+	if opts.engine == "gotmpl" {
 		if vs, ok := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore); ok {
 			vars = vs.GetAllForGoTemplate()
 			vars["ip"] = conn.Address()
 		}
-		rendered, err = util.RenderGoTemplate(string(content), vars, delimiters)
+		rendered, err = util.RenderGoTemplate(string(content), vars, opts.delimiters)
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
@@ -111,7 +150,7 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	}
 
 	if _, local := plugin.LocalFromContext(ctx); local {
-		return localTemplate(ctx, args, dest, rendered)
+		return localTemplate(ctx, args, opts.dest, rendered)
 	}
 	store, err := privilegedStore(ctx, conn, args)
 	if err != nil {
@@ -119,28 +158,28 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	}
 	if store != nil {
 		attrs := fileAttrs(args)
-		prior, err := store.Snapshot(ctx, dest, attrs)
+		prior, err := store.Snapshot(ctx, opts.dest, attrs)
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
-		return updatePrivilegedFileWithOutcome(ctx, store, dest, prior, attrs, []byte(rendered), false)
+		return updatePrivilegedFileWithOutcome(ctx, store, opts.dest, prior, attrs, []byte(rendered), false)
 	}
 
 	// 4. Check if remote file needs to be updated (idempotency)
 	renderedHash := util.GetStringHash(rendered)
-	remoteNeedsUpdate, checkErr := p.needsUpdate(conn, dest, renderedHash)
+	remoteNeedsUpdate, checkErr := p.needsUpdate(conn, opts.dest, renderedHash)
 	if checkErr != nil {
 		// If we can't check, proceed with update
 		remoteNeedsUpdate = true
 	}
 
 	needsModeUpdate := false
-	if mode != "" {
-		currentMode, err := p.getFileMode(conn, dest)
-		needsModeUpdate = err != nil || currentMode != strings.TrimLeft(mode, "0")
+	if opts.mode != "" {
+		currentMode, err := p.getFileMode(conn, opts.dest)
+		needsModeUpdate = err != nil || currentMode != strings.TrimLeft(opts.mode, "0")
 	}
 	if !remoteNeedsUpdate && !needsModeUpdate {
-		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Template %s is already up to date", dest)}, writes, nil
+		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Template %s is already up to date", opts.dest)}, writes, nil
 	}
 
 	var diffOutput string
@@ -148,7 +187,7 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 		oldContent := ""
 		if conn != nil && conn.GetClient() != nil {
 			if sftpClient, err := sftp.NewClient(conn.GetClient()); err == nil {
-				if remoteFile, err := sftpClient.Open(dest); err == nil {
+				if remoteFile, err := sftpClient.Open(opts.dest); err == nil {
 					if oldBytes, err := io.ReadAll(remoteFile); err == nil {
 						oldContent = string(oldBytes)
 					}
@@ -157,13 +196,13 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 				sftpClient.Close()
 			}
 		}
-		diffOutput = util.GenerateUnifiedDiff(dest, oldContent, rendered)
+		diffOutput = util.GenerateUnifiedDiff(opts.dest, oldContent, rendered)
 	}
 
 	if plugin.IsCheckMode(ctx) {
 		res := plugin.Result{
 			Status: plugin.StatusChanged,
-			Msg:    fmt.Sprintf("[check mode] would update template %s", dest),
+			Msg:    fmt.Sprintf("[check mode] would update template %s", opts.dest),
 		}
 		if diffOutput != "" {
 			res.Data = map[string]interface{}{"diff": diffOutput}
@@ -185,26 +224,26 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	}
 
 	// 6. Transfer to remote
-	if writes, err = executor.TransferFileWithOutcome(ctx, conn.GetClient(), tmpFile.Name(), dest, transferSecurity(ctx)); err != nil {
+	if writes, err = executor.TransferFileWithOutcome(ctx, conn.GetClient(), tmpFile.Name(), opts.dest, transferSecurity(ctx)); err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to transfer rendered template: %w", err)
 	}
 
 	// 7. Set mode if specified
-	if mode != "" {
+	if opts.mode != "" {
 		session, err := conn.NewSession()
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to create session for chmod: %w", err)
 		}
 		defer session.Close()
-		if err := session.Run(fmt.Sprintf("chmod %s %s", util.ShellEscape(mode), util.ShellEscape(dest))); err != nil {
+		if err := session.Run(fmt.Sprintf("chmod %s %s", util.ShellEscape(opts.mode), util.ShellEscape(opts.dest))); err != nil {
 			writes.Unconfirmed = true
-			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to set mode %s on %s: %w", mode, dest, err)
+			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to set mode %s on %s: %w", opts.mode, opts.dest, err)
 		}
 	}
 
 	res := plugin.Result{
 		Status: plugin.StatusChanged,
-		Msg:    fmt.Sprintf("Template %s rendered and transferred to %s", src, dest),
+		Msg:    fmt.Sprintf("Template %s rendered and transferred to %s", opts.src, opts.dest),
 	}
 	if diffOutput != "" {
 		res.Data = map[string]interface{}{"diff": diffOutput}
