@@ -243,3 +243,39 @@ func (s Selected) Execute(ctx context.Context, input Invocation, host HostAPI) (
 - Go 1.26.0 下，根模块的 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd` 和两个 SDK 模块的既有验收包通过竞态测试与静态检查。插件 SDK 的 `protocol` 包没有独立用例。最后一次修订后再次对 `config`、`executor`、`cmd` 执行 `go test -race -count=1` 和 `go vet`。
 - 本地 SSH 测试服务与阻塞拨号器覆盖在途容量、失败归还、关闭取消、端点切换和活动租约隔离。上述专项与 `TestRunOnceSharesCommittedFactsAcrossPlays` 在竞态检测下通过 15 轮。Ubuntu 24.04 的 `TestTransportOrbStack` 通过提权、超时重连、同步和异步取消及清理验证。
 - 使用 `2765258` 构建的 CLI 在临时项目验证两台本地主机、静态角色和两轮 Play，校验与运行均退出 0。字符串间隔、超大间隔、浮点次数、字符串布尔值和空超时各退出 2。子任务显式拒绝忽略失败时运行退出 1。
+
+<a id="run-isolation"></a>
+
+## 主机调度与运行隔离
+
+已完成。位置对应本轮基线 `73e4f22`。统计差异另在 `963a34b` 的 CLI 中复现。
+
+| 编号与级别 | 位置与现象 | 实施结果与兼容边界 |
+| --- | --- | --- |
+| D17 · P1 同一执行器重入 | `executor/play_run.go:47–58,66–67`。并发调用会覆盖对方的连接池、事实和计数器，先退出的调用会清空另一方的状态。 | `fad6c03` 用 `runState` 统一初始化与清理，重叠调用立即返回 `ErrRunnerBusy`。配置仍在运行之间修改，运行返回后读取汇总。 |
+| D18 · P1 内置插件身份与能力 | `pkg/plugin/plugin.go:122–133`、`executor/builtin_task.go:12–21,43`。每次调用都查询可覆盖的全局注册表，按名称授予本地执行能力。同名替换后，单次运行可能使用两份实现。 | `3262f3a`、`fad6c03` 由原有 14 个插件实现可选接口 `LocalModePlugin`，缺省拒绝。每次运行固定名称和实现的对应关系，下次运行才看到后续注册。插件实例仍共享，插件自身须支持并发。 |
+| D19 · P2 普通阶段协程过多 | `executor/play_batch.go:103–106,133,227–235`。含动态包含或单次执行的批次在初始化和普通阶段也为每台主机创建协程。 | `a62584c` 初始化、普通阶段和无需协调的处理器使用有界工作池。动态角色注册完成后重新判断处理器。可能相互等待的阶段仍允许每台主机单独等待，等待时交还并发名额。 |
+| D20 · P1 主机变量重复复制 | `executor/play_run.go:214–216`、`executor/facts.go:34–45`、`executor/builtin_task.go:67–88`。每台主机先复制完整清单，每个调试任务再脱敏和扫描，即使只输出常量。 | `963a34b` 为每台主机保留独立的延迟加载器。首次读取时重新过滤已登记的敏感值。涉及敏感别名等需要主动扫描的清单保留原路径。首次读出后仍扫描可变数据。全量读取仍有二次方复制成本。 |
+| D21 · P1 控制任务计数错误 | `executor/task_dispatch.go:168–184`、`executor/progress.go:119–129`、`executor/task_loop.go:82–86`。成功的块和动态包含返回空结果，普通路径计为跳过，循环路径计为成功。 | `018240c` 让成功的控制任务明确返回 `ok`。子任务变更单独计数，条件跳过仍为 `skipped`。忽略失败的 `include_role` 计为 `failed` 并继续执行。依赖旧统计的下游需更新预期，汇总格式不变。 |
+
+### 基准与验收
+
+Go 1.26.0，darwin/amd64，256 台模拟主机，调度并发度 4。下表取三轮中位数。基线在 `73e4f22` 上仅扩展基准，优化后使用 `963a34b`。分配量按十进制 MB 记录每轮累计分配，不表示峰值内存。固定文本用例无网络开销。
+
+| 用例 | 基线耗时 | 优化后耗时 | 基线分配量 | 优化后分配量 |
+| --- | ---: | ---: | ---: | ---: |
+| 每主机 12 次固定文本 debug | 2202.51 ms | 31.57 ms | 1452.77 MB | 11.71 MB |
+| 同上并插入一次 run_once | 2289.93 ms | 26.58 ms | 1427.80 MB | 13.74 MB |
+| 从已有 Play 快照初始化所有主机 | 118.36 ms | 1.01 ms | 65.14 MB | 0.60 MB |
+| 初始化并在每台主机读取全部 hostvars | 117.83 ms | 122.11 ms | 65.14 MB | 65.18 MB |
+
+复测命令如下。
+
+```sh
+GOTOOLCHAIN=go1.26.0 go test ./executor -run '^$' -bench 'BenchmarkPlayScheduling/hosts=(64|256)$/(plain|run_once)$/balanced$|BenchmarkHostvarsPreparation/hosts=(64|256)$/(seed|read)' -count=3 -benchtime=200ms -benchmem
+```
+
+- `TestRunStateRejectsOverlapAndPinsBuiltin` 覆盖重入、运行中替换、静默任务、取消和下一轮复用。工作池、批次协调与处理器专项通过 10 轮竞态检测。主机变量专项验证并发首次读取、覆盖恢复、动态变量名、二次渲染、提权和脱敏。
+- 在 Ubuntu 24.04 上执行 `TestTransportOrbStack`，验证 SSH 提权、超时重连、同步与异步任务取消和清理。
+- 本地 CLI 以 1,024 个模拟目标、每批 32 个、两轮 Play 验证动态包含和跨批次缓存。修复前一次运行误计 2,016 次跳过。修复后并发度 1 和 8 都得到 1,024 台成功、3,073 次 ok、32 次变更、992 次跳过和零失败。`TestControlTaskOutcomes` 在修复前失败，修复后通过。
+- 根模块的 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd` 及两个 SDK 的验收包通过 `go test -race -count=1` 与 `go vet`。插件 SDK 的 `protocol` 无独立测试。计数修复后再次验证 `executor`、`cmd` 和 SDK，并对控制任务、运行隔离与变量快照专项执行 10 轮竞态检测。

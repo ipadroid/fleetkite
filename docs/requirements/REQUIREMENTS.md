@@ -271,6 +271,7 @@ FleetKite **借鉴** Ansible 的部分概念（inventory、group_vars、host_var
 
 ### 5.9 插件系统（概述）
 
+- [主机调度与运行隔离](CORE_PLUGIN_AUDIT.md#run-isolation)覆盖主机变量按需复制、并发调度、运行状态、内置插件能力声明和控制任务计数。
 - [执行边界复核](CORE_PLUGIN_AUDIT.md#execution-boundaries)覆盖任务控制字段、批次事实同步和 SSH 拨号容量。
 - [内置插件公共逻辑收敛](CORE_PLUGIN_AUDIT.md#shared-plugin-operations)统一远端命令、软件包操作和服务状态判断。
 - [Docker / Podman 重建失败恢复](CORE_PLUGIN_AUDIT.md#container-recovery)要求先保留原实例，新实例运行后再清理旧实例。

@@ -1866,6 +1866,7 @@ The report written by `--format json` and `--json-summary` (`schema_version: 2`)
 
 - **Top-level status**: `status` (`success` / `failed` / `stopped` / `no_targets`), `check_mode`, `total_servers`, `success_servers`, `failed_servers`, `unreachable_servers`, `stopped_servers`;
 - **Counters**: `statistics` (`total_plays`, `total_tasks`, `start_time`, `end_time`, `duration_ms`) and `tasks` (`ok`, `changed`, `failed`, `skipped`, `compensation_ok`, `compensation_failed`, `compensation_skipped`);
+- Each successful `block`, `include_tasks`, `include_vars`, or `include_role` counts as one `ok`. Child tasks report their own changes. A false condition counts as `skipped`. If `include_role` fails with `ignore_errors: true`, the task counts as `failed` and the host continues.
 - **Per-host detail**: `servers[]` holds `ip` / `port` / `user` / `status` / `unreachable` / `plays[]` / `errors[]`.
 
 #### Common artifact combinations

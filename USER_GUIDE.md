@@ -1569,6 +1569,7 @@ CLI 对所有命令维持稳定的退出码约定（可通过 `fleetkite schema`
 **结构化报告字段概览**（`--format json` / `--json-summary`，`schema_version: 2`）：
 - 顶层状态：`status`（`success` / `failed` / `stopped` / `no_targets`）、`check_mode`、`total_servers`、`success_servers`、`failed_servers`、`unreachable_servers`、`stopped_servers`；
 - 统计计数：`statistics`（`total_plays`、`total_tasks`、`start_time`、`end_time`、`duration_ms`）与 `tasks`（`ok`、`changed`、`failed`、`skipped`、`compensation_ok`、`compensation_failed`、`compensation_skipped`）；
+- 成功完成的 `block`、`include_tasks`、`include_vars` 和 `include_role` 各记一次 `ok`。子任务单独计数，父任务不重复计入变更。条件不满足时记为 `skipped`。若 `include_role` 失败且配置了 `ignore_errors: true`，该任务记为 `failed`，主机继续执行。
 - 逐主机明细：`servers[]` 包含 `ip`/`port`/`user`/`status`/`unreachable`/`plays[]`/`errors[]`。
 
 ### 6.3 只读 AI / MCP 服务
