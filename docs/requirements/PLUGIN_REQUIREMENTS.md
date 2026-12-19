@@ -385,6 +385,7 @@ ABI 版本字符串为 `"1"`。请求、响应与输出的 JSON 载荷上限各 
 ### 11.1 已完成
 
 - [内置插件重试与写入回执](CORE_PLUGIN_AUDIT.md#builtin-retry-boundaries)覆盖 `shell`、`docker`、`podman`、`transfer_file`、`get_url` 和 `template`。多步写入累积证据，回滚不清空记录。
+- [管理类插件写入与重试](CORE_PLUGIN_AUDIT.md#management-retry-boundaries)覆盖软件包、服务、用户、文件及 Git，规定多步回执保留与失败脱敏。
 - [写入结果、按需读取与插件运行指标](CORE_PLUGIN_AUDIT.md#write-outcomes-and-hostvars)已在开发版接入。内置插件可通过 `WriteAwarePlugin` 返回写入证据，首个接入的是 `http`。外置插件使用宿主记录。两者均不依赖插件输出中的字段决定是否重试。
 - [写入重试与 Linux 进程限制](CORE_PLUGIN_AUDIT.md#extension-write-retries)适用于开发版。外置插件执行出错且已写入或写入结果不明时，终止外层 `until` 重试。Linux Goja 子进程将虚拟地址空间软硬上限收紧至启动用量加 512 MiB，原有更低限制继续生效。
 - [运行时资源隔离](CORE_PLUGIN_AUDIT.md#runtime-recovery)已完成开发版验收。Goja 由当前程序启动工作进程，宿主保留审批、凭据和 Host 调度。每个宿主最多同时执行 4 个 Goja 调用和 4 个 Wasm 实例。等待名额计入 60 秒调用时限。Goja 的 128 MiB 堆对象采样阈值允许短时超出，Wasm 每个实例的线性内存上限保持 128 MiB。

@@ -479,3 +479,21 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 **执行器验收**　`TestBuiltinWriteRetryLostReceipt` 使用真实注册表和回环 SSH，对六个插件配置三次尝试、`until: false`、`failed_when: false` 和 `ignore_errors: true`。丢失回执的命令均只调用一次，注册变量更新为失败且不通知处理器。与单文件丢回执测试一起在竞态检测下连续通过十轮。`TestBuiltinWriteRetryPolling` 验证普通命令返回明确非零退出码和容器查询失败仍可重试。另在 Ubuntu 测试机 `fleetkite-test-noble` 临时目录运行专项测试，覆盖 Linux 压缩流截断。容器命令均由模拟 SSH 处理。
 
 **使用边界**　确认成功但 `until` 条件仍为假时，仍可能重复动作。Shell 的明确退出码无法证明命令没有副作用。非幂等写入应单独执行，另设只读查询。异步 Shell 的启动与恢复流程不变。单文件临时文件和父目录准备不计作最终文件提交。未运行长稳测试。
+
+<a id="management-retry-boundaries"></a>
+
+## 管理类插件写入与重试
+
+基线 `45aabc7`，开发版核心提交 `2817c34`。检查模式、未发生变更、纯查询和写前建会话失败不提供写入证据。变更命令开始执行后返回非零状态或丢失回执时，按结果不明处理。组合命令可能只完成了一部分，执行器不推断已完成的步骤。多个独立命令分别累计结果。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D58 · 软件包 | `apt`、`yum`、`dnf` 发出刷新及安装或卸载命令后报错时停止重试。 | `TestPackageMutationDispatch` 和 `TestPackageStateAndQueryRegression` 覆盖写前失败、无变更、预览、非零退出和丢回执。 |
+| D59 · 服务 | `service` 的组合命令失败时不重放。`systemd` 的 `daemon-reload` 成功后再查询失败仍保留已写入标记。 | `TestServiceWriteOutcome` 检查命令顺序和多步写入并集。 |
+| D60 · 用户 | `user` 通过 `getent` 查询账户，仅在退出码为 2 且无输出时视为缺失。查询失败不改动账户。错误省略失败的命令和输出。 | `TestUserReadOnlyLookupScript` 在本地 shell 用命令桩验证实际查询。`TestUserWriteOutcomePartial` 检查失败回执、脱敏和前一步写入。 |
+| D61 · 文件 | `file` 区分路径检测未匹配和探测异常，拒绝无效属性回执。提权操作区分预览与实际变更。本地递归建目录失败可能已创建部分路径。 | `TestFileWriteOutcome`、`TestFileWritePrivilegedReceipt`、`TestFileWriteLocal` 覆盖三条路径。 |
+| D62 · Git | `git` 累计 clone、fetch、checkout 回执。即使工作区版本未变，成功的 fetch 也可能已更新远端跟踪引用。 | `TestGitPluginWriteOutcome` 检查正常结果、查询失败、部分完成、丢回执和凭据脱敏。 |
+
+**执行器验收**　`TestBuiltinWriteRetryLostReceipt` 扩展至 14 个插件，每个插件的变更命令仅发出一次。`TestBuiltinWriteRetryAfterConfirmedStep` 核对服务重载和 Git 拉取后的查询错误。两项在竞态检测下连续通过 10 轮。`TestBuiltinWriteRetryPolling` 确认软件包与文件的首次只读探测丢回执后仍可重试。Ubuntu 测试机上以回环 SSH、临时文件和命令桩复验，没有修改真实账户、服务或软件包。未执行长稳测试。
+
+**使用边界**　此保护仅针对一次任务内的自动重试。变更成功而 `until` 仍为假时，执行器可以再次执行该动作。对重启等不可重复操作，请把写入和只读轮询拆成两个任务。
