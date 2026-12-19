@@ -59,12 +59,49 @@ func (p *FilePlugin) Name() string {
 	return "file"
 }
 
-func (p *FilePlugin) Validate(args map[string]interface{}) error {
-	path, _ := config.GetStringArg(args, "path", "")
-	if path == "" {
-		return fmt.Errorf("path is required for file plugin")
+type fileOptions struct {
+	path  string
+	state string
+	attrs executor.FileAttributes
+}
+
+// parseFileOptions 统一解析并校验 file 参数；仅静态校验允许未渲染的 state 模板。
+func parseFileOptions(args map[string]any, allowTemplates bool) (fileOptions, error) {
+	var opts fileOptions
+	var err error
+
+	if opts.path, err = config.GetStringArg(args, "path", ""); err != nil {
+		return fileOptions{}, err
 	}
-	return nil
+	if opts.path == "" {
+		return fileOptions{}, fmt.Errorf("path is required for file plugin")
+	}
+	if opts.state, err = config.GetStringArg(args, "state", "file"); err != nil {
+		return fileOptions{}, err
+	}
+	stateIsTemplate := allowTemplates && strings.Contains(opts.state, "{{")
+	if !stateIsTemplate {
+		switch opts.state {
+		case "file", "directory", "touch", "absent":
+		default:
+			return fileOptions{}, fmt.Errorf("state must be file, directory, touch, or absent")
+		}
+	}
+	if opts.attrs, err = parseFileAttrs(args); err != nil {
+		return fileOptions{}, err
+	}
+	return opts, nil
+}
+
+func (p *FilePlugin) Validate(args map[string]interface{}) error {
+	_, err := parseFileOptions(args, true)
+	return err
+}
+
+// ValidateRendered 对渲染后的 file 参数执行严格校验。
+func (p *FilePlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseFileOptions(args, false)
+	return err
 }
 
 func (p *FilePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -75,24 +112,19 @@ func (p *FilePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 func (p *FilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
-	if err := p.Validate(args); err != nil {
-		return failed, writes, err
-	}
-	path, _ := config.GetStringArg(args, "path", "")
-	state, err := config.GetStringArg(args, "state", "file")
+	opts, err := parseFileOptions(args, false)
 	if err != nil {
 		return failed, writes, err
 	}
 	if _, local := plugin.LocalFromContext(ctx); local {
-		return localFile(ctx, args, path, state)
+		return localFile(ctx, args, opts.path, opts.state)
 	}
-	attrs := fileAttrs(args)
 	store, err := privilegedStore(ctx, conn, args)
 	if err != nil {
 		return failed, writes, err
 	}
 	if store != nil {
-		changed, writes, err := store.ManageWithOutcome(ctx, path, state, attrs)
+		changed, writes, err := store.ManageWithOutcome(ctx, opts.path, opts.state, opts.attrs)
 		if err != nil {
 			return failed, writes, err
 		}
@@ -106,7 +138,7 @@ func (p *FilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.Se
 		return plugin.Result{Status: plugin.StatusChanged, Msg: msg}, writes, nil
 	}
 
-	return manageRemotePath(ctx, conn, path, state, attrs)
+	return manageRemotePath(ctx, conn, opts.path, opts.state, opts.attrs)
 }
 
 func manageRemotePath(ctx context.Context, conn plugin.ServerConnection, path, state string, attrs executor.FileAttributes) (plugin.Result, plugin.WriteOutcome, error) {
@@ -122,7 +154,7 @@ func manageRemotePath(ctx context.Context, conn plugin.ServerConnection, path, s
 	case "absent":
 		test = "-e"
 	default:
-		return failed, writes, fmt.Errorf("unsupported file state %q", state)
+		return failed, writes, fmt.Errorf("state must be file, directory, touch, or absent")
 	}
 	exists, err := probeRemotePath(ctx, conn, test, escaped)
 	if err != nil {
