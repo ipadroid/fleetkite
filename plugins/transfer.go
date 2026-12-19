@@ -26,59 +26,99 @@ func (p *TransferPlugin) Name() string {
 	return "transfer_file"
 }
 
-func (p *TransferPlugin) Validate(args map[string]interface{}) error {
-	localPath, err := config.GetStringArg(args, "local_path", "")
-	if err != nil {
-		return err
-	}
-	if localPath == "" {
-		return fmt.Errorf("local_path is required")
-	}
-
-	remotePath, err := config.GetStringArg(args, "remote_path", "")
-	if err != nil {
-		return err
-	}
-	if remotePath == "" {
-		return fmt.Errorf("remote_path is required")
-	}
-
-	// Validate direction parameter if provided
-	direction, _ := config.GetStringArg(args, "direction", "upload")
-	if direction != "upload" && direction != "download" {
-		return fmt.Errorf("direction must be either 'upload' or 'download', got: %s", direction)
-	}
-
-	if value, _ := args["recursive"].(string); !strings.Contains(value, "{{") {
-		recursive, err := config.GetBoolArg(args, "recursive", false)
-		if err != nil {
-			return err
-		}
-		if recursive && direction != "upload" {
-			return fmt.Errorf("recursive transfer supports upload")
-		}
-		if _, exists := args["exclude"]; exists && !recursive {
-			return fmt.Errorf("exclude requires recursive upload")
-		}
-		if value, _ := args["compression"].(string); !strings.Contains(value, "{{") {
-			if _, err := transferCompression(args, recursive); err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
+type transferOptions struct {
+	localPath  string
+	remotePath string
+	direction  string
+	recursive  bool
+	compressed bool
+	excludes   []string
 }
 
-func transferCompression(args map[string]any, recursive bool) (bool, error) {
-	value, err := config.GetStringArg(args, "compression", "none")
-	if err != nil || (value != "none" && value != "gzip") {
-		return false, fmt.Errorf("compression must be none or gzip")
+// parseTransferOptions 解析并校验 transfer_file 参数；仅在 Validate 阶段允许未渲染的枚举/布尔模板。
+func parseTransferOptions(args map[string]any, allowTemplates bool) (transferOptions, error) {
+	var opts transferOptions
+	var err error
+
+	if opts.localPath, err = config.GetStringArg(args, "local_path", ""); err != nil {
+		return transferOptions{}, err
 	}
-	if value == "gzip" && !recursive {
-		return false, fmt.Errorf("gzip compression requires recursive upload")
+	if opts.localPath == "" {
+		return transferOptions{}, fmt.Errorf("local_path is required")
 	}
-	return value == "gzip", nil
+
+	if opts.remotePath, err = config.GetStringArg(args, "remote_path", ""); err != nil {
+		return transferOptions{}, err
+	}
+	if opts.remotePath == "" {
+		return transferOptions{}, fmt.Errorf("remote_path is required")
+	}
+
+	directionTemplated := false
+	if value, ok := args["direction"].(string); ok && allowTemplates && strings.Contains(value, "{{") {
+		directionTemplated = true
+	} else {
+		opts.direction, err = config.GetStringArg(args, "direction", "upload")
+		if err != nil {
+			return transferOptions{}, err
+		}
+		if opts.direction != "upload" && opts.direction != "download" {
+			return transferOptions{}, fmt.Errorf("direction must be either 'upload' or 'download'")
+		}
+	}
+
+	recursiveTemplated := false
+	if value, ok := args["recursive"].(string); ok && allowTemplates && strings.Contains(value, "{{") {
+		recursiveTemplated = true
+	} else {
+		opts.recursive, err = config.GetBoolArg(args, "recursive", false)
+		if err != nil {
+			return transferOptions{}, err
+		}
+	}
+
+	_, hasExclude := args["exclude"]
+	if hasExclude {
+		opts.excludes, err = config.GetStringSliceArg(args, "exclude")
+		if err != nil {
+			return transferOptions{}, err
+		}
+	}
+
+	compressionTemplated := false
+	if value, ok := args["compression"].(string); ok && allowTemplates && strings.Contains(value, "{{") {
+		compressionTemplated = true
+	} else {
+		compression, err := config.GetStringArg(args, "compression", "none")
+		if err != nil || (compression != "none" && compression != "gzip") {
+			return transferOptions{}, fmt.Errorf("compression must be none or gzip")
+		}
+		opts.compressed = compression == "gzip"
+	}
+
+	if !recursiveTemplated {
+		if !directionTemplated && opts.recursive && opts.direction != "upload" {
+			return transferOptions{}, fmt.Errorf("recursive transfer supports upload")
+		}
+		if hasExclude && !opts.recursive {
+			return transferOptions{}, fmt.Errorf("exclude requires recursive upload")
+		}
+		if !compressionTemplated && opts.compressed && !opts.recursive {
+			return transferOptions{}, fmt.Errorf("gzip compression requires recursive upload")
+		}
+	}
+
+	return opts, nil
+}
+
+func (p *TransferPlugin) Validate(args map[string]interface{}) error {
+	_, err := parseTransferOptions(args, true)
+	return err
+}
+
+func (p *TransferPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseTransferOptions(args, false)
+	return err
 }
 
 func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -88,9 +128,16 @@ func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 
 func (p *TransferPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
-	localPath, _ := config.GetStringArg(args, "local_path", "")
-	remotePath, _ := config.GetStringArg(args, "remote_path", "")
-	direction, _ := config.GetStringArg(args, "direction", "upload")
+	opts, err := parseTransferOptions(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
+	}
+	localPath := opts.localPath
+	remotePath := opts.remotePath
+	direction := opts.direction
+	recursive := opts.recursive
+	compressed := opts.compressed
+	excludes := opts.excludes
 
 	// Prepare template variables using secure methods
 	var templateData map[string]interface{}
@@ -121,16 +168,7 @@ func (p *TransferPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-	recursive, _ := config.GetBoolArg(args, "recursive", false)
-	compressed, err := transferCompression(args, recursive && direction == "upload")
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, err
-	}
 	if recursive {
-		excludes, err := config.GetStringSliceArg(args, "exclude")
-		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, writes, err
-		}
 		workspace, _ := ctx.Value(plugin.ContextKeyWorkspace).(string)
 		count, writes, err := executor.TransferDirectoryWithOutcome(ctx, conn, store, workspace, localPath, remotePath, excludes, transferSecurity(ctx), compressed)
 		if err != nil {
