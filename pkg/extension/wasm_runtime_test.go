@@ -224,6 +224,14 @@ func TestWasmSDKContract(t *testing.T) {
 		t.Fatalf("guest diagnostics: %q", host.logs)
 	}
 
+	t.Run("validated arguments", func(t *testing.T) {
+		arg := &changingArgument{}
+		out, err := selected.Execute(t.Context(), Invocation{Args: map[string]any{"action": arg}}, &wasmTestHost{})
+		if err != nil || out.Message != "host slept" || arg.calls != 1 {
+			t.Fatalf("argument encoded %d times, got %+v, %v", arg.calls, out, err)
+		}
+	})
+
 	t.Run("shared compilation with separate states", func(t *testing.T) {
 		var wg sync.WaitGroup
 		for i := range 4 {

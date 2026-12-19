@@ -32,7 +32,9 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 	rendered, _ := args.(map[string]any)
 	tr.logger.AddSecrets(plugin.SensitiveValues(rendered)...)
 	tr.logger.AddSecrets(selected.Bundle.SensitiveArgs(rendered)...)
-	if err := selected.Bundle.Validate(rendered); err != nil {
+	input := extension.Invocation{Args: rendered, Check: tr.checkMode, Diff: tr.diffMode && (task.Diff == nil || *task.Diff)}
+	prepared, err := selected.Prepare(input)
+	if err != nil {
 		return actionExecution{engineError: fmt.Errorf("invalid %s arguments: %s", task.Type, tr.logger.Redact(err.Error()))}
 	}
 
@@ -40,11 +42,11 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 	if err != nil {
 		return actionExecution{engineError: err}
 	}
-	input := extension.Invocation{Args: rendered, Check: host.check, Diff: host.diff}
+	host.check, host.diff = input.Check, input.Diff
 	call := pluginInvocation{server: server, client: client, timeout: min(tr.actionTimeout(task), extension.MaxInvocationDuration)}
 	return tr.invokePlugin(ctx, call, func(ctx context.Context, conn plugin.ServerConnection) actionExecution {
 		host.conn = conn
-		output, err := selected.Execute(ctx, input, host)
+		output, err := prepared.Execute(ctx, host)
 		return tr.extensionResult(task.Type, selected.Bundle.Manifest.APIVersion, host, output, err)
 	})
 }
@@ -53,8 +55,8 @@ func (tr *TaskRunner) prepareExtensionHost(ctx context.Context, server config.Se
 	privilegeTask := task
 	privilegeTask.Args = nil
 	host := &extensionHost{
-		become: plugin.GetBecomeConfigFromArgs(tr.applyBecomeLogic(privilegeTask, variables)), check: tr.checkMode,
-		diff: tr.diffMode && (task.Diff == nil || *task.Diff), security: tr.config.Global.TransferSecurity,
+		become:        plugin.GetBecomeConfigFromArgs(tr.applyBecomeLogic(privilegeTask, variables)),
+		security:      tr.config.Global.TransferSecurity,
 		httpEndpoints: approval.HTTPEndpoints, commands: approval.CommandProfiles,
 		redact:    tr.logger.Redact,
 		resources: approval.ResourceScopes, grants: approval.Grants,

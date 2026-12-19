@@ -36,6 +36,10 @@ func TestInvocationValidationAndCancellation(t *testing.T) {
 
 func TestInvocationDeadlineAndCleanup(t *testing.T) {
 	selected := runtimeFixture(t, "module.exports = () => ({});")
+	prepared, err := selected.Prepare(Invocation{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name    string
 		cancel  bool
@@ -47,7 +51,7 @@ func TestInvocationDeadlineAndCleanup(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			var inner context.Context
-			output, err := runInvocation(ctx, "goja", selected, Invocation{}, &testHost{}, func(ctx context.Context, guest guestInvocation) (Output, error) {
+			output, err := prepared.invoke(ctx, &testHost{}, func(ctx context.Context, guest guestInvocation) (Output, error) {
 				inner = ctx
 				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > MaxInvocationDuration || guest.dispatch == nil {
 					t.Fatal("guest started without bounded invocation")
@@ -121,5 +125,70 @@ func TestGojaExceptionSnapshotBoundsAndOutput(t *testing.T) {
 		if err == nil || errors.As(err, &ex) || len(err.Error()) > 5000 {
 			t.Fatal("expected a bounded error detached from the guest")
 		}
+	}
+}
+
+// A caller may supply a json.Marshaler that returns a different value each time.
+type changingArgument struct{ calls int }
+
+func (a *changingArgument) MarshalJSON() ([]byte, error) {
+	a.calls++
+	if a.calls == 1 {
+		return []byte(`"host_sleep_ok"`), nil
+	}
+	return []byte(`false`), nil
+}
+
+func TestGojaUsesValidatedArguments(t *testing.T) {
+	selected := runtimeFixture(t, `module.exports = (h, args) => ({data:{action:args.action}})`)
+	schema, err := compileSchema(map[string]any{
+		"type": "object", "additionalProperties": false,
+		"properties": map[string]any{"action": map[string]any{"type": "string"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected.Bundle.schema = schema
+	arg := &changingArgument{}
+	out, err := selected.Execute(t.Context(), Invocation{Args: map[string]any{"action": arg}}, nil)
+	if err != nil || out.Data["action"] != "host_sleep_ok" || arg.calls != 1 {
+		t.Fatalf("argument encoded %d times, got %+v, %v", arg.calls, out, err)
+	}
+}
+
+func TestMissingPluginSchema(t *testing.T) {
+	selected := runtimeFixture(t, "module.exports = () => ({})", FactsRead)
+	selected.Bundle.schema = nil
+	host := &testHost{}
+	if _, err := selected.Execute(t.Context(), Invocation{}, host); err == nil || host.facts != 0 {
+		t.Fatalf("missing schema: err=%v facts=%d", err, host.facts)
+	}
+	if err := selected.Bundle.ValidateDraft(map[string]any{"value": "{{ var }}"}); err == nil {
+		t.Fatal("draft accepted without a schema")
+	}
+}
+
+func TestPreparedInvocationChecksApprovalAndCancellation(t *testing.T) {
+	selected := runtimeFixture(t, "module.exports = h => ({message:h.facts.osId})", FactsRead)
+	host := &testHost{}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	prepared, err := selected.Prepare(Invocation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepared.Execute(ctx, host); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled prepared invocation: %v", err)
+	}
+	selected.Approval.Grants = nil
+	denied, err := selected.Prepare(Invocation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := denied.Execute(t.Context(), host); err == nil || host.facts != 0 {
+		t.Fatalf("unapproved prepared invocation: %v facts=%d", err, host.facts)
+	}
+	if out, err := prepared.Execute(t.Context(), host); err != nil || out.Message != "rocky" || host.facts != 1 {
+		t.Fatalf("prepared invocation: %+v %v facts=%d", out, err, host.facts)
 	}
 }

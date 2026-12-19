@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	"github.com/dop251/goja"
@@ -123,7 +121,7 @@ const bridge = `(function () {
 })()`
 
 func (Goja) Execute(ctx context.Context, selected Selected, input Invocation, host HostAPI) (Output, error) {
-	return runInvocation(ctx, "goja", selected, input, host, runGoja)
+	return executeRuntime(ctx, "goja", selected, input, host)
 }
 
 // A goja.Exception retains the VM and may execute guest code in Error or
@@ -190,15 +188,11 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 		return parse(goja.Undefined(), vm.ToValue(string(data)))
 	}
 
-	args := input.Args
-	if args == nil {
-		args = map[string]any{}
-	}
-	argsValue, err := asJS(args)
+	argsValue, err := parse(goja.Undefined(), vm.ToValue(string(input.Args)))
 	if err != nil {
 		return Output{}, err
 	}
-	mode, err := asJS(map[string]bool{"check": input.Check, "diff": input.Diff})
+	mode, err := asJS(input.Mode)
 	if err != nil {
 		return Output{}, err
 	}
@@ -474,50 +468,4 @@ func (g *guestErrors) runScript(ctx context.Context, vm *goja.Runtime, bundle Ve
 		return Output{}, fmt.Errorf("plugin output data uses reserved key host_operations")
 	}
 	return output, nil
-}
-
-func inJSONDomain(value any) (any, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxJSValue {
-		return nil, fmt.Errorf("plugin argument data exceeds %d bytes", maxJSValue)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var normalized any
-	if err := decoder.Decode(&normalized); err != nil {
-		return nil, err
-	}
-	if err := verifyNumbers(normalized, 0); err != nil {
-		return nil, err
-	}
-	return normalized, nil
-}
-
-func verifyNumbers(value any, depth int) error {
-	if depth > 64 {
-		return fmt.Errorf("plugin arguments exceed maximum nesting")
-	}
-	switch v := value.(type) {
-	case json.Number:
-		f, err := strconv.ParseFloat(v.String(), 64)
-		if err != nil || (math.Trunc(f) == f && math.Abs(f) > (1<<53)-1) {
-			return fmt.Errorf("number exceeds JavaScript safe range")
-		}
-	case map[string]any:
-		for key, item := range v {
-			if err := verifyNumbers(item, depth+1); err != nil {
-				return fmt.Errorf("%s: %w", key, err)
-			}
-		}
-	case []any:
-		for i, item := range v {
-			if err := verifyNumbers(item, depth+1); err != nil {
-				return fmt.Errorf("[%d]: %w", i, err)
-			}
-		}
-	}
-	return nil
 }

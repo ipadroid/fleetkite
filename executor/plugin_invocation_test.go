@@ -92,6 +92,16 @@ func TestPluginInvocationCancellationIsTerminal(t *testing.T) {
 	}
 }
 
+type invocationMode struct{ calls int }
+
+func (m *invocationMode) MarshalJSON() ([]byte, error) {
+	m.calls++
+	if m.calls > 1 {
+		return []byte(`"fail"`), nil
+	}
+	return []byte(`"ok"`), nil
+}
+
 // Use the real store, resolver, SSH transport and Goja runtime. Each call must
 // validate before borrowing a lease and start with fresh guest state.
 func TestExtensionInvocationLifecycle(t *testing.T) {
@@ -151,6 +161,10 @@ module.exports = (h, a) => {
 	task.Timeout = "1s"
 	if result, err := run("fail"); err != nil || result.Status != plugin.StatusChanged || !handlers["reload"] {
 		t.Fatalf("business failure override: %+v %v", result, err)
+	}
+	mode := &invocationMode{}
+	if result, err := run(mode); err != nil || mode.calls != 1 || result.Msg != "1" {
+		t.Fatalf("preflight encoded mode %d times: %+v %v", mode.calls, result, err)
 	}
 	for range 2 {
 		result, err := run("ok")

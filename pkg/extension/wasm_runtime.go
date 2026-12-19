@@ -29,7 +29,7 @@ type Wasm struct{}
 var sharedWasm = sync.OnceValues(func() (*wasmEngine, error) { return newWasmEngine(context.Background()) })
 
 func (Wasm) Execute(ctx context.Context, selected Selected, input Invocation, host HostAPI) (Output, error) {
-	return runInvocation(ctx, WasmRuntimeType, selected, input, host, runWasm)
+	return executeRuntime(ctx, WasmRuntimeType, selected, input, host)
 }
 
 func runWasm(ctx context.Context, guest guestInvocation) (Output, error) {
@@ -283,21 +283,14 @@ func readWasmMemory(module api.Module, ptr, size uint32) ([]byte, error) {
 }
 
 // Execute starts a fresh instance after validating its WASI command entry point.
-func (e *wasmEngine) execute(ctx context.Context, bundle VerifiedBundle, invocation Invocation, dispatch hostDispatcher) (Output, string, error) {
-	args, err := json.Marshal(invocation.Args)
-	if err != nil {
-		return Output{}, "", err
-	}
-	if invocation.Args == nil {
-		args = []byte("{}")
-	}
+func (e *wasmEngine) execute(ctx context.Context, bundle VerifiedBundle, invocation protocol.RunParams, dispatch hostDispatcher) (Output, string, error) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return Output{}, "", errors.New("missing Wasm task deadline")
 	}
 	input, err := json.Marshal(protocol.WasmInput{
-		ProtocolVersion: protocol.WasmVersion, ApprovedMethods: dispatch.names(), Args: args,
-		Mode: protocol.Mode{Check: invocation.Check, Diff: invocation.Diff}, Deadline: deadline,
+		ProtocolVersion: protocol.WasmVersion, ApprovedMethods: dispatch.names(), Args: invocation.Args,
+		Mode: invocation.Mode, Deadline: deadline,
 	})
 	if err != nil || len(input) > protocol.MaxFrameBytes {
 		return Output{}, "", errors.New("Wasm invocation exceeds the payload budget")

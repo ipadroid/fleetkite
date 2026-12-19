@@ -454,18 +454,33 @@ func checkSchemaReferences(value any) error {
 }
 
 func (b VerifiedBundle) Validate(args map[string]any) error {
-	// Normalize typed slices and numbers to the JSON domain used by Schema and JS.
+	_, err := b.validatedArgs(args)
+	return err
+}
+
+// Retain the validated JSON for the guest. Re-encoding the caller's map can
+// invoke a custom marshaler twice and deliver a different value to the plugin.
+func (b VerifiedBundle) validatedArgs(args map[string]any) (json.RawMessage, error) {
+	if b.schema == nil {
+		return nil, errors.New("missing verified plugin schema")
+	}
 	if args == nil {
 		args = map[string]any{}
 	}
-	value, err := inJSONDomain(args)
+	raw, value, err := encodeJSONDomain(args)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return b.schema.Validate(value)
+	if err := b.schema.Validate(value); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 func (b VerifiedBundle) ValidateDraft(args map[string]any) error {
+	if b.schema == nil {
+		return errors.New("missing verified plugin schema")
+	}
 	hasTemplate := false
 	for _, value := range args {
 		hasTemplate = hasTemplate || containsTemplate(value)
