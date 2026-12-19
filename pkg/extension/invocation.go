@@ -39,7 +39,7 @@ func (s Selected) authorizedGuest(ctx context.Context) (guestRunner, error) {
 	var run guestRunner
 	switch s.Bundle.Manifest.Runtime.Type {
 	case "goja":
-		run = isolatedGoja
+		run = workers.run
 	case WasmRuntimeType:
 		run = runWasm
 	default:

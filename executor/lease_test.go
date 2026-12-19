@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
 func TestSSHLeaseCancellationIsolation(t *testing.T) {
@@ -139,5 +141,90 @@ func TestSSHLeaseSameAssetChangedEndpoint(t *testing.T) {
 	defer pool.Release(current)
 	if current == previous {
 		t.Fatal("reused the old endpoint after an asset changed port")
+	}
+}
+
+// Drop the underlying TCP stream after the server accepts an exec request.
+// Keep a second lease busy so recovery has to reclaim the dead slot.
+func TestSSHLeaseDisconnectDuringCommand(t *testing.T) {
+	resume := make(chan struct{})
+	server, global, started := reviewSSHWithReply(t, false, func(command string) string {
+		if command == "interrupted" {
+			<-resume
+		}
+		return command
+	})
+	defer close(resume)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var firstConn net.Conn
+	server.SSHDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if firstConn == nil {
+			firstConn = c
+		}
+		return c, err
+	}
+	pool := NewSSHConnectionPool(PoolConfig{MaxPoolSize: 2})
+	defer pool.CloseAll()
+	first, err := pool.Acquire(ctx, server, global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling, err := pool.Acquire(ctx, server, global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Release(sibling)
+	session, err := first.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	done := make(chan error, 1)
+	go func() { done <- session.Run("interrupted") }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("server never received command")
+	}
+	if err := firstConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("lost command reported success")
+		}
+	case <-ctx.Done():
+		t.Fatal("command hung after disconnect")
+	}
+	pool.Release(first)
+	// SSH transport teardown and session completion run independently.
+	for first.IsAlive() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("lost transport still marked alive")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	replacement, err := pool.Acquire(ctx, server, global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Release(replacement)
+	if replacement == first || replacement == sibling {
+		t.Fatal("pool reused a dead or leased connection")
+	}
+	for _, client := range []*util.SSHClient{sibling, replacement} {
+		s, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := s.Output("probe")
+		s.Close()
+		if err != nil || string(out) != "probe" {
+			t.Fatalf("probe after disconnect: %q, %v", out, err)
+		}
 	}
 }

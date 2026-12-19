@@ -85,7 +85,75 @@ func TestGojaWorkerCanceledQueue(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
-	if _, err := isolatedGoja(ctx, guestInvocation{}); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := workers.run(ctx, guestInvocation{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
+	}
+}
+
+type lostReplyHost struct {
+	testHost
+	worker  *gojaProcess
+	writes  []TextRequest
+	killErr error
+}
+
+func (h *lostReplyHost) EnsureText(_ context.Context, req TextRequest) (TextOutcome, error) {
+	// Model a committed write whose acknowledgement cannot reach the guest.
+	h.writes = append(h.writes, req)
+	h.killErr = h.worker.cmd.Process.Kill()
+	return TextOutcome{Action: "write", Applied: true}, nil
+}
+
+func TestGojaWorkerLostWriteReply(t *testing.T) {
+	selected := runtimeFixture(t, `module.exports = h => {
+		h.text.ensure({root:"data", path:"file", content:"once"});
+		return {message:"committed"};
+	}`, TextEnsure)
+	selected.Approval.TextRoots = []TextRoots{{
+		Target: Target{Address: "example.invalid", User: "test", Port: 22},
+		Roots:  map[string]string{"data": "/data"},
+	}}
+	if _, err := selected.authorizedGuest(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	write, err := selected.Prepare(Invocation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe, err := runtimeFixture(t, `module.exports = () => ({message:"ready"})`).Prepare(Invocation{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := gojaPool{slots: make(chan struct{}, 1)}
+	w, err := pool.take()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.put(w)
+	t.Cleanup(func() {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		for _, idle := range pool.idle {
+			idle.idle.Stop()
+			idle.idle = nil
+			idle.stop()
+		}
+		pool.idle = nil
+	})
+	host := &lostReplyHost{worker: w}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	out, err := write.invoke(ctx, host, pool.run)
+	if err == nil || ctx.Err() != nil || out.Message != "" || out.Data != nil || host.killErr != nil {
+		t.Fatalf("lost reply: output=%+v err=%v context=%v kill=%v", out, err, ctx.Err(), host.killErr)
+	}
+	if len(host.writes) != 1 || host.writes[0] != (TextRequest{Root: "data", Path: "file", Content: "once"}) {
+		t.Fatalf("unexpected writes: %+v", host.writes)
+	}
+	if w.cmd.ProcessState == nil || len(pool.slots) != 0 {
+		t.Fatal("dead worker was not reaped or slot was not released")
+	}
+	if out, err = probe.invoke(ctx, nil, pool.run); err != nil || out.Message != "ready" {
+		t.Fatalf("pool did not recover: %+v, %v", out, err)
 	}
 }

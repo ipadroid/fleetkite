@@ -93,17 +93,17 @@ func (w *gojaProcess) stop() {
 	_ = w.cmd.Wait()
 }
 
-func isolatedGoja(ctx context.Context, guest guestInvocation) (result Output, failure error) {
+func (p *gojaPool) run(ctx context.Context, guest guestInvocation) (result Output, failure error) {
 	select {
-	case workers.slots <- struct{}{}:
-		defer func() { <-workers.slots }()
+	case p.slots <- struct{}{}:
+		defer func() { <-p.slots }()
 	case <-ctx.Done():
 		return Output{}, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
 		return Output{}, err
 	}
-	w, err := workers.take()
+	w, err := p.take()
 	if err != nil {
 		return Output{}, fmt.Errorf("start isolated Goja worker: %w", err)
 	}
@@ -118,7 +118,7 @@ func isolatedGoja(ctx context.Context, guest guestInvocation) (result Output, fa
 			reusable = false
 		}
 		if reusable {
-			workers.put(w)
+			p.put(w)
 		} else {
 			w.stop()
 			if w.cmd.ProcessState != nil && w.cmd.ProcessState.ExitCode() == workerMemoryExit {
