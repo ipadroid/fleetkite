@@ -32,11 +32,19 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "input"), []byte("payload"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"shell", "docker", "podman", "transfer_file", "get_url", "template"} {
+	for _, name := range []string{"shell", "docker", "podman", "transfer_file", "get_url", "template", "apt", "dnf", "yum", "systemd", "service", "user", "git", "file"} {
 		t.Run(name, func(t *testing.T) {
 			var mutations atomic.Int32
 			server, global, _ := reviewSSHWithExit(t, false, func(cmd string) (string, int) {
 				switch {
+				case strings.HasPrefix(cmd, "LC_ALL=C dpkg -s "):
+					return "Status: install ok installed", 0
+				case strings.HasPrefix(cmd, "LC_ALL=C rpm -q "):
+					return "demo-1", 0
+				case strings.HasPrefix(cmd, "getent passwd "):
+					return "", 2
+				case strings.HasPrefix(cmd, "test -d "):
+					return "", 1
 				case strings.Contains(cmd, " container inspect "):
 					return "true:fixture", 0
 				case strings.HasPrefix(cmd, "[ -d ") || strings.HasPrefix(cmd, "[ -f "):
@@ -53,6 +61,16 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 			}, name == "template")
 			task := config.Task{Name: name, Type: name, Register: "res", Until: "false", Retries: 3, Delay: 1, IgnoreErrors: true, FailedWhen: "false", Notify: []string{"restart"}}
 			switch name {
+			case "apt", "dnf", "yum":
+				task.Args = map[string]any{"name": "demo", "state": "absent", "update_cache": true}
+			case "service", "systemd":
+				task.Args = map[string]any{"name": "demo", "state": "restarted"}
+			case "user":
+				task.Args = map[string]any{"name": "demo"}
+			case "git":
+				task.Args = map[string]any{"repo": "https://example.invalid/demo.git", "dest": "/tmp/demo"}
+			case "file":
+				task.Args = map[string]any{"path": "/tmp/demo", "state": "touch"}
 			case "shell":
 				task.Args = map[string]any{"command": "example"}
 			case "docker", "podman":
@@ -89,22 +107,37 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 }
 
 func TestBuiltinWriteRetryPolling(t *testing.T) {
-	for _, name := range []string{"shell", "docker"} {
+	for _, name := range []string{"shell", "docker", "file", "apt"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("FLEETKITE_DATA_DIR", t.TempDir())
 			var calls atomic.Int32
 			server, global, _ := reviewSSHWithExit(t, false, func(cmd string) (string, int) {
 				if calls.Add(1) == 1 {
+					if name == "file" || name == "apt" {
+						return "", -1
+					}
 					return "", 1
 				}
 				if name == "docker" {
 					return "false:fixture", 0
+				}
+				if name == "apt" {
+					return "Status: install ok installed", 0
+				}
+				if name == "file" {
+					return "", 0
 				}
 				return "ready", 0
 			})
 			task := config.Task{Type: name, Args: map[string]any{"command": "probe"}, Register: "res", Until: "true", Retries: 2, Delay: 1}
 			if name == "docker" {
 				task.Args = map[string]any{"name": "demo", "state": "stopped"}
+			}
+			if name == "apt" {
+				task.Args = map[string]any{"name": "demo"}
+			}
+			if name == "file" {
+				task.Args = map[string]any{"path": "/tmp/demo", "state": "touch"}
 			}
 			tr := NewTaskRunner(&config.Config{Global: global}, 5*time.Second, logger.NewDiscardLogger(), 1, nil)
 			vs := plugin.NewVariableStore()
@@ -155,5 +188,45 @@ func TestPrivilegedDirectoryInvalidReceipt(t *testing.T) {
 	conn, _ := newStubDirectorySSH(t, func(string, []byte) stubDirectoryExecResult { return stubDirectoryExecResult{stdout: "truncated"} })
 	if _, writes, err := testPrivilegedStore(conn).ManageWithOutcome(t.Context(), "/opt/app/dir", "directory", FileAttributes{}); err == nil || writes != (plugin.WriteOutcome{Unconfirmed: true}) {
 		t.Fatalf("invalid receipt: %+v %v", writes, err)
+	}
+}
+
+func TestBuiltinWriteRetryAfterConfirmedStep(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		args            map[string]any
+		mutation, probe string
+	}{
+		{"systemd", map[string]any{"daemon_reload": true, "name": "demo", "state": "started"}, "systemctl daemon-reload", "systemctl is-active"},
+		{"git", map[string]any{"repo": "demo.git", "dest": "/tmp/demo"}, "git fetch", "git symbolic-ref"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes, probes atomic.Int32
+			server, global, _ := reviewSSHWithExit(t, false, func(cmd string) (string, int) {
+				switch {
+				case strings.Contains(cmd, tc.mutation):
+					writes.Add(1)
+					return "", 0
+				case strings.Contains(cmd, tc.probe):
+					probes.Add(1)
+					return "", 127
+				case strings.HasPrefix(cmd, "test -d "):
+					return "exists", 0
+				case strings.Contains(cmd, "git remote get-url"):
+					return "demo.git", 0
+				default:
+					t.Errorf("unexpected command %q", cmd)
+					return "", 1
+				}
+			})
+			task := config.Task{Type: tc.name, Args: tc.args, Register: "res", Until: "false", Retries: 3, Delay: 1}
+			tr := NewTaskRunner(&config.Config{Global: global}, 5*time.Second, logger.NewDiscardLogger(), 1, nil)
+			vs := plugin.NewVariableStore()
+			result, err := tr.executeTaskContext(t.Context(), retryClient(t, server), server, task, vs, nil)
+			var stopped *actionWriteError
+			if !errors.As(err, &stopped) || writes.Load() != 1 || probes.Load() != 1 || result == nil || vs.Get("res.status") != plugin.StatusFailed || !strings.Contains(result.Msg, "changes were applied") || strings.Contains(result.Msg, "write outcome is unknown") {
+				t.Fatalf("writes=%d probes=%d result=%+v err=%v", writes.Load(), probes.Load(), result, err)
+			}
+		})
 	}
 }

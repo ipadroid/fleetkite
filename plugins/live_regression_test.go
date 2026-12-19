@@ -28,7 +28,7 @@ func TestLiveStatUsesFreshChecksumSessions(t *testing.T) {
 }
 func TestLiveUserMultiAttributeUpdate(t *testing.T) {
 	conn, commands := newMockSSHServer(t, func(command string) (string, string, int) {
-		if strings.HasPrefix(command, "id ") {
+		if strings.HasPrefix(command, "getent passwd ") {
 			return "exists\n", "", 0
 		}
 		if strings.Contains(command, "getent passwd") {
@@ -51,7 +51,7 @@ func TestLiveUserMultiAttributeUpdate(t *testing.T) {
 	}
 }
 func TestLiveUserAbsentIsIdempotent(t *testing.T) {
-	conn, commands := newMockSSHServer(t, func(string) (string, string, int) { return "not_exists\n", "", 0 })
+	conn, commands := newMockSSHServer(t, func(string) (string, string, int) { return "", "", 2 })
 	result, err := (&UserPlugin{}).Execute(context.Background(), conn, map[string]interface{}{"name": "missing", "state": "absent"})
 	if err != nil || result.Status != plugin.StatusOk {
 		t.Fatalf("missing user reports change: %+v %v", result, err)
