@@ -35,6 +35,12 @@ type actionExecution struct {
 
 func (tr *TaskRunner) evaluateAttempt(task config.Task, vs *plugin.VariableStore, action actionExecution, external bool) (*plugin.Result, error) {
 	result := &action.result
+	registerResult := func() {
+		if task.Register == "" {
+			return
+		}
+		vs.Set(task.Register, resultVariables(*result))
+	}
 	// An outer retry must not turn an error after a write into another
 	// invocation, even if the task normally overrides script failures.
 	if task.Until != "" && action.writeWarning != "" && action.taskError != nil {
@@ -47,16 +53,18 @@ func (tr *TaskRunner) evaluateAttempt(task config.Task, vs *plugin.VariableStore
 		if result.Status == "" {
 			return nil, action.engineError
 		}
+		result.Status = plugin.StatusFailed
+		if result.Msg == "" {
+			result.Msg = action.engineError.Error()
+		}
+		result.Msg = tr.logger.Redact(result.Msg)
 		if diff, ok := result.Data["diff"].(string); ok {
 			result.Data["diff"] = tr.logger.Redact(diff)
 		}
-		return result, action.engineError
-	}
-	registerResult := func() {
-		if task.Register == "" {
-			return
+		if task.Until != "" {
+			registerResult()
 		}
-		vs.Set(task.Register, resultVariables(*result))
+		return result, action.engineError
 	}
 	if result.Status == plugin.StatusSkipped && (external || tr.checkMode) {
 		if external && result.Data["host_operations"] != nil {
