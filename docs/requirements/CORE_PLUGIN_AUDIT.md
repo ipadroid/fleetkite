@@ -319,3 +319,34 @@ GOTOOLCHAIN=go1.26.0 go test ./executor -run '^$' -bench 'BenchmarkPlaySchedulin
 - 在修复前复现了错误端口回退、混合分组丢项以及 SDK 预览和执行接受错误配置。修复后以本地 CLI 对 13 组输入分别执行 `validate` 与 `validate --strict`。每轮 10 组无效输入均退出 2，并返回字段路径。其余 3 组分别解析为 2201、65535 和默认值 22。未发起 SSH 连接。
 - 目标校验、变量覆盖顺序及区间展开专项通过 10 轮竞态检测，SDK 预览与执行一致性专项通过 5 轮。覆盖最大整数端点、恰好 1000 项、跨网段、完整 /16、超限、逆序、无效输入和错误消息凭据保护。
 - 使用 Go 1.26.0，根模块的 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd` 和 SDK 根包通过 `go test -race -count=1` 和 `go vet`。命令行及应用包均已构建，后者通过严格签名校验。
+
+<a id="plugin-invocation-snapshot"></a>
+
+## 插件参数快照与 Goja 编译复用
+
+已完成。位置对应基线 `190b6d0`。实现和回归见 `60e061a`、`af68a2e`、`5a455e8` 与 `f6c9393`。
+
+| 编号与级别 | 位置、现象与影响 | 实施结果与兼容边界 |
+| --- | --- | --- |
+| D31 · P1 校验和执行读取不同参数 | `executor/extension_task.go:35–47`、`pkg/extension/invocation.go:46–61`、`pkg/extension/runtime.go:182–197`、`pkg/extension/wasm_runtime.go:286–300`。预检、运行时校验及传给插件时分别序列化调用方的参数。自定义 JSON 编码器可以先返回字符串再返回布尔值，Goja 收到不符合 Schema 的值，Wasm 类型化插件在解码时失败。 | `Selected.Prepare` 在借用连接前生成并校验参数快照。`PreparedInvocation.Execute` 按次检查审批、上下文和 Host，Goja 与 Wasm 读取同一份已校验的 JSON。直接执行入口仍可使用。每次尝试各自准备参数，保留重试时的重新渲染。 |
+| D32 · P1 缺少 Schema 时解引用空指针 | `pkg/extension/bundle.go:456–476`。手工组装的 `VerifiedBundle` 缺少已编译 Schema，普通校验和包含模板的草稿校验都可能触发 panic。 | 缺少 Schema 时两条路径都返回错误，执行前拒绝调用 Host。已验证的插件包格式和正常校验规则保持不变。 |
+| D33 · P2 每次执行重复编译 | `pkg/extension/runtime.go:161–170,420–429`。每次调用都重新解析固定桥接脚本和入口源码，语法错误在预取事实之后才返回。 | 固定桥接脚本按进程编译一次。入口按文件名及源码 SHA-256 缓存最近使用的 8 个成功编译的程序。未命中时串行编译，排队可取消，命中无需等待编译。语法检查提前到预取事实之前。每次执行仍创建独立 VM、闭包、Host 和调用预算。 |
+
+### 基准与验收
+
+Go 1.26.0，darwin/amd64。基线 `6d909c6` 仅为 `190b6d0` 增加基准与测试。与改造后各执行五轮，取各指标中位数。用例重复执行同一插件，包含虚拟机初始化、参数校验和输出解码，无网络开销。分配量为每次调用累计分配的字节数。
+
+| 用例 | 基线耗时 | 改造后耗时 | 基线分配量 | 改造后分配量 | 分配次数变化 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 字段读取和整数运算 | 370,367 ns | 175,719 ns | 152,179 B | 75,560 B | 2353 → 1085 |
+| 32 项归一化、排序与汇总 | 897,036 ns | 493,592 ns | 305,370 B | 184,304 B | 5250 → 3278 |
+
+```sh
+GOTOOLCHAIN=go1.26.0 go test -run '^$' -bench '^BenchmarkGojaInvocation' -benchmem -benchtime=400ms -count=5 ./pkg/extension
+GOTOOLCHAIN=go1.26.0 go test -race -count=10 -run 'Goja|Invocation|MissingPluginSchema' ./pkg/extension ./executor
+```
+
+- 修复前 `TestGojaUsesValidatedArguments` 与 `TestWasmSDKContract/validated_arguments` 均观察到两次编码。仅修运行时后，`TestExtensionInvocationLifecycle` 仍能观察到预检和执行各编码一次。接入快照后以上用例通过。Goja 与执行器专项通过 10 轮竞态检测，覆盖相同源码不同授权、并发执行、同键复用、淘汰、等待取消和失败后重试。
+- 使用本地临时插件目录、临时信任库和回环 SSH 测试服务，依次完成 CLI 验证、安装、锁定、审批、严格校验和计划检查。普通执行与检查模式各调用插件 12 次，每次断言参数和模式，两轮各 24 次成功、零失败、零跳过。
+- 根模块 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd`，以及 `sdk` 根包和 `plugin-sdk/fkplugin` 通过 `go test -race -count=1` 与 `go vet`。`plugin-sdk/protocol` 无独立用例，通过静态检查。macOS 构建和严格签名验证通过，Linux、Windows amd64 命令行交叉编译通过。
+- 缓存限制的是保留的编译程序数。Goja 仍在宿主进程内运行，未限制单次执行的堆大小。编译已开始时，取消需要等解析或编译函数返回后才能生效。
