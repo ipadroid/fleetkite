@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,9 +11,36 @@ import (
 	"strings"
 
 	"github.com/ipadroid/fleetkite/config"
+	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
+
+type remoteRenamer interface {
+	PosixRename(oldname, newname string) error
+	Rename(oldname, newname string) error
+}
+
+// isSFTPOpUnsupported 仅在 SFTP 服务端明确返回 SSH_FX_OP_UNSUPPORTED 时为真，
+// 避免在断链、超时或丢回执等不确定错误时二次提交 Rename。
+func isSFTPOpUnsupported(err error) bool {
+	var status *sftp.StatusError
+	return errors.As(err, &status) && status.FxCode() == sftp.ErrSSHFxOpUnsupported
+}
+
+func commitRemoteTransfer(renamer remoteRenamer, temporary, destination string) (plugin.WriteOutcome, error) {
+	err := renamer.PosixRename(temporary, destination)
+	if err == nil {
+		return plugin.WriteOutcome{Applied: true}, nil
+	}
+	if !isSFTPOpUnsupported(err) {
+		return plugin.WriteOutcome{Unconfirmed: true}, err
+	}
+	if err = renamer.Rename(temporary, destination); err != nil {
+		return plugin.WriteOutcome{Unconfirmed: true}, err
+	}
+	return plugin.WriteOutcome{Applied: true}, nil
+}
 
 func transferLimit(security *config.TransferSecurityConfig) int64 {
 	if security != nil && security.MaxFileSize > 0 {
@@ -80,38 +108,39 @@ func copyLimited(dst io.Writer, src io.Reader, limit int64) error {
 	}
 	return nil
 }
-func TransferFileWithContext(ctx context.Context, client *ssh.Client, local, remote string, security *config.TransferSecurityConfig) error {
+// TransferFileWithOutcome 上传本地文件到远端并返回最终目标文件的写入证据。
+func TransferFileWithOutcome(ctx context.Context, client *ssh.Client, local, remote string, security *config.TransferSecurityConfig) (plugin.WriteOutcome, error) {
 	if err := validateRemotePath(remote); err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	f, err := os.Open(local)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if info.Size() > transferLimit(security) {
-		return fmt.Errorf("file exceeds maximum transfer size")
+		return plugin.WriteOutcome{}, fmt.Errorf("file exceeds maximum transfer size")
 	}
 	ftp, close, err := transferClient(ctx, client)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	defer close()
 	destination, err := remoteTransferPath(ftp, remote, security)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if err = ftp.MkdirAll(path.Dir(destination)); err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	// A random sibling avoids truncating the old destination on a failed copy.
 	nonce, err := os.CreateTemp("", "mini-transfer-*")
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	name := filepath.Base(nonce.Name())
 	nonce.Close()
@@ -119,7 +148,7 @@ func TransferFileWithContext(ctx context.Context, client *ssh.Client, local, rem
 	temporary := path.Join(path.Dir(destination), "."+name)
 	out, err := ftp.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	defer ftp.Remove(temporary)
 	err = copyLimited(out, f, transferLimit(security))
@@ -128,57 +157,60 @@ func TransferFileWithContext(ctx context.Context, client *ssh.Client, local, rem
 	}
 	closeErr := out.Close()
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if closeErr != nil {
-		return closeErr
+		return plugin.WriteOutcome{}, closeErr
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return plugin.WriteOutcome{}, ctx.Err()
 	}
-	if err = ftp.PosixRename(temporary, destination); err != nil {
-		return ftp.Rename(temporary, destination)
-	}
-	return nil
+	return commitRemoteTransfer(ftp, temporary, destination)
 }
-func DownloadFileWithContext(ctx context.Context, client *ssh.Client, remote, local string, security *config.TransferSecurityConfig) error {
+func TransferFileWithContext(ctx context.Context, client *ssh.Client, local, remote string, security *config.TransferSecurityConfig) error {
+	_, err := TransferFileWithOutcome(ctx, client, local, remote, security)
+	return err
+}
+
+// DownloadFileWithOutcome 下载远端文件到本地并返回最终目标文件的写入证据。
+func DownloadFileWithOutcome(ctx context.Context, client *ssh.Client, remote, local string, security *config.TransferSecurityConfig) (plugin.WriteOutcome, error) {
 	if err := validateRemotePath(remote); err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if strings.Contains(local, "..") {
-		return fmt.Errorf("local path traversal detected")
+		return plugin.WriteOutcome{}, fmt.Errorf("local path traversal detected")
 	}
 	destination, err := filepath.Abs(local)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	ftp, close, err := transferClient(ctx, client)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	defer close()
 	source, err := remoteTransferPath(ftp, remote, security)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	in, err := ftp.Open(source)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	defer in.Close()
 	info, err := in.Stat()
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if info.Size() > transferLimit(security) {
-		return fmt.Errorf("file exceeds maximum transfer size")
+		return plugin.WriteOutcome{}, fmt.Errorf("file exceeds maximum transfer size")
 	}
 	if err = os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	out, err := os.CreateTemp(filepath.Dir(destination), ".mini-download-*")
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	defer os.Remove(out.Name())
 	err = copyLimited(out, in, transferLimit(security))
@@ -187,15 +219,22 @@ func DownloadFileWithContext(ctx context.Context, client *ssh.Client, remote, lo
 	}
 	closeErr := out.Close()
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if closeErr != nil {
-		return closeErr
+		return plugin.WriteOutcome{}, closeErr
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return plugin.WriteOutcome{}, ctx.Err()
 	}
-	return os.Rename(out.Name(), destination)
+	if err = os.Rename(out.Name(), destination); err != nil {
+		return plugin.WriteOutcome{}, err
+	}
+	return plugin.WriteOutcome{Applied: true}, nil
+}
+func DownloadFileWithContext(ctx context.Context, client *ssh.Client, remote, local string, security *config.TransferSecurityConfig) error {
+	_, err := DownloadFileWithOutcome(ctx, client, remote, local, security)
+	return err
 }
 
 // Resolve each component explicitly: SFTP servers differ in whether REALPATH
