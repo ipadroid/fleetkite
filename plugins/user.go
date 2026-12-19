@@ -16,6 +16,8 @@ import (
 // Compatible with Ansible's user module parameters
 type UserPlugin struct{}
 
+var _ plugin.WriteAwarePlugin = (*UserPlugin)(nil)
+
 func init() {
 	plugin.Register(&UserPlugin{})
 }
@@ -60,8 +62,18 @@ func (p *UserPlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+// ExecuteWithWriteOutcome 执行用户管理操作并单独返回远端写入证据。
+func (p *UserPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
+	if plugin.IsCheckMode(ctx) {
+		return plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] user mutation skipped"}, writes, nil
+	}
 	if err := p.Validate(args); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	argsCopy := make(map[string]interface{}, len(args))
 	for k, v := range args {
@@ -71,7 +83,7 @@ func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 	if uid, exists := args["uid"]; exists {
 		value := fmt.Sprint(uid)
 		if _, err := strconv.ParseUint(value, 10, 32); err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("invalid uid")
+			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("invalid uid")
 		}
 		args["uid"] = value
 	}
@@ -91,7 +103,7 @@ func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 
 	// Validate state
 	if state != "present" && state != "absent" {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("state must be 'present' or 'absent', got: %s", state)
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("state must be 'present' or 'absent', got: %s", state)
 	}
 
 	// Build commands based on state
@@ -100,12 +112,12 @@ func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 	var exists bool
 
 	if state == "absent" {
-		exists, err := p.userExists(conn, name)
+		exists, err := p.userExists(ctx, conn, name)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 		if !exists {
-			return plugin.Result{Status: plugin.StatusOk, Msg: "User already absent"}, nil
+			return plugin.Result{Status: plugin.StatusOk, Msg: "User already absent"}, writes, nil
 		}
 		// Handle user removal
 		if remove {
@@ -120,9 +132,9 @@ func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 	} else if state == "present" {
 		// Check if user exists
 		var err error
-		exists, err = p.userExists(conn, name)
+		exists, err = p.userExists(ctx, conn, name)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to check user existence: %w", err)
+			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to check user existence: %w", err)
 		}
 
 		if !exists {
@@ -161,9 +173,9 @@ func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 
 		} else {
 			// Modify existing user
-			modifyCmds, modifyChanged, err := p.buildModifyCommands(conn, name, args)
+			modifyCmds, modifyChanged, err := p.buildModifyCommands(ctx, conn, name, args)
 			if err != nil {
-				return plugin.Result{Status: plugin.StatusFailed}, err
+				return plugin.Result{Status: plugin.StatusFailed}, writes, err
 			}
 			commands = append(commands, modifyCmds...)
 			changed = modifyChanged
@@ -175,25 +187,26 @@ func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 		return plugin.Result{
 			Status: plugin.StatusOk,
 			Msg:    fmt.Sprintf("User '%s' is already in desired state", name),
-		}, nil
+		}, writes, nil
 	}
 
 	var output strings.Builder
 	for _, cmd := range commands {
-		session, err := conn.NewSession()
+		wrapped := plugin.WrapWithBecome(cmd, plugin.GetBecomeConfigFromArgs(args))
+		out, err := runRemoteCommand(ctx, conn, wrapped, &writes)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
-		}
-		out, err := session.CombinedOutput(plugin.WrapWithBecome(cmd, plugin.GetBecomeConfigFromArgs(args)))
-		session.Close()
-		if err != nil {
+			// 仅保留操作名和底层错误，避免回显含密码参数的命令或原始输出。
+			op := cmd
+			if idx := strings.IndexByte(op, ' '); idx >= 0 {
+				op = op[:idx]
+			}
 			return plugin.Result{
 				Status: plugin.StatusFailed,
 				Data:   map[string]interface{}{"stdout": output.String()},
-			}, fmt.Errorf("command failed: %s\nError: %w\nOutput: %s", cmd, err, string(out))
+			}, writes, fmt.Errorf("%s command failed: %w", op, err)
 		}
 		if len(out) > 0 {
-			output.WriteString(string(out))
+			output.WriteString(out)
 			output.WriteString("\n")
 		}
 	}
@@ -203,40 +216,42 @@ func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 			Status: plugin.StatusChanged,
 			Msg:    fmt.Sprintf("User '%s' %s", name, p.getActionMessage(state, exists)),
 			Data:   map[string]interface{}{"stdout": output.String()},
-		}, nil
+		}, writes, nil
 	}
 
 	return plugin.Result{
 		Status: plugin.StatusOk,
 		Msg:    fmt.Sprintf("User '%s' already exists and is configured correctly", name),
-	}, nil
+	}, writes, nil
 }
 
 // userExists checks if a user exists on the remote system
-func (p *UserPlugin) userExists(conn plugin.ServerConnection, name string) (bool, error) {
-	session, err := conn.NewSession()
-	if err != nil {
-		return false, err
-	}
-	defer session.Close()
-
+func (p *UserPlugin) userExists(ctx context.Context, conn plugin.ServerConnection, name string) (bool, error) {
 	// Check using id command
 	cmd := fmt.Sprintf("id %s >/dev/null 2>&1 && echo 'exists' || echo 'not_exists'", util.ShellEscape(name))
-	output, err := session.CombinedOutput(cmd)
+	output, err := runRemoteCommand(ctx, conn, cmd, nil)
 	if err != nil {
 		return false, err
 	}
 
-	return strings.TrimSpace(string(output)) == "exists", nil
+	switch strings.TrimSpace(output) {
+	case "exists":
+		return true, nil
+	case "not_exists":
+		return false, nil
+	default:
+		// 仅接受明确的查询回执，防止异常或空输出误判为不存在后触发写入。
+		return false, fmt.Errorf("unexpected output from user existence check")
+	}
 }
 
 // buildModifyCommands builds commands to modify an existing user
-func (p *UserPlugin) buildModifyCommands(conn plugin.ServerConnection, name string, args map[string]interface{}) ([]string, bool, error) {
+func (p *UserPlugin) buildModifyCommands(ctx context.Context, conn plugin.ServerConnection, name string, args map[string]interface{}) ([]string, bool, error) {
 	var commands []string
 	changed := false
 
 	// Get current user info
-	currentInfo, err := p.getUserInfo(conn, name)
+	currentInfo, err := p.getUserInfo(ctx, conn, name)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to get user info: %w", err)
 	}
@@ -252,16 +267,17 @@ func (p *UserPlugin) buildModifyCommands(conn plugin.ServerConnection, name stri
 	// Check group
 	if group, _ := config.GetStringArg(args, "group", ""); group != "" {
 		desiredGID := group
-		session, err := conn.NewSession()
+		output, err := runRemoteCommand(ctx, conn, "getent group "+util.ShellEscape(group)+" | cut -d: -f3", nil)
 		if err != nil {
-			return nil, false, err
+			return nil, false, fmt.Errorf("failed to query group: %w", err)
 		}
-		output, err := session.CombinedOutput("getent group " + util.ShellEscape(group) + " | cut -d: -f3")
-		session.Close()
-		if err != nil || strings.TrimSpace(string(output)) == "" {
+		desiredGID = strings.TrimSpace(output)
+		if desiredGID == "" {
 			return nil, false, fmt.Errorf("group does not exist")
 		}
-		desiredGID = strings.TrimSpace(string(output))
+		if _, err := strconv.ParseUint(desiredGID, 10, 32); err != nil {
+			return nil, false, fmt.Errorf("unexpected output from group query")
+		}
 		if currentInfo["gid"] != desiredGID {
 			commands = append(commands, fmt.Sprintf("usermod -g %s %s", util.ShellEscape(group), util.ShellEscape(name)))
 			changed = true
@@ -321,13 +337,7 @@ func (p *UserPlugin) buildModifyCommands(conn plugin.ServerConnection, name stri
 }
 
 // getUserInfo retrieves current user information
-func (p *UserPlugin) getUserInfo(conn plugin.ServerConnection, name string) (map[string]string, error) {
-	session, err := conn.NewSession()
-	if err != nil {
-		return nil, err
-	}
-	defer session.Close()
-
+func (p *UserPlugin) getUserInfo(ctx context.Context, conn plugin.ServerConnection, name string) (map[string]string, error) {
 	// Get user info using getent and id commands
 	cmd := fmt.Sprintf(`
 		uid=$(getent passwd %s | cut -d: -f3)
@@ -340,13 +350,13 @@ func (p *UserPlugin) getUserInfo(conn plugin.ServerConnection, name string) (map
 		echo "$uid:$gid:$shell:$home:$comment:$groups:$primary"
 	`, util.ShellEscape(name), util.ShellEscape(name), util.ShellEscape(name), util.ShellEscape(name), util.ShellEscape(name), util.ShellEscape(name), util.ShellEscape(name))
 
-	output, err := session.CombinedOutput(cmd)
+	output, err := runRemoteCommand(ctx, conn, cmd, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	parts := strings.Split(strings.TrimSpace(string(output)), ":")
-	if len(parts) != 7 {
+	parts := strings.Split(strings.TrimSpace(output), ":")
+	if len(parts) != 7 || parts[0] == "" || parts[1] == "" {
 		return nil, fmt.Errorf("unexpected output format from user info query")
 	}
 
