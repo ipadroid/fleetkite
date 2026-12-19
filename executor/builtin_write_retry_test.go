@@ -32,7 +32,7 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "input"), []byte("payload"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"shell", "docker", "podman", "transfer_file", "get_url", "template", "apt", "dnf", "yum", "systemd", "service", "user", "git", "file"} {
+	for _, name := range []string{"shell", "docker", "podman", "transfer_file", "get_url", "template", "apt", "dnf", "yum", "systemd", "service", "user", "git", "file", "lineinfile", "cron", "unarchive"} {
 		t.Run(name, func(t *testing.T) {
 			var mutations atomic.Int32
 			server, global, _ := reviewSSHWithExit(t, false, func(cmd string) (string, int) {
@@ -47,6 +47,14 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 					return "", 1
 				case strings.Contains(cmd, " container inspect "):
 					return "true:fixture", 0
+				case name == "lineinfile" && strings.HasPrefix(cmd, "[ -f "):
+					return "", 0
+				case name == "lineinfile" && strings.HasPrefix(cmd, "set -C; cat >"):
+					return "", 0
+				case name == "lineinfile" && strings.HasPrefix(cmd, "cat "):
+					return "existing=1\n", 0
+				case name == "cron" && strings.HasPrefix(cmd, "LC_ALL=C crontab -l"):
+					return "# existing\n", 0
 				case strings.HasPrefix(cmd, "[ -d ") || strings.HasPrefix(cmd, "[ -f "):
 					return "", 1
 				case strings.HasPrefix(cmd, "rm -f "):
@@ -71,6 +79,12 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 				task.Args = map[string]any{"repo": "https://example.invalid/demo.git", "dest": "/tmp/demo"}
 			case "file":
 				task.Args = map[string]any{"path": "/tmp/demo", "state": "touch"}
+			case "lineinfile":
+				task.Args = map[string]any{"path": "/tmp/demo.conf", "line": "enabled=true"}
+			case "cron":
+				task.Args = map[string]any{"name": "demo", "job": "/bin/true"}
+			case "unarchive":
+				task.Args = map[string]any{"src": "/tmp/demo.tar.gz", "dest": "/tmp/out", "remote_src": true}
 			case "shell":
 				task.Args = map[string]any{"command": "example"}
 			case "docker", "podman":
@@ -107,13 +121,13 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 }
 
 func TestBuiltinWriteRetryPolling(t *testing.T) {
-	for _, name := range []string{"shell", "docker", "file", "apt"} {
+	for _, name := range []string{"shell", "docker", "file", "apt", "lineinfile", "cron", "unarchive"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("FLEETKITE_DATA_DIR", t.TempDir())
 			var calls atomic.Int32
 			server, global, _ := reviewSSHWithExit(t, false, func(cmd string) (string, int) {
 				if calls.Add(1) == 1 {
-					if name == "file" || name == "apt" {
+					if name != "docker" && name != "shell" {
 						return "", -1
 					}
 					return "", 1
@@ -124,19 +138,27 @@ func TestBuiltinWriteRetryPolling(t *testing.T) {
 				if name == "apt" {
 					return "Status: install ok installed", 0
 				}
-				if name == "file" {
+				if name == "lineinfile" {
+					return "", 1
+				}
+				if name == "file" || name == "cron" || name == "unarchive" {
 					return "", 0
 				}
 				return "ready", 0
 			})
 			task := config.Task{Type: name, Args: map[string]any{"command": "probe"}, Register: "res", Until: "true", Retries: 2, Delay: 1}
-			if name == "docker" {
+			switch name {
+			case "lineinfile":
+				task.Args = map[string]any{"path": "/tmp/demo.conf", "line": "demo", "create": true, "state": "absent"}
+			case "cron":
+				task.Args = map[string]any{"name": "demo", "state": "absent"}
+			case "unarchive":
+				task.Args = map[string]any{"src": "/tmp/demo.tar.gz", "dest": "/tmp/out", "creates": "/tmp/out/ready", "remote_src": true}
+			case "docker":
 				task.Args = map[string]any{"name": "demo", "state": "stopped"}
-			}
-			if name == "apt" {
+			case "apt":
 				task.Args = map[string]any{"name": "demo"}
-			}
-			if name == "file" {
+			case "file":
 				task.Args = map[string]any{"path": "/tmp/demo", "state": "touch"}
 			}
 			tr := NewTaskRunner(&config.Config{Global: global}, 5*time.Second, logger.NewDiscardLogger(), 1, nil)

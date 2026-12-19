@@ -111,8 +111,7 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	}
 
 	if _, local := plugin.LocalFromContext(ctx); local {
-		result, err := localTemplate(ctx, args, dest, rendered)
-		return localFileOutcome(ctx, result, err)
+		return localTemplate(ctx, args, dest, rendered)
 	}
 	store, err := privilegedStore(ctx, conn, args)
 	if err != nil {

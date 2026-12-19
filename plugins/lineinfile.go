@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"regexp"
 	"strings"
@@ -51,6 +52,12 @@ func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnec
 func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
+	if err := p.Validate(args); err != nil {
+		return failed, writes, err
+	}
+	if err := ctx.Err(); err != nil {
+		return failed, writes, err
+	}
 	path, _ := config.GetStringArg(args, "path", "")
 	line, _ := config.GetStringArg(args, "line", "")
 	regexpStr, _ := config.GetStringArg(args, "regexp", "")
@@ -113,14 +120,10 @@ func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plu
 	}
 
 	// 1. 检查目标文件是否存在（仅接受明确退出码 0/1 且无多余输出）
-	out, err := runRemoteCommand(ctx, conn, fmt.Sprintf("[ -f %s ]", util.ShellEscape(path)), nil)
-	if err != nil && !hasRemoteExitStatus(err, 1) {
-		return failed, writes, fmt.Errorf("failed to check file %s: %w", path, err)
+	fileExists, err := probeRemotePath(ctx, conn, "-f", util.ShellEscape(path))
+	if err != nil {
+		return failed, writes, err
 	}
-	if out != "" {
-		return failed, writes, fmt.Errorf("unexpected file probe output for %s", path)
-	}
-	fileExists := err == nil
 
 	if !fileExists {
 		if !create {
@@ -197,41 +200,17 @@ func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plu
 		cmds = append(cmds, fmt.Sprintf("mkdir -p %s", util.ShellEscape(path[:slash])))
 	}
 
-	// 使用安全临时脚本/文件原子覆盖
-	tempRemotePath := fmt.Sprintf("/tmp/fleetkite-lineinfile-%d", time.Now().UnixNano())
+	// Only the apply command below can modify the destination or its backup.
+	tempRemotePath := "/tmp/fleetkite-lineinfile-" + rand.Text()
 	eTemp := util.ShellEscape(tempRemotePath)
-
-	if err := ctx.Err(); err != nil {
-		return failed, writes, err
-	}
-	writeSession, err := conn.NewSession()
-	if err != nil {
-		return failed, writes, fmt.Errorf("failed to create write session: %w", err)
-	}
-	defer writeSession.Close()
-
-	stdin, err := writeSession.StdinPipe()
-	if err != nil {
-		return failed, writes, fmt.Errorf("failed to get stdin pipe: %w", err)
-	}
-
-	startCmd := fmt.Sprintf("cat > %s", eTemp)
-	startCmd = plugin.WrapWithBecome(startCmd, plugin.GetBecomeConfigFromArgs(args))
-
-	if err := writeSession.Start(startCmd); err != nil {
-		return failed, writes, fmt.Errorf("failed to start temp write: %w", err)
-	}
-
-	if _, err := stdin.Write([]byte(newContent)); err != nil {
-		return failed, writes, fmt.Errorf("failed to stream content: %w", err)
-	}
-	stdin.Close()
-
-	if err := writeSession.Wait(); err != nil {
+	startCmd := plugin.WrapWithBecome("set -C; cat > "+eTemp, plugin.GetBecomeConfigFromArgs(args))
+	if err := runRemoteInput(ctx, conn, startCmd, newContent, nil); err != nil {
+		if ctx.Err() == nil {
+			_ = removeRemoteFile(conn, tempRemotePath)
+		}
 		return failed, writes, fmt.Errorf("temp write failed: %w", err)
 	}
 
-	// 原子替换与权限配置
 	cmds = append(cmds, fmt.Sprintf("mv -f %s %s", eTemp, ePath))
 	if owner != "" || group != "" {
 		ownership := owner
@@ -248,6 +227,9 @@ func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plu
 	applyCmd = plugin.WrapWithBecome(applyCmd, plugin.GetBecomeConfigFromArgs(args))
 
 	if out, err := runRemoteCommand(ctx, conn, applyCmd, &writes); err != nil {
+		if ctx.Err() == nil {
+			_ = removeRemoteFile(conn, tempRemotePath)
+		}
 		return failed, writes, fmt.Errorf("failed to apply file changes: %w (output: %s)", err, strings.TrimSpace(out))
 	}
 

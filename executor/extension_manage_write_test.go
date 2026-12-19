@@ -28,163 +28,78 @@ func manageTestRequest(method string) extension.FileRequest {
 }
 
 func TestExtensionManageFileReceiptsAndOutcomes(t *testing.T) {
-	methods := []string{"mkdir", "absent", "symlink"}
-	for _, method := range methods {
-		t.Run(method+"/changed_and_unchanged", func(t *testing.T) {
-			for _, tc := range []struct {
-				name       string
-				receipt    string
-				wantStatus extension.OperationStatus
-				wantChange bool
-				presetLost bool
-			}{
-				{name: "changed", receipt: "changed\n", wantStatus: extension.OperationApplied, wantChange: true},
-				{name: "unchanged", receipt: "unchanged\n", wantStatus: extension.OperationUnchanged},
-				{name: "changed_keeps_unconfirmed", receipt: "changed\n", wantStatus: extension.OperationApplied, wantChange: true, presetLost: true},
-				{name: "unchanged_keeps_unconfirmed", receipt: "unchanged\n", wantStatus: extension.OperationUnchanged, presetLost: true},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					conn, _ := newStubDirectorySSH(t, func(cmd string, _ []byte) stubDirectoryExecResult {
-						if strings.Contains(cmd, "'stat'") {
-							return stubDirectoryExecResult{stdout: "file 12\n"}
-						}
-						return stubDirectoryExecResult{stdout: tc.receipt}
-					})
-					host := newManageTestHost(conn, false)
-					host.writes.Unconfirmed = tc.presetLost
-					outcome, err := host.ManageFile(t.Context(), method, manageTestRequest(method))
-					if err != nil {
-						t.Fatalf("ManageFile(%s) unexpected error: %v", method, err)
-					}
-					if outcome.Capability != "fs."+method || outcome.Status != tc.wantStatus {
-						t.Fatalf("unexpected outcome: %+v", outcome)
-					}
-					if len(host.operations) != 1 || host.operations[0] != outcome {
-						t.Fatalf("expected one recorded operation matching %+v, got %+v", outcome, host.operations)
-					}
-					if host.changed != tc.wantChange || host.writes.Applied != tc.wantChange {
-						t.Fatalf("changed=%v applied=%v, want %v", host.changed, host.writes.Applied, tc.wantChange)
-					}
-					if host.writes.Unconfirmed != tc.presetLost {
-						t.Fatalf("writeUnconfirmed=%v, want %v", host.writes.Unconfirmed, tc.presetLost)
-					}
-				})
-			}
-		})
-
-		t.Run(method+"/malformed_receipt_marks_unconfirmed", func(t *testing.T) {
-			for _, bad := range []string{"", "changed", "unchanged", "ok\n", "changed\nextra\n"} {
+	for _, method := range []string{"mkdir", "absent", "symlink"} {
+		for _, tc := range []struct {
+			name, reply   string
+			check, preset bool
+			status        extension.OperationStatus
+		}{
+			{"changed", "changed\n", false, false, extension.OperationApplied},
+			{"unchanged", "unchanged\n", false, false, extension.OperationUnchanged},
+			{"retain earlier uncertainty", "changed\n", false, true, extension.OperationApplied},
+			{"no change after lost reply", "unchanged\n", false, true, extension.OperationUnchanged},
+			{"preview", "changed\n", true, false, extension.OperationWouldChange},
+			{"invalid preview", "bad\n", true, false, ""},
+			{"remote failure", "", false, false, ""},
+			{"empty", "", false, false, ""},
+			{"incomplete", "changed", false, false, ""},
+			{"incomplete unchanged", "unchanged", false, false, ""},
+			{"unexpected", "ok\n", false, false, ""},
+			{"extra", "changed\nextra\n", false, false, ""},
+		} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
 				conn, _ := newStubDirectorySSH(t, func(cmd string, _ []byte) stubDirectoryExecResult {
 					if strings.Contains(cmd, "'stat'") {
-						return stubDirectoryExecResult{stdout: "file 12\n"}
+						if method == "symlink" {
+							return stubDirectoryExecResult{stdout: "file 12\n"}
+						}
+						return stubDirectoryExecResult{stdout: "missing 0\n"}
 					}
-					return stubDirectoryExecResult{stdout: bad}
+					op := "manage"
+					if method == "symlink" {
+						op = "link"
+					}
+					if tc.check {
+						op = "preview"
+						if method == "symlink" {
+							op = "preview-link"
+						}
+					}
+					if !strings.Contains(cmd, "'"+op+"'") {
+						t.Errorf("expected %s", op)
+					}
+					if tc.name == "remote failure" {
+						return stubDirectoryExecResult{status: 1}
+					}
+					return stubDirectoryExecResult{stdout: tc.reply}
 				})
-				host := newManageTestHost(conn, false)
-				if _, err := host.ManageFile(t.Context(), method, manageTestRequest(method)); err == nil || !strings.Contains(err.Error(), "invalid privileged file change receipt") {
-					t.Fatalf("receipt %q: expected invalid receipt error, got %v", bad, err)
+				host := newManageTestHost(conn, tc.check)
+				host.writes.Unconfirmed = tc.preset
+				got, err := host.ManageFile(t.Context(), method, manageTestRequest(method))
+				fail := tc.status == ""
+				want := plugin.WriteOutcome{Applied: tc.status == extension.OperationApplied, Unconfirmed: tc.preset || (fail && !tc.check)}
+				if (err != nil) != fail || host.writes != want || host.changed != (want.Applied || tc.status == extension.OperationWouldChange) {
+					t.Fatalf("err=%v writes=%+v changed=%v", err, host.writes, host.changed)
 				}
-				if !host.writes.Unconfirmed || host.writes.Applied || len(host.operations) != 0 {
-					t.Fatalf("receipt %q: unconfirmed=%v applied=%v ops=%d", bad, host.writes.Unconfirmed, host.writes.Applied, len(host.operations))
+				if fail {
+					if len(host.operations) != 0 || (tc.name != "remote failure" && !strings.Contains(err.Error(), "invalid privileged file change receipt")) {
+						t.Fatalf("err=%v ops=%v", err, host.operations)
+					}
+				} else if got.Capability != "fs."+method || got.Status != tc.status || len(host.operations) != 1 || host.operations[0] != got {
+					t.Fatalf("outcome=%+v ops=%v", got, host.operations)
 				}
-			}
-		})
-
-		t.Run(method+"/dispatched_failure_marks_unconfirmed", func(t *testing.T) {
-			conn, _ := newStubDirectorySSH(t, func(cmd string, _ []byte) stubDirectoryExecResult {
-				if strings.Contains(cmd, "'stat'") {
-					return stubDirectoryExecResult{stdout: "file 12\n"}
-				}
-				return stubDirectoryExecResult{stderr: "remote write error", status: 1}
 			})
-			host := newManageTestHost(conn, false)
-			if _, err := host.ManageFile(t.Context(), method, manageTestRequest(method)); err == nil {
-				t.Fatalf("expected dispatched failure for %s", method)
-			}
-			if !host.writes.Unconfirmed || host.writes.Applied || len(host.operations) != 0 {
-				t.Fatalf("unconfirmed=%v applied=%v ops=%d", host.writes.Unconfirmed, host.writes.Applied, len(host.operations))
-			}
-		})
-
-		t.Run(method+"/pre_dispatch_failure_does_not_mark_unconfirmed", func(t *testing.T) {
-			// NewSession 失败（尚未派发）。
+		}
+		t.Run(method+"/before_dispatch", func(t *testing.T) {
 			host := newManageTestHost(&stubDirectoryConn{}, false)
-			if _, err := host.ManageFile(t.Context(), method, manageTestRequest(method)); err == nil {
-				t.Fatalf("expected session error for %s", method)
+			if _, err := host.ManageFile(t.Context(), method, manageTestRequest(method)); err == nil || host.writes != (plugin.WriteOutcome{}) {
+				t.Fatalf("err=%v writes=%+v", err, host.writes)
 			}
-			if host.writes.Unconfirmed || host.writes.Applied || len(host.operations) != 0 {
-				t.Fatalf("unconfirmed=%v applied=%v ops=%d", host.writes.Unconfirmed, host.writes.Applied, len(host.operations))
-			}
-
-			// 派发前已取消的 context，且保留已有 writeUnconfirmed 标记。
-			conn, commands := newStubDirectorySSH(t, func(string, []byte) stubDirectoryExecResult {
-				t.Error("cancelled context must not dispatch remote command")
-				return stubDirectoryExecResult{}
-			})
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			host = newManageTestHost(conn, false)
-			host.writes.Unconfirmed = true
-			if _, err := host.ManageFile(ctx, method, manageTestRequest(method)); err == nil {
-				t.Fatalf("expected context cancellation error for %s", method)
-			}
-			if len(*commands) != 0 || !host.writes.Unconfirmed {
-				t.Fatalf("commands=%d unconfirmed=%v", len(*commands), host.writes.Unconfirmed)
-			}
-		})
-
-		t.Run(method+"/check_mode_preview_and_errors", func(t *testing.T) {
-			// 预览模式即使调用方未在 ctx 中设置 ContextKeyCheckMode，也必须发送 preview/preview-link。
-			conn, commands := newStubDirectorySSH(t, func(cmd string, _ []byte) stubDirectoryExecResult {
-				if strings.Contains(cmd, "'stat'") {
-					return stubDirectoryExecResult{stdout: "missing 0\n"}
-				}
-				return stubDirectoryExecResult{stdout: "changed\n"}
-			})
-			// symlink 目标需要先通过 stat 校验为普通文件。
-			if method == "symlink" {
-				conn, commands = newStubDirectorySSH(t, func(cmd string, _ []byte) stubDirectoryExecResult {
-					if strings.Contains(cmd, "'stat'") {
-						return stubDirectoryExecResult{stdout: "file 12\n"}
-					}
-					return stubDirectoryExecResult{stdout: "changed\n"}
-				})
-			}
-			host := newManageTestHost(conn, true)
-			outcome, err := host.ManageFile(t.Context(), method, manageTestRequest(method))
-			if err != nil {
-				t.Fatalf("preview %s failed: %v", method, err)
-			}
-			if outcome.Status != extension.OperationWouldChange || host.writes.Applied || host.writes.Unconfirmed || len(host.operations) != 1 {
-				t.Fatalf("outcome=%+v applied=%v unconfirmed=%v ops=%d", outcome, host.writes.Applied, host.writes.Unconfirmed, len(host.operations))
-			}
-			wantOp := "'preview'"
-			if method == "symlink" {
-				wantOp = "'preview-link'"
-			}
-			sawPreview := false
-			for _, cmd := range *commands {
-				if strings.Contains(cmd, wantOp) {
-					sawPreview = true
-				}
-				if strings.Contains(cmd, "'manage'") || strings.Contains(cmd, "'link'") {
-					t.Fatalf("check mode dispatched mutating op: %s", cmd)
-				}
-			}
-			if !sawPreview {
-				t.Fatalf("expected %s command in %v", wantOp, *commands)
-			}
-
-			// 预览模式下畸形回执与远端失败都不置 writeUnconfirmed。
-			conn, _ = newStubDirectorySSH(t, func(cmd string, _ []byte) stubDirectoryExecResult {
-				if strings.Contains(cmd, "'stat'") {
-					return stubDirectoryExecResult{stdout: "file 12\n"}
-				}
-				return stubDirectoryExecResult{stdout: "bad\n"}
-			})
-			host = newManageTestHost(conn, true)
-			if _, err := host.ManageFile(t.Context(), method, manageTestRequest(method)); err == nil || host.writes.Unconfirmed {
-				t.Fatalf("preview malformed receipt: err=%v unconfirmed=%v", err, host.writes.Unconfirmed)
+			host.writes.Applied = true
+			if _, err := host.ManageFile(ctx, method, manageTestRequest(method)); err != context.Canceled || host.writes != (plugin.WriteOutcome{Applied: true}) {
+				t.Fatalf("err=%v writes=%+v", err, host.writes)
 			}
 		})
 	}

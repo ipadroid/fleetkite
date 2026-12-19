@@ -53,6 +53,9 @@ func (p *CronPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 // ExecuteWithWriteOutcome 执行 crontab 变更并单独返回远端写入证据。
 func (p *CronPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
+	if err := p.Validate(args); err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
+	}
 	name, _ := config.GetStringArg(args, "name", "")
 	job, _ := config.GetStringArg(args, "job", "")
 	minute, _ := config.GetStringArg(args, "minute", "*")
@@ -118,44 +121,10 @@ func (p *CronPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.Se
 	}
 	writeCmd = plugin.WrapWithBecome(writeCmd, become)
 
-	writeSession, err := conn.NewSession()
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to create write session: %w", err)
-	}
-	defer writeSession.Close()
-
-	stdin, err := writeSession.StdinPipe()
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to get stdin pipe: %w", err)
-	}
-
-	if err := ctx.Err(); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, err
-	}
-
-	if err := writeSession.Start(writeCmd); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to start crontab command: %w", err)
-	}
-
-	// 写入命令已启动，后续任意写入/关闭/等待失败或回执丢失均视为未确认
-	writes.Unconfirmed = true
-
-	if _, err := stdin.Write([]byte(newCrontab)); err != nil {
-		_ = stdin.Close()
-		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to write crontab data: %w", err)
-	}
-	if err := stdin.Close(); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to close crontab stdin: %w", err)
-	}
-
-	if err := writeSession.Wait(); err != nil {
+	if err := runRemoteInput(ctx, conn, writeCmd, newCrontab, &writes); err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("crontab write failed: %w", err)
 	}
-
-	return plugin.Result{
-		Status: plugin.StatusChanged,
-		Msg:    msg,
-	}, plugin.WriteOutcome{Applied: true}, nil
+	return plugin.Result{Status: plugin.StatusChanged, Msg: msg}, writes, nil
 }
 
 // readCrontab 读取目标用户当前 crontab，仅在 exit 1 且 stderr 为单行 "no crontab for USER" 时视为空表。
@@ -207,7 +176,7 @@ func isNoCrontabForUser(stdout, stderr, expectedUser string) bool {
 	if stdout != "" {
 		return false
 	}
-	line := strings.TrimRight(stderr, "\r\n")
+	line := strings.TrimSuffix(strings.TrimSuffix(stderr, "\n"), "\r")
 	if strings.ContainsAny(line, "\r\n") {
 		return false
 	}
@@ -225,13 +194,9 @@ func isNoCrontabForUser(stdout, stderr, expectedUser string) bool {
 // processCrontab 解析并更新 crontab 文本内容
 func processCrontab(content, name, job, minute, hour, day, month, weekday, state string, disabled bool) (string, bool, string) {
 	tag := fmt.Sprintf("# FleetKite: %s", name)
-	lines := strings.Split(content, "\n")
+	cleanLines := strings.Split(content, "\n")
 
 	// 清理尾部多余空行
-	var cleanLines []string
-	for _, l := range lines {
-		cleanLines = append(cleanLines, l)
-	}
 	for len(cleanLines) > 0 && strings.TrimSpace(cleanLines[len(cleanLines)-1]) == "" {
 		cleanLines = cleanLines[:len(cleanLines)-1]
 	}

@@ -74,7 +74,7 @@ func TestLineInFileWriteOutcome(t *testing.T) {
 				switch {
 				case strings.HasPrefix(cmd, "[ -f "):
 					stdout, status = tc.probeOut, tc.probeExit
-				case strings.HasPrefix(cmd, "cat > "):
+				case strings.HasPrefix(cmd, "set -C; cat > "):
 					body, _ := io.ReadAll(ch)
 					mu.Lock()
 					staged = string(body)

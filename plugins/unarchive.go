@@ -47,6 +47,12 @@ func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnect
 func (p *UnarchivePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
+	if err := p.Validate(args); err != nil {
+		return failed, writes, err
+	}
+	if err := ctx.Err(); err != nil {
+		return failed, writes, err
+	}
 
 	src, _ := config.GetStringArg(args, "src", "")
 	dest, _ := config.GetStringArg(args, "dest", "")
@@ -73,14 +79,11 @@ func (p *UnarchivePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plug
 
 	// 1. 幂等性预检：如果指定了 creates，只有明确返回 0/1 才视为合法探测结果
 	if creates != "" {
-		out, err := runRemoteCommand(ctx, conn, fmt.Sprintf("[ -e %s ]", util.ShellEscape(creates)), nil)
-		if err != nil && !hasRemoteExitStatus(err, 1) {
-			return failed, writes, fmt.Errorf("creates probe failed: %w", err)
+		exists, err := probeRemotePath(ctx, conn, "-e", util.ShellEscape(creates))
+		if err != nil {
+			return failed, writes, err
 		}
-		if out != "" {
-			return failed, writes, fmt.Errorf("unexpected creates probe output")
-		}
-		if err == nil {
+		if exists {
 			return plugin.Result{
 				Status: plugin.StatusOk,
 				Msg:    fmt.Sprintf("Path %s already exists, skipping unarchive", creates),
@@ -152,6 +155,9 @@ func (p *UnarchivePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plug
 
 	output, err := runRemoteCommand(ctx, conn, fullCmd, &writes)
 	if err != nil {
+		if cleanupRemoteArchive != "" && ctx.Err() == nil {
+			_ = removeRemoteFile(conn, cleanupRemoteArchive)
+		}
 		trimmed := strings.TrimSpace(output)
 		return plugin.Result{
 			Status: plugin.StatusFailed,

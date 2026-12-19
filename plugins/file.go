@@ -124,14 +124,11 @@ func manageRemotePath(ctx context.Context, conn plugin.ServerConnection, path, s
 	default:
 		return failed, writes, fmt.Errorf("unsupported file state %q", state)
 	}
-	out, err := runRemoteCommand(ctx, conn, "[ "+test+" "+escaped+" ]", nil)
-	if err != nil && !hasRemoteExitStatus(err, 1) {
-		return failed, writes, fmt.Errorf("file probe failed: %w", err)
+	exists, err := probeRemotePath(ctx, conn, test, escaped)
+	if err != nil {
+		return failed, writes, err
 	}
-	if out != "" {
-		return failed, writes, fmt.Errorf("unexpected file probe output")
-	}
-	exists := err == nil
+
 	unchanged := plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("File/Directory %s is already in target state", path)}
 	var cmds []string
 	if state == "absent" {

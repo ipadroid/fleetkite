@@ -66,11 +66,6 @@ func localFileContent(ctx context.Context, name string) ([]byte, os.FileInfo, er
 	return data, info, err
 }
 
-func localFileChange(ctx context.Context, name string, args map[string]any, old, next []byte, info os.FileInfo, backup bool) (plugin.Result, error) {
-	result, _, err := localFileChangeWithOutcome(ctx, name, args, old, next, info, backup)
-	return result, err
-}
-
 func localFileChangeWithOutcome(ctx context.Context, name string, args map[string]any, old, next []byte, info os.FileInfo, backup bool) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
 	mode := os.FileMode(0600)
@@ -112,16 +107,16 @@ func localFileChangeWithOutcome(ctx context.Context, name string, args map[strin
 	return result, writes, nil
 }
 
-func localTemplate(ctx context.Context, args map[string]any, name string, rendered string) (plugin.Result, error) {
+func localTemplate(ctx context.Context, args map[string]any, name string, rendered string) (plugin.Result, plugin.WriteOutcome, error) {
 	name, err := localTaskPath(ctx, name)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, plugin.WriteOutcome{}, err
 	}
 	old, info, err := localFileContent(ctx, name)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, plugin.WriteOutcome{}, err
 	}
-	return localFileChange(ctx, name, args, old, []byte(rendered), info, false)
+	return localFileChangeWithOutcome(ctx, name, args, old, []byte(rendered), info, false)
 }
 
 func localFile(ctx context.Context, args map[string]any, name, state string) (plugin.Result, plugin.WriteOutcome, error) {
@@ -273,8 +268,7 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 		return failed, writes, err
 	}
 	if info != nil && !force && (checksum == "" || matchesChecksum(old, checksum)) {
-		res, err := localFileChange(ctx, localPath, args, old, old, info, false)
-		return localFileOutcome(ctx, res, err)
+		return localFileChangeWithOutcome(ctx, localPath, args, old, old, info, false)
 	}
 	if _, err := localPermissions(args, 0600); err != nil {
 		return failed, writes, err
@@ -318,8 +312,7 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 	if checksum != "" && !matchesChecksum(data, checksum) {
 		return failed, writes, fmt.Errorf("download checksum mismatch")
 	}
-	res, err := localFileChange(ctx, localPath, args, old, data, info, false)
-	return localFileOutcome(ctx, res, err)
+	return localFileChangeWithOutcome(ctx, localPath, args, old, data, info, false)
 }
 
 func matchesChecksum(data []byte, checksum string) bool {

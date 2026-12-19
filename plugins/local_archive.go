@@ -79,11 +79,16 @@ func localUnarchive(ctx context.Context, args map[string]any, source, dest, crea
 	if plugin.IsCheckMode(ctx) {
 		return plugin.Result{Status: plugin.StatusChanged, Msg: "[check mode] would extract local archive"}, writes, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return failed, writes, err
+	}
 	if destInfo == nil {
 		if err := os.MkdirAll(dest, 0700); err != nil {
+			// MkdirAll can create ancestors before a later step fails.
+			writes.Unconfirmed = true
 			return failed, writes, err
 		}
-		writes.Merge(plugin.WriteOutcome{Applied: true})
+		writes.Applied = true
 	}
 	root, err := os.OpenRoot(dest)
 	if err != nil {
@@ -107,7 +112,7 @@ func localUnarchive(ctx context.Context, args map[string]any, source, dest, crea
 		if err := writeRootFile(root, parent, entry); err != nil {
 			return failed, writes, err
 		}
-		writes.Merge(plugin.WriteOutcome{Applied: true})
+		writes.Applied = true
 	}
 	return plugin.Result{Status: plugin.StatusChanged, Msg: "Extracted local archive"}, writes, nil
 }
@@ -136,7 +141,7 @@ func ensureRootDir(root *os.Root, dir string, writes *plugin.WriteOutcome) error
 		if err := root.Mkdir(current, 0700); err != nil {
 			return err
 		}
-		writes.Merge(plugin.WriteOutcome{Applied: true})
+		writes.Applied = true
 	}
 	return nil
 }

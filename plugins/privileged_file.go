@@ -26,12 +26,6 @@ func fileAttrs(args map[string]any) executor.FileAttributes {
 	return executor.FileAttributes{Mode: mode, Owner: owner, Group: group}
 }
 
-func updatePrivilegedFile(ctx context.Context, store *executor.PrivilegedFileStore, dest string,
-	prior executor.FileSnapshot, attrs executor.FileAttributes, data []byte, backup bool) (plugin.Result, error) {
-	result, _, err := updatePrivilegedFileWithOutcome(ctx, store, dest, prior, attrs, data, backup)
-	return result, err
-}
-
 func updatePrivilegedFileWithOutcome(ctx context.Context, store *executor.PrivilegedFileStore, dest string,
 	prior executor.FileSnapshot, attrs executor.FileAttributes, data []byte, backup bool) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
