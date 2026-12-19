@@ -20,6 +20,10 @@ func (p *PodmanPlugin) Validate(args map[string]interface{}) error {
 	return plugin.ValidateContainerArgs(args)
 }
 
+func (p *PodmanPlugin) ValidateRendered(args map[string]interface{}) error {
+	return plugin.ValidateRenderedContainerArgs(args)
+}
+
 func (p *PodmanPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
 	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
 	return result, err

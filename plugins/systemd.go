@@ -25,6 +25,11 @@ func (p *SystemdPlugin) Validate(args map[string]interface{}) error {
 	return err
 }
 
+func (p *SystemdPlugin) ValidateRendered(args map[string]interface{}) error {
+	_, err := parseServiceArgs(args, p.Name(), false)
+	return err
+}
+
 func (p *SystemdPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
 	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
 	return result, err

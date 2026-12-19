@@ -117,9 +117,13 @@ func GetStringSliceArg(args map[string]interface{}, key string) ([]string, error
 			return append([]string(nil), values...), nil
 		}
 		if slice, ok := val.([]interface{}); ok {
-			var result []string
-			for _, item := range slice {
-				result = append(result, fmt.Sprint(item))
+			result := make([]string, len(slice))
+			for i, item := range slice {
+				value, ok := item.(string)
+				if !ok {
+					return nil, fmt.Errorf("argument '%s' must contain a string at index %d", key, i)
+				}
+				result[i] = value
 			}
 			return result, nil
 		}

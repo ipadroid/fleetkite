@@ -135,6 +135,13 @@ type Plugin interface {
 	Name() string
 }
 
+// RenderedValidator is optional. Validate may defer checks on templates,
+// whereas ValidateRendered must check the arguments as they will be used.
+// Both checks must be free of I/O and side effects.
+type RenderedValidator interface {
+	ValidateRendered(args map[string]any) error
+}
+
 var (
 	registry = make(map[string]Plugin)
 	mu       sync.RWMutex

@@ -526,6 +526,9 @@ func TestGetUrlPlugin_OptionValidation(t *testing.T) {
 		{"timeout string overflow", base("timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10)), "timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10), false, false},
 		{"timeout template", base("timeout", "{{ dl_timeout }}"), "timeout", "dl_timeout", true, false},
 
+		{"headers invalid name", base("headers", map[string]any{"bad key": "private"}), "headers", "private", false, false},
+		{"headers invalid line", base("headers", "private"), "headers", "private", false, false},
+		{"headers unresolved", base("headers", "{{ missing }}"), "headers", "missing", true, false},
 		{"headers null", base("headers", nil), "headers", "", false, false},
 		{"headers wrong type", base("headers", 777), "headers", "777", false, false},
 		{"headers slice", base("headers", []string{"X-A: secret-a"}), "headers", "secret-a", false, false},
@@ -679,5 +682,22 @@ func TestGetUrlPlugin_OptionValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGetURLLocalHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Test") != "a:b" {
+			t.Error("missing header or truncated value")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	for _, header := range []any{"X-Test: a:b", map[string]any{"X-Test": "a:b"}} {
+		ctx := plugin.WithLocalConnection(t.Context(), t.TempDir())
+		_, writes, err := (&GetUrlPlugin{}).ExecuteWithWriteOutcome(ctx, nil, map[string]any{"url": srv.URL, "dest": "file", "headers": header})
+		if err != nil || !writes.Applied {
+			t.Fatal(writes, err)
+		}
 	}
 }

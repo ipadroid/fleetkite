@@ -24,7 +24,7 @@ func parsePackageArgs(args map[string]interface{}, manager string, allowTemplate
 		return
 	}
 	if state != "present" && state != "absent" && !(allowTemplates && strings.Contains(state, "{{")) {
-		err = fmt.Errorf("invalid %s state: %q", manager, state)
+		err = fmt.Errorf("invalid %s state", manager)
 		return
 	}
 	updateCache, err = parseBoolOption(args, "update_cache", allowTemplates)

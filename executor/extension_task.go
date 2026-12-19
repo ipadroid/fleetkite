@@ -27,7 +27,7 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 	variables, _, _ := tr.actionVariables(task, vs, false)
 	args, err := renderExtensionValue(task.Args, variables)
 	if err != nil {
-		return actionExecution{engineError: err}
+		return tr.invalidArguments(task.Type, err)
 	}
 	rendered, _ := args.(map[string]any)
 	tr.logger.AddSecrets(tr.policy.SensitiveValues(rendered)...)
@@ -35,7 +35,7 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 	input := extension.Invocation{Args: rendered, Check: tr.checkMode, Diff: tr.diffMode && (task.Diff == nil || *task.Diff)}
 	prepared, err := selected.Prepare(input)
 	if err != nil {
-		return actionExecution{engineError: fmt.Errorf("invalid %s arguments: %s", task.Type, tr.logger.Redact(err.Error()))}
+		return tr.invalidArguments(task.Type, err)
 	}
 
 	host, err := tr.prepareExtensionHost(ctx, server, task, variables, selected.Approval)

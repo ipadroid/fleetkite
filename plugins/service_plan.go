@@ -31,7 +31,7 @@ func parseServiceArgs(args map[string]interface{}, kind string, allowTemplates b
 	case "", "started", "stopped", "restarted", "reloaded":
 	default:
 		if !allowTemplates || !strings.Contains(state, "{{") {
-			return spec, fmt.Errorf("invalid %s state: %q", kind, state)
+			return spec, fmt.Errorf("invalid %s state", kind)
 		}
 	}
 	spec.state = state

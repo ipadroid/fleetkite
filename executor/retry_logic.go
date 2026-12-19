@@ -12,6 +12,13 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
+func terminalAttemptError(err error) bool {
+	var args *argumentError
+	var condition *conditionEvalError
+	var write *actionWriteError
+	return errors.As(err, &args) || errors.As(err, &condition) || errors.As(err, &write)
+}
+
 // runAttempts owns retry timing and until evaluation. The callback must release
 // all attempt-scoped resources before returning, including on a retryable error.
 func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore, log *logger.Logger, attempt func(*plugin.WriteOutcome) (*plugin.Result, error)) (final *plugin.Result, failure error) {
@@ -48,9 +55,7 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 			return result, ctx.Err()
 		}
 		if err != nil {
-			var condErr *conditionEvalError
-			var writeErr *actionWriteError
-			if ctx.Err() != nil || writes.Applied || writes.Unconfirmed || errors.As(err, &condErr) || errors.As(err, &writeErr) || n == retries {
+			if ctx.Err() != nil || writes.Applied || writes.Unconfirmed || terminalAttemptError(err) || n == retries {
 				return result, err
 			}
 			log.Warnf("  Task '%s' failed (attempt %d/%d), retrying in %d seconds...", task.Name, n, retries, delay)

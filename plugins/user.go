@@ -2,7 +2,6 @@ package plugins
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -14,10 +13,7 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
-var (
-	userActionParams = []string{"name", "state", "uid", "group", "groups", "shell", "home", "comment"}
-	userNamePattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*[$]?$`)
-)
+var userNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*[$]?$`)
 
 type userOptions struct {
 	name            string
@@ -50,17 +46,6 @@ func (p *UserPlugin) Name() string {
 
 // parseUserOptions 校验并解析 user 插件参数；仅在 Validate 阶段允许未渲染的模板值。
 func parseUserOptions(args map[string]any, allowTemplates bool) (userOptions, error) {
-	hasAction := false
-	for _, param := range userActionParams {
-		if _, ok := args[param]; ok {
-			hasAction = true
-			break
-		}
-	}
-	if !hasAction {
-		return userOptions{}, fmt.Errorf("user module requires at least one parameter: name, state, uid, group, groups, shell, home, or comment")
-	}
-
 	var opts userOptions
 	var err error
 
@@ -114,7 +99,7 @@ func parseUserOptions(args map[string]any, allowTemplates bool) (userOptions, er
 	if opts.password, err = config.GetStringArg(args, "password", ""); err != nil {
 		return userOptions{}, err
 	}
-	if opts.createHome, err = parseUserBoolOption(args, "create_home", true, allowTemplates); err != nil {
+	if opts.createHome, err = parseBoolDefault(args, "create_home", true, allowTemplates); err != nil {
 		return userOptions{}, err
 	}
 	if opts.remove, err = parseBoolOption(args, "remove", allowTemplates); err != nil {
@@ -124,84 +109,15 @@ func parseUserOptions(args map[string]any, allowTemplates bool) (userOptions, er
 	return opts, nil
 }
 
-// parseUserBoolOption 解析带默认值的布尔参数；仅在 Validate 阶段允许未渲染的布尔模板。
-func parseUserBoolOption(args map[string]any, key string, defaultValue, allowTemplates bool) (bool, error) {
-	if raw, ok := args[key]; ok {
-		if value, isStr := raw.(string); isStr && allowTemplates && strings.Contains(value, "{{") {
-			return defaultValue, nil
-		}
-		return config.GetBoolArg(args, key, defaultValue)
-	}
-	return defaultValue, nil
-}
-
-// parseUserUID 解析 uint32 范围内的十进制字符串或 YAML/JSON 整数输入，错误不回显原始值。
 func parseUserUID(raw any, allowTemplates bool) (string, error) {
-	switch v := raw.(type) {
-	case string:
-		if allowTemplates && strings.Contains(v, "{{") {
-			return "", nil
-		}
-		parsed, err := strconv.ParseUint(v, 10, 32)
-		if err != nil {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(parsed, 10), nil
-	case json.Number:
-		parsed, err := strconv.ParseUint(v.String(), 10, 32)
-		if err != nil {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(parsed, 10), nil
-	case int:
-		if v < 0 || uint64(v) > math.MaxUint32 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	case int8:
-		if v < 0 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	case int16:
-		if v < 0 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	case int32:
-		if v < 0 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	case int64:
-		if v < 0 || uint64(v) > math.MaxUint32 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint:
-		if uint64(v) > math.MaxUint32 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint8:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint16:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint32:
-		return strconv.FormatUint(uint64(v), 10), nil
-	case uint64:
-		if v > math.MaxUint32 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(v, 10), nil
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < 0 || v > math.MaxUint32 {
-			return "", fmt.Errorf("invalid uid")
-		}
-		return strconv.FormatUint(uint64(v), 10), nil
-	default:
+	if value, _ := raw.(string); allowTemplates && strings.Contains(value, "{{") {
+		return "", nil
+	}
+	id, ok := unsignedDecimal(raw)
+	if !ok || id > math.MaxUint32 {
 		return "", fmt.Errorf("invalid uid")
 	}
+	return strconv.FormatUint(id, 10), nil
 }
 
 func (p *UserPlugin) Validate(args map[string]interface{}) error {

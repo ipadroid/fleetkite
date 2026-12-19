@@ -54,56 +54,41 @@ func parseTransferOptions(args map[string]any, allowTemplates bool) (transferOpt
 		return transferOptions{}, fmt.Errorf("remote_path is required")
 	}
 
-	directionTemplated := false
-	if value, ok := args["direction"].(string); ok && allowTemplates && strings.Contains(value, "{{") {
-		directionTemplated = true
-	} else {
-		opts.direction, err = config.GetStringArg(args, "direction", "upload")
-		if err != nil {
-			return transferOptions{}, err
-		}
-		if opts.direction != "upload" && opts.direction != "download" {
-			return transferOptions{}, fmt.Errorf("direction must be either 'upload' or 'download'")
-		}
+	opts.direction, err = config.GetStringArg(args, "direction", "upload")
+	if err != nil {
+		return transferOptions{}, err
+	}
+	directionDeferred := allowTemplates && strings.Contains(opts.direction, "{{")
+	if !directionDeferred && opts.direction != "upload" && opts.direction != "download" {
+		return transferOptions{}, fmt.Errorf("direction must be either 'upload' or 'download'")
 	}
 
-	recursiveTemplated := false
-	if value, ok := args["recursive"].(string); ok && allowTemplates && strings.Contains(value, "{{") {
-		recursiveTemplated = true
-	} else {
-		opts.recursive, err = config.GetBoolArg(args, "recursive", false)
-		if err != nil {
-			return transferOptions{}, err
-		}
+	if opts.recursive, err = parseBoolOption(args, "recursive", allowTemplates); err != nil {
+		return transferOptions{}, err
 	}
-
-	_, hasExclude := args["exclude"]
-	if hasExclude {
-		opts.excludes, err = config.GetStringSliceArg(args, "exclude")
-		if err != nil {
-			return transferOptions{}, err
-		}
+	if opts.excludes, err = config.GetStringSliceArg(args, "exclude"); err != nil {
+		return transferOptions{}, err
 	}
-
-	compressionTemplated := false
-	if value, ok := args["compression"].(string); ok && allowTemplates && strings.Contains(value, "{{") {
-		compressionTemplated = true
-	} else {
-		compression, err := config.GetStringArg(args, "compression", "none")
-		if err != nil || (compression != "none" && compression != "gzip") {
-			return transferOptions{}, fmt.Errorf("compression must be none or gzip")
-		}
-		opts.compressed = compression == "gzip"
+	compression, err := config.GetStringArg(args, "compression", "none")
+	if err != nil {
+		return transferOptions{}, err
 	}
+	if compression != "none" && compression != "gzip" && !(allowTemplates && strings.Contains(compression, "{{")) {
+		return transferOptions{}, fmt.Errorf("compression must be none or gzip")
+	}
+	opts.compressed = compression == "gzip"
 
-	if !recursiveTemplated {
-		if !directionTemplated && opts.recursive && opts.direction != "upload" {
-			return transferOptions{}, fmt.Errorf("recursive transfer supports upload")
-		}
-		if hasExclude && !opts.recursive {
+	// A download cannot use upload-only options even if recursive is deferred.
+	rawRecursive, _ := args["recursive"].(string)
+	recursiveDeferred := allowTemplates && strings.Contains(rawRecursive, "{{")
+	if opts.recursive && opts.direction == "download" {
+		return transferOptions{}, fmt.Errorf("recursive transfer supports upload")
+	}
+	if opts.direction == "download" || (!recursiveDeferred && !opts.recursive) {
+		if _, exists := args["exclude"]; exists {
 			return transferOptions{}, fmt.Errorf("exclude requires recursive upload")
 		}
-		if !compressionTemplated && opts.compressed && !opts.recursive {
+		if opts.compressed {
 			return transferOptions{}, fmt.Errorf("gzip compression requires recursive upload")
 		}
 	}

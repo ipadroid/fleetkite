@@ -94,6 +94,11 @@ func (p *LineInFilePlugin) Validate(args map[string]interface{}) error {
 	return err
 }
 
+func (p *LineInFilePlugin) ValidateRendered(args map[string]interface{}) error {
+	_, err := parseLineInFileArgs(args, false)
+	return err
+}
+
 var _ plugin.WriteAwarePlugin = (*LineInFilePlugin)(nil)
 
 func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -404,19 +409,6 @@ func processLineInFile(content, line, regexpStr, insertafter, insertbefore, stat
 	lines = append(lines, line)
 	result := strings.Join(lines, "\n") + "\n"
 	return result, true, "Appended line to end of file", nil
-}
-
-func getBoolFromArgs(args map[string]interface{}, key string, def bool) bool {
-	if v, exists := args[key]; exists {
-		switch val := v.(type) {
-		case bool:
-			return val
-		case string:
-			lower := strings.ToLower(val)
-			return (lower == "yes" || lower == "true" || lower == "1")
-		}
-	}
-	return def
 }
 
 func (p *LineInFilePlugin) SupportsCheckMode() bool { return true }

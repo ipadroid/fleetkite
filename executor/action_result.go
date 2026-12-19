@@ -30,6 +30,21 @@ type actionWriteError struct{ cause error }
 func (e *actionWriteError) Error() string { return e.cause.Error() }
 func (e *actionWriteError) Unwrap() error { return e.cause }
 
+// Only preflight can mark invalid inputs. A runtime failure with a similar
+// message may still be transient.
+type argumentError struct{ cause error }
+
+func (e *argumentError) Error() string { return e.cause.Error() }
+func (e *argumentError) Unwrap() error { return e.cause }
+
+func (tr *TaskRunner) invalidArguments(name string, err error) actionExecution {
+	raw := err.Error()
+	if message := tr.logger.Redact(raw); message != raw {
+		err = errors.New(message)
+	}
+	return actionExecution{engineError: &argumentError{fmt.Errorf("invalid %s arguments: %w", name, err)}}
+}
+
 func writeWarning(w plugin.WriteOutcome) string {
 	switch {
 	case w.Applied && w.Unconfirmed:

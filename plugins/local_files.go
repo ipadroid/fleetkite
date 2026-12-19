@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
@@ -244,7 +243,9 @@ func localStat(ctx context.Context, name string, follow, checksum, md5sum bool) 
 	return plugin.Result{Status: plugin.StatusOk, Msg: "Read local file metadata", Data: data}, nil
 }
 
-func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum string, timeout int, force bool) (plugin.Result, plugin.WriteOutcome, error) {
+func localGetURL(ctx context.Context, args map[string]any, opts getURLOptions) (plugin.Result, plugin.WriteOutcome, error) {
+	raw, dest, checksum := opts.url, opts.dest, opts.checksum
+	timeout, force := opts.timeout, opts.force
 	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
 	localPath, err := localTaskPath(ctx, dest)
@@ -280,16 +281,9 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 	if err != nil {
 		return failed, writes, fmt.Errorf("invalid download URL")
 	}
-	headers, err := config.GetMapArg(args, "headers")
-	if err != nil {
-		return failed, writes, err
-	}
-	for key, value := range headers {
-		text, ok := value.(string)
-		if !ok {
-			return failed, writes, fmt.Errorf("download headers require string values")
-		}
-		request.Header.Set(key, text)
+	for _, header := range opts.headers {
+		key, value, _ := strings.Cut(header, ":")
+		request.Header.Set(key, strings.TrimSpace(value))
 	}
 	client := http.Client{Timeout: time.Duration(timeout) * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

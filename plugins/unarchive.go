@@ -80,6 +80,11 @@ func (p *UnarchivePlugin) Validate(args map[string]interface{}) error {
 	return err
 }
 
+func (p *UnarchivePlugin) ValidateRendered(args map[string]interface{}) error {
+	_, err := parseUnarchiveOptions(args, false)
+	return err
+}
+
 func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
 	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
 	return result, err

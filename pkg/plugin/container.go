@@ -23,6 +23,12 @@ func ValidateContainerArgs(args map[string]interface{}) error {
 	return err
 }
 
+// ValidateRenderedContainerArgs applies the same checks as container execution.
+func ValidateRenderedContainerArgs(args map[string]any) error {
+	_, err := parseContainerArgs(args, false)
+	return err
+}
+
 func parseContainerArgs(args map[string]interface{}, allowTemplates bool) (containerArgs, error) {
 	var parsed containerArgs
 	var err error
@@ -41,7 +47,7 @@ func parseContainerArgs(args map[string]interface{}, allowTemplates bool) (conta
 	case "started", "stopped", "absent":
 	default:
 		if !allowTemplates || !strings.Contains(parsed.state, "{{") {
-			return parsed, fmt.Errorf("invalid state: %s", parsed.state)
+			return parsed, fmt.Errorf("invalid state: expected started, stopped or absent")
 		}
 	}
 	parsed.image, err = GetStringArg(args, "image", "")

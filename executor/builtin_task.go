@@ -42,11 +42,15 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 		}
 		call.local = &plugin.LocalConnection{Directory: base}
 	}
-	if err := resolveBuiltinSource(task.Type, renderedArgs, base); err != nil {
-		return actionExecution{engineError: err}
+	validate := p.Validate
+	if strict, ok := p.(plugin.RenderedValidator); ok {
+		validate = strict.ValidateRendered
 	}
-	if err := p.Validate(renderedArgs); err != nil {
-		return actionExecution{engineError: fmt.Errorf("invalid %s arguments: %w", task.Type, err)}
+	if err := validate(renderedArgs); err != nil {
+		return tr.invalidArguments(task.Type, err)
+	}
+	if err := resolveBuiltinSource(task.Type, renderedArgs, base); err != nil {
+		return tr.invalidArguments(task.Type, err)
 	}
 	return tr.invokePlugin(ctx, call, func(ctx context.Context, conn plugin.ServerConnection) actionExecution {
 		if aware, ok := p.(plugin.WriteAwarePlugin); ok {

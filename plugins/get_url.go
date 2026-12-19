@@ -8,8 +8,8 @@ import (
 	"math"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +26,7 @@ const (
 	getURLMoveFailExitCode = 115 // mv 本身失败，状态无法确认
 
 	defaultGetURLTimeout    = 30
-	maxGetURLTimeoutSeconds = int64(math.MaxInt64 / time.Second)
+	maxGetURLTimeoutSeconds = min(int64(math.MaxInt), int64(math.MaxInt64/time.Second))
 )
 
 var _ plugin.WriteAwarePlugin = (*GetUrlPlugin)(nil)
@@ -105,7 +105,7 @@ func parseGetURLOptions(args map[string]interface{}, allowTemplates bool) (getUR
 		return getURLOptions{}, err
 	}
 
-	if opts.headers, err = parseGetURLHeaders(args); err != nil {
+	if opts.headers, err = parseGetURLHeaders(args, allowTemplates); err != nil {
 		return getURLOptions{}, err
 	}
 
@@ -117,45 +117,19 @@ func parseGetURLTimeout(args map[string]interface{}, allowTemplates bool) (int, 
 	if !exists {
 		return defaultGetURLTimeout, nil
 	}
-	switch v := raw.(type) {
-	case int:
-		if v <= 0 || int64(v) > maxGetURLTimeoutSeconds {
-			return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
-		}
-		return v, nil
-	case int64:
-		if v <= 0 || v > maxGetURLTimeoutSeconds {
-			return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
-		}
-		return int(v), nil
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < 1 || v > float64(maxGetURLTimeoutSeconds) {
-			return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
-		}
-		return int(v), nil
-	case string:
-		if allowTemplates && strings.Contains(v, "{{") {
-			return defaultGetURLTimeout, nil
-		}
-		if v == "" {
-			return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
-		}
-		for i := 0; i < len(v); i++ {
-			if v[i] < '0' || v[i] > '9' {
-				return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
-			}
-		}
-		parsed, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || parsed <= 0 || parsed > maxGetURLTimeoutSeconds {
-			return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
-		}
-		return int(parsed), nil
-	default:
+	if v, _ := raw.(string); allowTemplates && strings.Contains(v, "{{") {
+		return defaultGetURLTimeout, nil
+	}
+	seconds, ok := unsignedDecimal(raw)
+	if !ok || seconds == 0 || seconds > uint64(maxGetURLTimeoutSeconds) {
 		return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
 	}
+	return int(seconds), nil
 }
 
-func parseGetURLHeaders(args map[string]interface{}) ([]string, error) {
+var downloadHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+
+func parseGetURLHeaders(args map[string]interface{}, allowTemplates bool) ([]string, error) {
 	raw, exists := args["headers"]
 	if !exists {
 		return nil, nil
@@ -169,25 +143,29 @@ func parseGetURLHeaders(args map[string]interface{}) ([]string, error) {
 		sort.Strings(keys)
 		headers := make([]string, 0, len(keys))
 		for _, k := range keys {
-			if strings.ContainsAny(k, "\r\n") {
-				return nil, fmt.Errorf("argument 'headers' must not contain newlines")
+			if !downloadHeaderName.MatchString(k) {
+				return nil, fmt.Errorf("argument 'headers' contains an invalid header")
 			}
 			val, ok := v[k].(string)
 			if !ok {
 				return nil, fmt.Errorf("argument 'headers' values must be strings")
 			}
-			if strings.ContainsAny(val, "\r\n") {
-				return nil, fmt.Errorf("argument 'headers' must not contain newlines")
+			if strings.ContainsAny(val, "\r\n\x00") {
+				return nil, fmt.Errorf("argument 'headers' contains an invalid header")
 			}
 			headers = append(headers, fmt.Sprintf("%s: %s", k, val))
 		}
 		return headers, nil
 	case string:
-		if strings.ContainsAny(v, "\r\n") {
-			return nil, fmt.Errorf("argument 'headers' must not contain newlines")
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return nil, fmt.Errorf("argument 'headers' contains an invalid header")
 		}
 		if v == "" {
 			return nil, nil
+		}
+		name, _, ok := strings.Cut(v, ":")
+		if (!ok || !downloadHeaderName.MatchString(name)) && !(allowTemplates && strings.Contains(v, "{{")) {
+			return nil, fmt.Errorf("argument 'headers' requires a name and value separated by a colon")
 		}
 		return []string{v}, nil
 	default:
@@ -228,7 +206,7 @@ func (p *GetUrlPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	if _, local := plugin.LocalFromContext(ctx); local {
-		return localGetURL(ctx, args, opts.url, opts.dest, opts.checksum, opts.timeout, opts.force)
+		return localGetURL(ctx, args, opts)
 	}
 
 	// 解析目标文件名

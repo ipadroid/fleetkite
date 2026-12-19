@@ -103,6 +103,11 @@ func (p *CronPlugin) Validate(args map[string]interface{}) error {
 	return err
 }
 
+func (p *CronPlugin) ValidateRendered(args map[string]interface{}) error {
+	_, err := parseCronArgs(args, false)
+	return err
+}
+
 func (p *CronPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
 	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
 	return result, err

@@ -147,6 +147,11 @@ func (*HTTPPlugin) Validate(args map[string]any) error {
 	return err
 }
 
+func (*HTTPPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseHTTPOptions(args)
+	return err
+}
+
 func (p *HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, error) {
 	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
 	return result, err

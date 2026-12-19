@@ -117,6 +117,8 @@ func TestTransferArgumentValidation(t *testing.T) {
 			"recursive":   false,
 			"compression": "gzip",
 		}), field: "compression", strictField: "direction", forbidden: "dir_secret"},
+		{name: "download gzip despite deferred recursive", args: base(map[string]any{"direction": "download", "compression": "gzip", "recursive": "{{ rec }}"}), field: "compression", strictField: "recursive"},
+		{name: "download exclude despite deferred recursive", args: base(map[string]any{"direction": "download", "exclude": []any{"tmp"}, "recursive": "{{ rec }}"}), field: "exclude", strictField: "recursive"},
 		{name: "recursive template deferred", args: base(map[string]any{"recursive": "{{ rec_secret }}"}), field: "recursive", forbidden: "rec_secret", allowVal: true},
 		{name: "recursive template with download deferred", args: base(map[string]any{"direction": "download", "recursive": "{{ rec_secret }}"}), field: "recursive", forbidden: "rec_secret", allowVal: true},
 		{name: "recursive template with gzip deferred", args: base(map[string]any{"recursive": "{{ rec_secret }}", "compression": "gzip"}), field: "compression", strictField: "recursive", forbidden: "rec_secret", allowVal: true},

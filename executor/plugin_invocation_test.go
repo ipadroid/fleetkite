@@ -149,9 +149,20 @@ module.exports = (h, a) => {
 		task.Args = map[string]any{"mode": mode}
 		return tr.executeTaskContext(ctx, nil, server, task, vs, handlers)
 	}
-	if _, err := run(123); err == nil || !strings.Contains(err.Error(), "invalid demo/probe arguments") || tr.connPool.GetStats()["total_connections"] != 0 {
-		t.Fatalf("invalid input reached invocation: %v", err)
+	task.Until, task.Retries, task.Delay = "false", 3, 1
+	tr.monitor.start(&taskOutcomeAccumulator{}, tr.connPool)
+	for _, mode := range []any{123, "{{ missing }}"} {
+		_, err := run(mode)
+		var invalid *argumentError
+		if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "invalid demo/probe arguments") {
+			t.Fatalf("invalid input reached invocation: %v", err)
+		}
 	}
+	tr.monitor.finish()
+	if m := tr.Metrics(); m.Attempts != 2 || m.Retries != 0 || m.Pool.Dials != 0 {
+		t.Fatalf("invalid input retried or dialed: %+v", m)
+	}
+	task.Until, task.Retries, task.Delay = "", 0, 0
 	task.Timeout = "40ms"
 	_, err = run("spin")
 	_, registered := vs.GetAll()["probe"]

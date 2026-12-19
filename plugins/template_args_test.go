@@ -18,10 +18,7 @@ func TestTemplateArgumentValidation(t *testing.T) {
 		name string
 		args map[string]any
 	}{
-		{
-			name: "default engine omitted",
-			args: map[string]any{"src": "a.tpl", "dest": "/tmp/a"},
-		},
+		{"default engine omitted", map[string]any{"src": "a.tpl", "dest": "/tmp/a"}},
 		{
 			name: "explicit default engine with optional string attrs",
 			args: map[string]any{
@@ -137,126 +134,27 @@ func TestTemplateArgumentValidation(t *testing.T) {
 		wantField string
 		secretVal string
 	}{
-		{
-			name:      "missing src",
-			args:      map[string]any{"dest": "/tmp/a"},
-			wantField: "src",
-		},
-		{
-			name:      "empty src",
-			args:      map[string]any{"src": "", "dest": "/tmp/a"},
-			wantField: "src",
-		},
-		{
-			name:      "non-string src",
-			args:      map[string]any{"src": 98765, "dest": "/tmp/a"},
-			wantField: "src",
-			secretVal: "98765",
-		},
-		{
-			name:      "missing dest",
-			args:      map[string]any{"src": "a.tpl"},
-			wantField: "dest",
-		},
-		{
-			name:      "empty dest",
-			args:      map[string]any{"src": "a.tpl", "dest": ""},
-			wantField: "dest",
-		},
-		{
-			name:      "non-string dest",
-			args:      map[string]any{"src": "a.tpl", "dest": true},
-			wantField: "dest",
-			secretVal: "true",
-		},
-		{
-			name:      "non-string mode",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "mode": 420},
-			wantField: "mode",
-			secretVal: "420",
-		},
-		{
-			name:      "non-string owner",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "owner": 1001},
-			wantField: "owner",
-			secretVal: "1001",
-		},
-		{
-			name:      "non-string group",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "group": 1002},
-			wantField: "group",
-			secretVal: "1002",
-		},
-		{
-			name:      "non-string engine",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": 777},
-			wantField: "engine",
-			secretVal: "777",
-		},
-		{
-			name:      "invalid engine enum",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "secret_jinja"},
-			wantField: "engine",
-			secretVal: "secret_jinja",
-		},
-		{
-			name:      "delimiters with default engine omitted",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "delimiters": []string{"[[", "]]"}},
-			wantField: "delimiters",
-			secretVal: "[[",
-		},
-		{
-			name:      "delimiters with explicit default engine",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "default", "delimiters": []string{"[[", "]]"}},
-			wantField: "delimiters",
-			secretVal: "[[",
-		},
-		{
-			name:      "delimiters nil",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": nil},
-			wantField: "delimiters",
-		},
-		{
-			name:      "delimiters non-slice string",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": "secret_delim"},
-			wantField: "delimiters",
-			secretVal: "secret_delim",
-		},
-		{
-			name:      "delimiters empty slice",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{}},
-			wantField: "delimiters",
-		},
-		{
-			name:      "delimiters length one",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"secret_one"}},
-			wantField: "delimiters",
-			secretVal: "secret_one",
-		},
-		{
-			name:      "delimiters length three",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"a", "b", "secret_three"}},
-			wantField: "delimiters",
-			secretVal: "secret_three",
-		},
-		{
-			name:      "delimiters empty start",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"", "secret_end"}},
-			wantField: "delimiters",
-			secretVal: "secret_end",
-		},
-		{
-			name:      "delimiters empty end",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"secret_start", ""}},
-			wantField: "delimiters",
-			secretVal: "secret_start",
-		},
-		{
-			name:      "delimiters identical",
-			args:      map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"same_tok", "same_tok"}},
-			wantField: "delimiters",
-			secretVal: "same_tok",
-		},
+		{"missing src", map[string]any{"dest": "/tmp/a"}, "src", ""},
+		{"empty src", map[string]any{"src": "", "dest": "/tmp/a"}, "src", ""},
+		{"non-string src", map[string]any{"src": 98765, "dest": "/tmp/a"}, "src", "98765"},
+		{"missing dest", map[string]any{"src": "a.tpl"}, "dest", ""},
+		{"empty dest", map[string]any{"src": "a.tpl", "dest": ""}, "dest", ""},
+		{"non-string dest", map[string]any{"src": "a.tpl", "dest": true}, "dest", "true"},
+		{"non-string mode", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "mode": 420}, "mode", "420"},
+		{"non-string owner", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "owner": 1001}, "owner", "1001"},
+		{"non-string group", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "group": 1002}, "group", "1002"},
+		{"non-string engine", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": 777}, "engine", "777"},
+		{"invalid engine enum", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "secret_jinja"}, "engine", "secret_jinja"},
+		{"delimiters with default engine omitted", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "delimiters": []string{"[[", "]]"}}, "delimiters", "[["},
+		{"delimiters with explicit default engine", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "default", "delimiters": []string{"[[", "]]"}}, "delimiters", "[["},
+		{"delimiters nil", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": nil}, "delimiters", ""},
+		{"delimiters non-slice string", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": "secret_delim"}, "delimiters", "secret_delim"},
+		{"delimiters empty slice", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{}}, "delimiters", ""},
+		{"delimiters length one", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"secret_one"}}, "delimiters", "secret_one"},
+		{"delimiters length three", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"a", "b", "secret_three"}}, "delimiters", "secret_three"},
+		{"delimiters empty start", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"", "secret_end"}}, "delimiters", "secret_end"},
+		{"delimiters empty end", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"secret_start", ""}}, "delimiters", "secret_start"},
+		{"delimiters identical", map[string]any{"src": "a.tpl", "dest": "/tmp/a", "engine": "gotmpl", "delimiters": []string{"same_tok", "same_tok"}}, "delimiters", "same_tok"},
 	}
 
 	for _, tc := range invalidCases {
@@ -297,42 +195,12 @@ func TestTemplateExecuteRejectsInvalidArgsBeforeIO(t *testing.T) {
 		wantField string
 		secretVal string
 	}{
-		{
-			name:      "unresolved engine template",
-			args:      map[string]any{"src": missingSrc, "dest": dest, "engine": "{{ secret_engine }}"},
-			wantField: "engine",
-			secretVal: "secret_engine",
-		},
-		{
-			name:      "invalid engine enum",
-			args:      map[string]any{"src": missingSrc, "dest": dest, "engine": "bad_engine"},
-			wantField: "engine",
-			secretVal: "bad_engine",
-		},
-		{
-			name:      "invalid delimiters combination",
-			args:      map[string]any{"src": missingSrc, "dest": dest, "engine": "default", "delimiters": []string{"[[", "]]"}},
-			wantField: "delimiters",
-			secretVal: "[[",
-		},
-		{
-			name:      "non-string mode",
-			args:      map[string]any{"src": missingSrc, "dest": dest, "mode": 420},
-			wantField: "mode",
-			secretVal: "420",
-		},
-		{
-			name:      "non-string owner",
-			args:      map[string]any{"src": missingSrc, "dest": dest, "owner": 1001},
-			wantField: "owner",
-			secretVal: "1001",
-		},
-		{
-			name:      "non-string group",
-			args:      map[string]any{"src": missingSrc, "dest": dest, "group": 1002},
-			wantField: "group",
-			secretVal: "1002",
-		},
+		{"unresolved engine template", map[string]any{"src": missingSrc, "dest": dest, "engine": "{{ secret_engine }}"}, "engine", "secret_engine"},
+		{"invalid engine enum", map[string]any{"src": missingSrc, "dest": dest, "engine": "bad_engine"}, "engine", "bad_engine"},
+		{"invalid delimiters combination", map[string]any{"src": missingSrc, "dest": dest, "engine": "default", "delimiters": []string{"[[", "]]"}}, "delimiters", "[["},
+		{"non-string mode", map[string]any{"src": missingSrc, "dest": dest, "mode": 420}, "mode", "420"},
+		{"non-string owner", map[string]any{"src": missingSrc, "dest": dest, "owner": 1001}, "owner", "1001"},
+		{"non-string group", map[string]any{"src": missingSrc, "dest": dest, "group": 1002}, "group", "1002"},
 	}
 
 	for _, tc := range cases {
