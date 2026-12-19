@@ -27,12 +27,19 @@ type gojaProcess struct {
 }
 
 type gojaPool struct {
-	slots chan struct{}
-	mu    sync.Mutex
-	idle  []*gojaProcess
+	slots   chan struct{}
+	metrics *gojaPoolMetrics
+	mu      sync.Mutex
+	idle    []*gojaProcess
 }
 
-var workers = gojaPool{slots: make(chan struct{}, 4)}
+// maxGojaWorkers 限制进程内同时执行的隔离 Goja 子进程调用数。
+const maxGojaWorkers = 4
+
+var workers = gojaPool{
+	slots:   make(chan struct{}, maxGojaWorkers),
+	metrics: &globalGojaMetrics,
+}
 
 func (p *gojaPool) take() (*gojaProcess, error) {
 	p.mu.Lock()
@@ -103,6 +110,17 @@ func (p *gojaPool) run(ctx context.Context, guest guestInvocation) (result Outpu
 	if err := ctx.Err(); err != nil {
 		return Output{}, err
 	}
+	// 先计入累计执行再标记活跃，退出时先计入失败再减少活跃，避免快照出现反向瞬态。
+	if p.metrics != nil {
+		p.metrics.executions.Add(1)
+		p.metrics.active.Add(1)
+		defer func() {
+			if failure != nil {
+				p.metrics.failures.Add(1)
+			}
+			p.metrics.active.Add(-1)
+		}()
+	}
 	w, err := p.take()
 	if err != nil {
 		return Output{}, fmt.Errorf("start isolated Goja worker: %w", err)
@@ -125,8 +143,14 @@ func (p *gojaPool) run(ctx context.Context, guest guestInvocation) (result Outpu
 				switch w.cmd.ProcessState.ExitCode() {
 				case workerMemoryExit:
 					failure = fmt.Errorf("isolated Goja worker exceeded the heap budget: %w", failure)
+					if p.metrics != nil {
+						p.metrics.memoryLimitExits.Add(1)
+					}
 				case workerAddressSpaceExit:
 					failure = fmt.Errorf("isolated Goja worker failed to apply virtual address space limit: %w", failure)
+					if p.metrics != nil {
+						p.metrics.addressSpaceExits.Add(1)
+					}
 				}
 			}
 		}

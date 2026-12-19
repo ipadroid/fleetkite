@@ -9,6 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// workerAddressSpaceLimitEnabled 表示当前平台已启用 Goja worker 虚拟地址空间上限策略。
+const workerAddressSpaceLimitEnabled = true
+
 // applyWorkerAddressSpaceLimit 仅在已确认是 Goja worker 子进程后、读取任何插件前调用。
 // 使用 /proc/self/statm 的第一字段（虚拟地址空间基线，而非第二字段 RSS）加上 512 MiB 余量，
 // 通过 RLIMIT_AS 施加额外虚拟地址空间上限，绝不提高继承的软/硬限制。
