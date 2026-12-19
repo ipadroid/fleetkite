@@ -48,7 +48,8 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 		}
 		if err != nil {
 			var condErr *conditionEvalError
-			if ctx.Err() != nil || errors.As(err, &condErr) || n == retries {
+			var writeErr *extensionWriteError
+			if ctx.Err() != nil || errors.As(err, &condErr) || errors.As(err, &writeErr) || n == retries {
 				return result, err
 			}
 			log.Warnf("  Task '%s' failed (attempt %d/%d), retrying in %d seconds...", task.Name, n, retries, delay)

@@ -94,6 +94,9 @@ func (h *extensionHost) RequestScopedHTTP(ctx context.Context, alias string, bod
 	}}
 	response, err := client.Do(request)
 	if err != nil {
+		if writes {
+			h.writeUnconfirmed = true
+		}
 		if ctx.Err() != nil {
 			return extension.HTTPOutcome{}, ctx.Err()
 		}
@@ -102,6 +105,9 @@ func (h *extensionHost) RequestScopedHTTP(ctx context.Context, alias string, bod
 	defer response.Body.Close()
 	if writes && response.StatusCode >= 200 && response.StatusCode < 300 {
 		h.operation("http.request", extension.OperationApplied, "")
+	} else if writes {
+		// A non-2xx response alone cannot prove the server performed no work.
+		h.writeUnconfirmed = true
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxPluginHTTPBody+1))
 	if err != nil || len(data) > maxPluginHTTPBody {
@@ -155,7 +161,7 @@ func (h *extensionHost) runCommand(ctx context.Context, permission, profile stri
 	default:
 		return extension.CommandOutcome{}, fmt.Errorf("command profile cannot be invoked directly")
 	}
-	output, err := h.query(ctx, command, writes || profile == extension.UFWStatusProfile)
+	output, err := h.runRemote(ctx, command, writes || profile == extension.UFWStatusProfile, writes)
 	if err != nil {
 		return extension.CommandOutcome{}, err
 	}

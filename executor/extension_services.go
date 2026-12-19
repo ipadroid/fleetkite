@@ -44,7 +44,7 @@ func (h *extensionHost) EnsureService(ctx context.Context, req extension.Service
 	}
 	if changed && !h.check {
 		command := "/usr/bin/systemctl --no-ask-password " + req.Action + " -- " + util.ShellEscape(req.Unit)
-		if _, err := h.query(ctx, command, true); err != nil {
+		if _, err := h.runRemote(ctx, command, true, true); err != nil {
 			return empty, err
 		}
 	}
@@ -83,7 +83,7 @@ func (h *extensionHost) EnsurePackage(ctx context.Context, name string) (extensi
 			}
 			command = "DEBIAN_FRONTEND=noninteractive LC_ALL=C /usr/bin/apt-get -y install -- " + util.ShellEscape(name+"="+version)
 		}
-		if _, err := h.query(ctx, command, true); err != nil {
+		if _, err := h.runRemote(ctx, command, true, true); err != nil {
 			return empty, err
 		}
 	}

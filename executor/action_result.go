@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/ipadroid/fleetkite/config"
@@ -29,11 +30,20 @@ type actionExecution struct {
 	taskError      error
 	engineError    error
 	changedOnError bool
+	writeWarning   string // set by the host, never inferred from guest output
 }
 
 func (tr *TaskRunner) evaluateAttempt(task config.Task, vs *plugin.VariableStore, action actionExecution, external bool) (*plugin.Result, error) {
 	result := &action.result
+	// An outer retry must not turn an error after a write into another
+	// invocation, even if the task normally overrides script failures.
+	if task.Until != "" && action.writeWarning != "" && action.taskError != nil {
+		action.engineError = fmt.Errorf("plugin %s: %s", task.Type, result.Msg)
+	}
 	if action.engineError != nil {
+		if action.writeWarning != "" {
+			action.engineError = &extensionWriteError{action.engineError}
+		}
 		if result.Status == "" {
 			return nil, action.engineError
 		}
@@ -74,6 +84,12 @@ func (tr *TaskRunner) evaluateAttempt(task config.Task, vs *plugin.VariableStore
 		return result, err
 	}
 	err := action.taskError
+	if err != nil && task.Until != "" && action.writeWarning != "" {
+		// A successful call can still be rejected by failed_when.
+		result.Msg = tr.logger.Redact(err.Error()) + action.writeWarning
+		registerResult()
+		return result, &extensionWriteError{errors.New(result.Msg)}
+	}
 
 	// Refresh registered values with the final task state.
 	registerResult()

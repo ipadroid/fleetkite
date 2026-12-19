@@ -171,6 +171,9 @@ func (h *extensionHost) ManageFile(ctx context.Context, method string, req exten
 		return empty, fmt.Errorf("unsupported file operation")
 	}
 	if err != nil {
+		if !h.check {
+			h.writeUnconfirmed = true
+		}
 		return empty, err
 	}
 	if h.check && changed {

@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/ipadroid/fleetkite/config"
@@ -53,6 +54,12 @@ func (tr *TaskRunner) invokePlugin(ctx context.Context, call pluginInvocation, r
 	}
 	out := run(ctx, conn)
 	if err := ctx.Err(); err != nil && out.engineError == nil {
+		if out.writeWarning != "" {
+			out.engineError = fmt.Errorf("%w%s", err, out.writeWarning)
+			out.taskError = nil
+			out.result.Status, out.result.Msg = plugin.StatusFailed, out.engineError.Error()
+			return out
+		}
 		return actionExecution{engineError: err}
 	}
 	return out

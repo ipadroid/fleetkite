@@ -30,28 +30,29 @@ const maxPluginDiff = 64 << 10
 var systemdUnit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,247}\.service$`)
 
 type extensionHost struct {
-	conn          plugin.ServerConnection
-	become        plugin.BecomeConfig
-	roots         map[string]string
-	httpEndpoints map[string]extension.HTTPEndpoint
-	commands      []string
-	security      *config.TransferSecurityConfig
-	check         bool
-	diff          bool
-	changed       bool
-	applied       bool
-	skipped       bool
-	newCalls      int
-	diffs         strings.Builder
-	diffTruncated bool
-	planned       map[string]string
-	operations    []extension.OperationOutcome
-	log           func(string, string)
-	redact        func(string) string
-	resources     extension.ResourceScopes
-	grants        []string
-	artifacts     map[string][]byte
-	plannedKinds  map[string]string
+	conn             plugin.ServerConnection
+	become           plugin.BecomeConfig
+	roots            map[string]string
+	httpEndpoints    map[string]extension.HTTPEndpoint
+	commands         []string
+	security         *config.TransferSecurityConfig
+	check            bool
+	diff             bool
+	changed          bool
+	applied          bool
+	writeUnconfirmed bool // a mutating operation failed without a reliable outcome
+	skipped          bool
+	newCalls         int
+	diffs            strings.Builder
+	diffTruncated    bool
+	planned          map[string]string
+	operations       []extension.OperationOutcome
+	log              func(string, string)
+	redact           func(string) string
+	resources        extension.ResourceScopes
+	grants           []string
+	artifacts        map[string][]byte
+	plannedKinds     map[string]string
 }
 
 func (h *extensionHost) PluginLog(_ context.Context, level, message string) {
@@ -136,6 +137,12 @@ func parseProperties(text string) map[string]string {
 }
 
 func (h *extensionHost) query(ctx context.Context, command string, mayBecome bool) (string, error) {
+	return h.runRemote(ctx, command, mayBecome, false)
+}
+
+// Mark the uncertainty only once a write reaches the session. Failure to
+// acquire a session or validate privilege escalation is safe to retry.
+func (h *extensionHost) runRemote(ctx context.Context, command string, mayBecome, writes bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -162,8 +169,14 @@ func (h *extensionHost) query(ctx context.Context, command string, mayBecome boo
 	stderr := fileSessionOutput{limit: maxPluginDiff}
 	session.Stdout, session.Stderr = &output, &stderr
 	err = session.Run(command)
-	if ctx.Err() != nil {
-		return "", ctx.Err()
+	if canceled := ctx.Err(); canceled != nil {
+		err = canceled
+	}
+	if writes && (err != nil || output.truncated || stderr.truncated) {
+		h.writeUnconfirmed = true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "", err
 	}
 	if output.truncated || stderr.truncated {
 		return "", fmt.Errorf("remote plugin query output exceeds size limit")
@@ -270,6 +283,7 @@ func (h *extensionHost) finishText(capability, remote string, request extension.
 		h.operation(capability, extension.OperationWouldChange, "")
 	} else {
 		if err := write(); err != nil {
+			h.writeUnconfirmed = true
 			return extension.TextOutcome{}, err
 		}
 		h.operation(capability, extension.OperationApplied, "")
