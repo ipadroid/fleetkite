@@ -156,6 +156,14 @@ func (g *guestErrors) snapshot(err error) error {
 
 func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 	bundle, input, dispatch := guest.bundle, guest.input, guest.dispatch
+	compiled, err := gojaEntries.getOrCompile(ctx, bundle)
+	if err != nil {
+		return Output{}, err
+	}
+	helpersProgram, err := compiledBridge()
+	if err != nil {
+		return Output{}, err
+	}
 	vm := goja.New()
 	vm.SetMaxCallStackSize(512)
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
@@ -165,7 +173,7 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 		return Output{}, err
 	}
 
-	helpers, err := vm.RunString(bridge)
+	helpers, err := vm.RunProgram(helpersProgram)
 	if err != nil {
 		return Output{}, err
 	}
@@ -397,7 +405,7 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 		return Output{}, err
 	}
 
-	output, err := failures.runScript(ctx, vm, bundle, argsValue, api, packOutput)
+	output, err := failures.runScript(ctx, vm, compiled, bundle.Manifest.APIVersion, argsValue, api, packOutput)
 	if ctx.Err() != nil {
 		return Output{}, ctx.Err()
 	}
@@ -411,16 +419,7 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 	return output, err
 }
 
-func (g *guestErrors) runScript(ctx context.Context, vm *goja.Runtime, bundle VerifiedBundle, argsValue, api goja.Value, stringify goja.Callable) (Output, error) {
-	script := "(function (module) { 'use strict';\n" + string(bundle.files[bundle.Manifest.Runtime.Entry]) + "\n})"
-	ast, err := goja.Parse(bundle.Manifest.Runtime.Entry, script, parser.WithDisableSourceMaps)
-	if err != nil {
-		return Output{}, fmt.Errorf("parse plugin entry: %w", err)
-	}
-	compiled, err := goja.CompileAST(ast, true)
-	if err != nil {
-		return Output{}, fmt.Errorf("compile plugin entry: %w", err)
-	}
+func (g *guestErrors) runScript(ctx context.Context, vm *goja.Runtime, compiled *goja.Program, apiVersion string, argsValue, api goja.Value, stringify goja.Callable) (Output, error) {
 	if err := ctx.Err(); err != nil {
 		return Output{}, err
 	}
@@ -464,7 +463,7 @@ func (g *guestErrors) runScript(ctx context.Context, vm *goja.Runtime, bundle Ve
 			return Output{}, fmt.Errorf("plugin output data uses reserved key %q", key)
 		}
 	}
-	if _, ok := output.Data["host_operations"]; ok && bundle.Manifest.APIVersion == APIVersion15 {
+	if _, ok := output.Data["host_operations"]; ok && apiVersion == APIVersion15 {
 		return Output{}, fmt.Errorf("plugin output data uses reserved key host_operations")
 	}
 	return output, nil

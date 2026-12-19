@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 )
 
 type isolationHost struct {
-	mu       sync.Mutex
 	osID     string
 	subState string
 	err      error
@@ -20,8 +20,6 @@ type isolationHost struct {
 }
 
 func (h *isolationHost) Facts(ctx context.Context) (HostFacts, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.facts++
 	if h.err != nil {
 		return HostFacts{}, h.err
@@ -30,8 +28,6 @@ func (h *isolationHost) Facts(ctx context.Context) (HostFacts, error) {
 }
 
 func (h *isolationHost) ServiceStatus(ctx context.Context, unit string) (ServiceStatus, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.services++
 	h.lastUnit = unit
 	if h.err != nil {
@@ -44,25 +40,13 @@ func (*isolationHost) EnsureText(context.Context, TextRequest) (TextOutcome, err
 	return TextOutcome{}, ErrUnsupported
 }
 
-func (h *isolationHost) counts() (facts, services int, lastUnit string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.facts, h.services, h.lastUnit
-}
-
-func isolationFixture(tb testing.TB, script, argsSchema, exampleArgs string, permissions ...string) Selected {
+func isolationFixture(tb testing.TB, script string, permissions ...string) Selected {
 	tb.Helper()
-	if argsSchema == "" {
-		argsSchema = "{type: object, additionalProperties: false}"
-	}
-	if exampleArgs == "" {
-		exampleArgs = "{}"
-	}
 	raw := "apiVersion: " + APIVersion +
 		"\nkind: Plugin\nid: demo/isolation\nversion: 1.0.0\ntitle: Isolation\ndescription: Fixture\n" +
 		"runtime: {type: goja, entry: index.js}\n" +
-		"argsSchema: " + argsSchema + "\n" +
-		"examples: [{name: Example, args: " + exampleArgs + "}]\n" +
+		"argsSchema: " + isolationArgsSchema + "\n" +
+		"examples: [{name: Example, args: " + isolationExampleArgs + "}]\n" +
 		"permissions: [" + strings.Join(permissions, ", ") + "]\n"
 	bundle, err := verify(map[string][]byte{manifestName: []byte(raw), "index.js": []byte(script)})
 	if err != nil {
@@ -84,255 +68,97 @@ const isolationArgsSchema = `{
 }`
 
 const isolationProbeScript = `
-var closureCount = 0;
-const origParse = JSON.parse;
+let closureCount = 0;
+module.exports = (h, args) => {
+  const clean = !("__fk_leak" in globalThis) &&
+    !("__fk_obj_leak" in Object.prototype) &&
+    !("__fk_arr_leak" in Array.prototype) && JSON.parse("true") === true;
 
-module.exports = function (h, args) {
-  closureCount += 1;
-  const hadGlobal = Object.prototype.hasOwnProperty.call(globalThis, "__fk_leak");
-  const hadObjProto = Object.prototype.hasOwnProperty.call(Object.prototype, "__fk_obj_leak");
-  const hadArrProto = Object.prototype.hasOwnProperty.call(Array.prototype, "__fk_arr_leak");
-  const parseIntact = JSON.parse === origParse;
-
-  // 故意污染全局、闭包、内建对象与原型，验证下次调用不会继承。
   globalThis.__fk_leak = args.tag;
   Object.prototype.__fk_obj_leak = args.tag;
   Array.prototype.__fk_arr_leak = args.count;
-  JSON.parse = function () { return { poisoned: true }; };
-
-  let hostOS = "";
-  let hostSub = "";
-  if (h.facts) {
-    hostOS = h.facts.osId;
-  }
-  if (h.service) {
-    hostSub = h.service.status(args.tag + ".service").subState;
-  }
+  JSON.parse = () => ({poisoned: true});
 
   return {
     message: args.tag,
     data: {
-      hadGlobal: hadGlobal,
-      hadObjProto: hadObjProto,
-      hadArrProto: hadArrProto,
-      parseIntact: parseIntact,
-      closureCount: closureCount,
-      tag: args.tag,
-      count: args.count,
-      modeCheck: h.mode.check,
-      modeDiff: h.mode.diff,
-      hostOS: hostOS,
-      hostSub: hostSub
+      clean, closureCount: ++closureCount, count: args.count,
+      modeCheck: h.mode.check, modeDiff: h.mode.diff,
+      hostOS: h.facts ? h.facts.osId : "",
+      hostSub: h.service ? h.service.status(args.tag + ".service").subState : ""
     }
   };
-};
-`
+};`
 
-func assertCleanIsolationOutput(t *testing.T, out Output, tag string, count int64, check, diff bool, wantOS, wantSub string) {
+func checkIsolatedInvocation(t *testing.T, selected Selected, i int, host *isolationHost) {
 	t.Helper()
-	if out.Message != tag {
-		t.Fatalf("message=%q want=%q", out.Message, tag)
+	tag := fmt.Sprintf("guest-%d", i)
+	input := Invocation{Args: map[string]any{"tag": tag, "count": i}, Check: i%2 == 0, Diff: i%3 == 0}
+	want := Output{Message: tag, Data: map[string]any{
+		"clean": true, "closureCount": float64(1), "count": float64(i),
+		"modeCheck": input.Check, "modeDiff": input.Diff,
+		"hostOS": host.osID, "hostSub": host.subState,
+	}}
+	var out Output
+	var err error
+	if i%2 == 0 {
+		out, err = selected.Execute(t.Context(), input, host)
+	} else {
+		out, err = (Goja{}).Execute(t.Context(), selected, input, host)
 	}
-	d := out.Data
-	if d["hadGlobal"] != false || d["hadObjProto"] != false || d["hadArrProto"] != false || d["parseIntact"] != true {
-		t.Fatalf("state leaked into %s: %#v", tag, d)
+	if err != nil || !reflect.DeepEqual(out, want) {
+		t.Errorf("%s: got %+v, %v, want %+v", tag, out, err, want)
 	}
-	if got := d["closureCount"]; got != float64(1) {
-		t.Fatalf("closureCount=%v want=1 (tag=%s)", got, tag)
-	}
-	if d["tag"] != tag || d["count"] != float64(count) {
-		t.Fatalf("args mismatch: got tag=%v count=%v want tag=%s count=%d", d["tag"], d["count"], tag, count)
-	}
-	if d["modeCheck"] != check || d["modeDiff"] != diff {
-		t.Fatalf("mode mismatch: got modeCheck=%v modeDiff=%v want check=%v diff=%v", d["modeCheck"], d["modeDiff"], check, diff)
-	}
-	if d["hostOS"] != wantOS || d["hostSub"] != wantSub {
-		t.Fatalf("host mismatch: got os=%v sub=%v want os=%s sub=%s", d["hostOS"], d["hostSub"], wantOS, wantSub)
+	if host.facts != 1 || host.services != 1 || host.lastUnit != tag+".service" {
+		t.Errorf("%s: unexpected host calls: %+v", tag, host)
 	}
 }
 
 func TestGojaInvocationIsolationSequential(t *testing.T) {
-	selected := isolationFixture(t, isolationProbeScript, isolationArgsSchema, isolationExampleArgs)
-	for i := 0; i < 6; i++ {
-		tag := fmt.Sprintf("seq-%d", i)
-		count := int64(100 + i)
-		check := i%2 == 0
-		diff := i%3 == 0
-		var (
-			out Output
-			err error
-		)
-		if i%2 == 0 {
-			out, err = selected.Execute(t.Context(), Invocation{
-				Args:  map[string]any{"tag": tag, "count": count},
-				Check: check,
-				Diff:  diff,
-			}, nil)
-		} else {
-			out, err = (Goja{}).Execute(t.Context(), selected, Invocation{
-				Args:  map[string]any{"tag": tag, "count": count},
-				Check: check,
-				Diff:  diff,
-			}, nil)
-		}
-		if err != nil {
-			t.Fatalf("iteration %d failed: %v", i, err)
-		}
-		assertCleanIsolationOutput(t, out, tag, count, check, diff, "", "")
+	selected := isolationFixture(t, isolationProbeScript, FactsRead, ServiceStatusPermission)
+	checkIsolatedInvocation(t, selected, 0, &isolationHost{osID: "rocky", subState: "running"})
+	boom := errors.New("host failure")
+	host := &isolationHost{err: boom}
+	input := Invocation{Args: map[string]any{"tag": "failed", "count": 1}}
+	if _, err := selected.Execute(t.Context(), input, host); !errors.Is(err, boom) || host.facts != 1 || host.services != 0 {
+		t.Fatalf("host failure: %v, %+v", err, host)
 	}
+	checkIsolatedInvocation(t, selected, 1, &isolationHost{osID: "ubuntu", subState: "exited"})
 }
 
 func TestGojaInvocationIsolationConcurrent(t *testing.T) {
-	selected := isolationFixture(t, isolationProbeScript, isolationArgsSchema, isolationExampleArgs, FactsRead, ServiceStatusPermission)
-	const workers = 12
-	const rounds = 4
-
+	selected := isolationFixture(t, isolationProbeScript, FactsRead, ServiceStatusPermission)
 	var wg sync.WaitGroup
-	errCh := make(chan error, workers*rounds)
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func(worker int) {
-			defer wg.Done()
-			for r := 0; r < rounds; r++ {
-				tag := fmt.Sprintf("w%d-r%d", worker, r)
-				count := int64(worker*100 + r)
-				check := (worker+r)%2 == 0
-				diff := (worker+r)%3 == 0
-				host := &isolationHost{
-					osID:     "os-" + tag,
-					subState: "sub-" + tag,
-				}
-				out, err := selected.Execute(t.Context(), Invocation{
-					Args:  map[string]any{"tag": tag, "count": count},
-					Check: check,
-					Diff:  diff,
-				}, host)
-				if err != nil {
-					errCh <- fmt.Errorf("%s: execute error: %w", tag, err)
-					return
-				}
-				if out.Message != tag ||
-					out.Data["hadGlobal"] != false ||
-					out.Data["hadObjProto"] != false ||
-					out.Data["hadArrProto"] != false ||
-					out.Data["parseIntact"] != true ||
-					out.Data["closureCount"] != float64(1) ||
-					out.Data["tag"] != tag ||
-					out.Data["count"] != float64(count) ||
-					out.Data["modeCheck"] != check ||
-					out.Data["modeDiff"] != diff ||
-					out.Data["hostOS"] != "os-"+tag ||
-					out.Data["hostSub"] != "sub-"+tag {
-					errCh <- fmt.Errorf("%s: unexpected output %#v", tag, out)
-					return
-				}
-				facts, services, lastUnit := host.counts()
-				if facts != 1 || services != 1 || lastUnit != tag+".service" {
-					errCh <- fmt.Errorf("%s: host counts=(%d,%d,%q)", tag, facts, services, lastUnit)
-					return
-				}
+	for worker := range 12 {
+		wg.Go(func() {
+			for r := range 4 {
+				i := worker*4 + r
+				host := &isolationHost{osID: fmt.Sprintf("os-%d", i), subState: fmt.Sprintf("sub-%d", i)}
+				checkIsolatedInvocation(t, selected, i, host)
 			}
-		}(w)
+		})
 	}
 	wg.Wait()
-	close(errCh)
-	for err := range errCh {
-		t.Error(err)
-	}
-}
-
-func TestGojaInvocationIsolationHostState(t *testing.T) {
-	selected := isolationFixture(t, isolationProbeScript, isolationArgsSchema, isolationExampleArgs, FactsRead, ServiceStatusPermission)
-
-	hostA := &isolationHost{osID: "rocky-a", subState: "running-a"}
-	outA, err := selected.Execute(t.Context(), Invocation{Args: map[string]any{"tag": "a", "count": int64(1)}}, hostA)
-	if err != nil {
-		t.Fatalf("hostA failed: %v", err)
-	}
-	assertCleanIsolationOutput(t, outA, "a", 1, false, false, "rocky-a", "running-a")
-
-	boom := errors.New("host-b boom")
-	hostB := &isolationHost{err: boom}
-	if _, err := selected.Execute(t.Context(), Invocation{Args: map[string]any{"tag": "b", "count": int64(2)}}, hostB); !errors.Is(err, boom) {
-		t.Fatalf("hostB expected %v, got %v", boom, err)
-	}
-
-	hostC := &isolationHost{osID: "ubuntu-c", subState: "exited-c"}
-	outC, err := (Goja{}).Execute(t.Context(), selected, Invocation{Args: map[string]any{"tag": "c", "count": int64(3)}, Check: true}, hostC)
-	if err != nil {
-		t.Fatalf("hostC failed: %v", err)
-	}
-	assertCleanIsolationOutput(t, outC, "c", 3, true, false, "ubuntu-c", "exited-c")
-
-	if facts, services, _ := hostA.counts(); facts != 1 || services != 1 {
-		t.Fatalf("hostA reused: facts=%d services=%d", facts, services)
-	}
-	if facts, services, _ := hostB.counts(); facts != 1 || services != 0 {
-		t.Fatalf("hostB unexpected calls: facts=%d services=%d", facts, services)
-	}
-	if facts, services, _ := hostC.counts(); facts != 1 || services != 1 {
-		t.Fatalf("hostC unexpected calls: facts=%d services=%d", facts, services)
-	}
 }
 
 func TestGojaInvocationIsolationAuthorization(t *testing.T) {
-	script := `module.exports = function (h) {
-  return {
-    message: "ok",
-    data: {
-      hasFacts: Boolean(h.facts),
-      osId: h.facts ? h.facts.osId : "",
-      hasService: Boolean(h.service),
-      subState: h.service ? h.service.status("demo.service").subState : ""
-    }
-  };
-};`
-	full := isolationFixture(t, script, "", "", FactsRead, ServiceStatusPermission)
+	full := isolationFixture(t, isolationProbeScript, FactsRead, ServiceStatusPermission)
 	host := &isolationHost{osID: "rocky", subState: "active"}
-
-	// 1. 完整授权执行成功。
-	out, err := full.Execute(t.Context(), Invocation{}, host)
-	if err != nil {
-		t.Fatalf("full grant failed: %v", err)
-	}
-	if out.Data["osId"] != "rocky" || out.Data["subState"] != "active" {
-		t.Fatalf("unexpected authorized output: %#v", out)
-	}
-	if facts, services, _ := host.counts(); facts != 1 || services != 1 {
-		t.Fatalf("unexpected host counts after full grant: %d %d", facts, services)
+	checkIsolatedInvocation(t, full, 0, host)
+	input := Invocation{Args: map[string]any{"tag": "demo", "count": 1}}
+	for _, grants := range [][]string{{FactsRead}, nil} {
+		denied := full
+		denied.Approval = Approval{Grants: grants}
+		if _, err := denied.Execute(t.Context(), input, host); err == nil || host.facts != 1 || host.services != 1 {
+			t.Fatalf("grants %v: err=%v host=%+v", grants, err, host)
+		}
 	}
 
-	// 2. 同一入口与源码，仅授予部分权限，不得复用前一次授权。
-	partial := full
-	partial.Approval = Approval{Grants: []string{FactsRead}}
-	if _, err := partial.Execute(t.Context(), Invocation{}, host); err == nil {
-		t.Fatal("partial approval unexpectedly succeeded")
-	}
-	if facts, services, _ := host.counts(); facts != 1 || services != 1 {
-		t.Fatalf("partial approval invoked host: %d %d", facts, services)
-	}
-
-	// 3. 同一入口与源码，未通过审批（空授权），不得复用前一次授权。
-	denied := full
-	denied.Approval = Approval{}
-	if _, err := (Goja{}).Execute(t.Context(), denied, Invocation{}, host); err == nil {
-		t.Fatal("empty approval unexpectedly succeeded")
-	}
-	if facts, services, _ := host.counts(); facts != 1 || services != 1 {
-		t.Fatalf("denied approval invoked host: %d %d", facts, services)
-	}
-
-	// 4. 相同源码但只声明 facts.read 的包，不会从前面的 full 包继承 service.status。
-	factsOnly := isolationFixture(t, script, "", "", FactsRead)
-	outFacts, err := factsOnly.Execute(t.Context(), Invocation{}, host)
-	if err != nil {
-		t.Fatalf("facts-only bundle failed: %v", err)
-	}
-	if outFacts.Data["hasFacts"] != true || outFacts.Data["hasService"] != false || outFacts.Data["subState"] != "" {
-		t.Fatalf("facts-only bundle saw unexpected capability: %#v", outFacts)
-	}
-	if facts, services, _ := host.counts(); facts != 2 || services != 1 {
-		t.Fatalf("facts-only bundle invoked unexpected host methods: %d %d", facts, services)
+	// Identical code and filename, but the new manifest only declares facts.
+	factsOnly := isolationFixture(t, isolationProbeScript, FactsRead)
+	out, err := factsOnly.Execute(t.Context(), input, host)
+	if err != nil || out.Data["hostOS"] != "rocky" || out.Data["hostSub"] != "" || host.facts != 2 || host.services != 1 {
+		t.Fatalf("facts only: %+v, %v host=%+v", out, err, host)
 	}
 }
 
@@ -402,7 +228,7 @@ module.exports = function (h, args) {
 
 func BenchmarkGojaInvocation(b *testing.B) {
 	b.Run("Small", func(b *testing.B) {
-		selected := isolationFixture(b, benchSmallScript, isolationArgsSchema, isolationExampleArgs)
+		selected := isolationFixture(b, benchSmallScript)
 		input := Invocation{Args: map[string]any{"tag": "small", "count": int64(21)}, Check: true}
 		ctx := b.Context()
 
@@ -420,7 +246,7 @@ func BenchmarkGojaInvocation(b *testing.B) {
 	})
 
 	b.Run("Medium", func(b *testing.B) {
-		selected := isolationFixture(b, benchMediumScript, isolationArgsSchema, isolationExampleArgs)
+		selected := isolationFixture(b, benchMediumScript)
 		input := Invocation{Args: map[string]any{"tag": "Fleet Item", "count": int64(32)}, Diff: true}
 		ctx := b.Context()
 

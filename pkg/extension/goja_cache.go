@@ -1,7 +1,6 @@
 package extension
 
 import (
-	"container/list"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -23,30 +22,22 @@ type gojaProgramEntry struct {
 	program *goja.Program
 }
 
+// Programs are safe to share across runtimes. The functions and objects
+// they create must stay in the VM that executed them.
+var compiledBridge = sync.OnceValues(func() (*goja.Program, error) {
+	return goja.Compile("", bridge, false)
+})
+
+var gojaEntries = newGojaProgramCache()
+
 type gojaProgramCache struct {
-	limit       int
 	compileGate chan struct{}
-	compile     func(entry string, source []byte) (*goja.Program, error)
-
-	mu      sync.Mutex
-	entries map[gojaProgramKey]*list.Element
-	order   *list.List
+	mu          sync.Mutex
+	entries     [maxGojaProgramCacheEntries]gojaProgramEntry // most recent first
 }
 
-var defaultGojaProgramCache = newGojaProgramCache(maxGojaProgramCacheEntries)
-
-func newGojaProgramCache(limit int) *gojaProgramCache {
-	return &gojaProgramCache{
-		limit:       limit,
-		compileGate: make(chan struct{}, 1),
-		compile:     compileGojaEntry,
-		entries:     make(map[gojaProgramKey]*list.Element, limit),
-		order:       list.New(),
-	}
-}
-
-func compiledGojaEntry(ctx context.Context, bundle VerifiedBundle) (*goja.Program, error) {
-	return defaultGojaProgramCache.getOrCompile(ctx, bundle)
+func newGojaProgramCache() *gojaProgramCache {
+	return &gojaProgramCache{compileGate: make(chan struct{}, 1)}
 }
 
 func (c *gojaProgramCache) getOrCompile(ctx context.Context, bundle VerifiedBundle) (*goja.Program, error) {
@@ -55,16 +46,13 @@ func (c *gojaProgramCache) getOrCompile(ctx context.Context, bundle VerifiedBund
 	}
 	entry := bundle.Manifest.Runtime.Entry
 	source := bundle.files[entry]
-	key := gojaProgramKey{
-		entry:  entry,
-		sha256: sha256.Sum256(source),
-	}
+	key := gojaProgramKey{entry: entry, sha256: sha256.Sum256(source)}
 
-	// 快速命中不等待编译门，避免未命中编译阻塞已有程序复用。
-	if program, ok := c.get(key); ok {
+	// Hits never wait for compilation. Serialize misses to bound compiler
+	// memory and recheck the key in case another caller just filled it.
+	if program := c.get(key); program != nil {
 		return program, nil
 	}
-
 	select {
 	case c.compileGate <- struct{}{}:
 		defer func() { <-c.compileGate }()
@@ -75,47 +63,35 @@ func (c *gojaProgramCache) getOrCompile(ctx context.Context, bundle VerifiedBund
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if program, ok := c.get(key); ok {
+	if program := c.get(key); program != nil {
 		return program, nil
 	}
 
-	// 编译时不持有 map 锁，仅缓存成功编译的 *goja.Program。
-	program, err := c.compile(entry, source)
+	program, err := compileGojaEntry(entry, source)
 	if err != nil {
 		return nil, err
 	}
-	c.put(key, program)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	copy(c.entries[1:], c.entries[:])
+	c.entries[0] = gojaProgramEntry{key: key, program: program}
+	c.mu.Unlock()
 	return program, nil
 }
 
-func (c *gojaProgramCache) get(key gojaProgramKey) (*goja.Program, bool) {
+func (c *gojaProgramCache) get(key gojaProgramKey) *goja.Program {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	elem, ok := c.entries[key]
-	if !ok {
-		return nil, false
-	}
-	c.order.MoveToFront(elem)
-	return elem.Value.(*gojaProgramEntry).program, true
-}
-
-func (c *gojaProgramCache) put(key gojaProgramKey, program *goja.Program) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if elem, ok := c.entries[key]; ok {
-		elem.Value.(*gojaProgramEntry).program = program
-		c.order.MoveToFront(elem)
-		return
-	}
-	elem := c.order.PushFront(&gojaProgramEntry{key: key, program: program})
-	c.entries[key] = elem
-	if c.order.Len() > c.limit {
-		oldest := c.order.Back()
-		if oldest != nil {
-			c.order.Remove(oldest)
-			delete(c.entries, oldest.Value.(*gojaProgramEntry).key)
+	for i, item := range c.entries {
+		if item.key == key {
+			copy(c.entries[1:i+1], c.entries[:i])
+			c.entries[0] = item
+			return item.program
 		}
 	}
+	return nil
 }
 
 func compileGojaEntry(entry string, source []byte) (*goja.Program, error) {
