@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ipadroid/fleetkite/pkg/plugin"
@@ -142,5 +143,102 @@ func TestUnarchiveWriteOutcomeLocal(t *testing.T) {
 				t.Fatalf("file: %q %v", data, err)
 			}
 		})
+	}
+}
+
+func TestUnarchiveOptionValidation(t *testing.T) {
+	p := &UnarchivePlugin{}
+	var none plugin.WriteOutcome
+	base := func(k string, v any) map[string]any {
+		args := map[string]any{"src": "/remote/app.tar", "dest": "/opt/app"}
+		args[k] = v
+		return args
+	}
+
+	// 错误类型、null 及非法布尔：Validate 和 ExecuteWithWriteOutcome（远程/本地）均须拒绝且不泄露值。
+	cases := []struct {
+		name      string
+		args      map[string]any
+		field     string
+		forbidden string
+		allowVal  bool
+	}{
+		{"src null", base("src", nil), "src", "", false},
+		{"src wrong type", base("src", 12345), "src", "12345", false},
+		{"dest null", base("dest", nil), "dest", "", false},
+		{"dest wrong type", base("dest", true), "dest", "true", false},
+		{"creates null", base("creates", nil), "creates", "", false},
+		{"creates wrong type", base("creates", 987), "creates", "987", false},
+		{"extra_opts null", base("extra_opts", nil), "extra_opts", "", false},
+		{"extra_opts wrong type", base("extra_opts", []string{"-v"}), "extra_opts", "-v", false},
+		{"owner null", base("owner", nil), "owner", "", false},
+		{"owner wrong type", base("owner", 1001), "owner", "1001", false},
+		{"group null", base("group", nil), "group", "", false},
+		{"group wrong type", base("group", 1002), "group", "1002", false},
+		{"mode null", base("mode", nil), "mode", "", false},
+		{"mode wrong type", base("mode", 755), "mode", "755", false},
+		{"remote_src null", base("remote_src", nil), "remote_src", "", false},
+		{"remote_src wrong type", base("remote_src", 222), "remote_src", "222", false},
+		{"remote_src invalid string", base("remote_src", "secret-maybe"), "remote_src", "secret-maybe", false},
+		{"remote_src template", base("remote_src", "{{ is_remote }}"), "remote_src", "is_remote", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			valErr := p.Validate(tc.args)
+			if tc.allowVal {
+				if valErr != nil {
+					t.Fatalf("Validate unexpected error: %v", valErr)
+				}
+			} else {
+				if valErr == nil || !strings.Contains(valErr.Error(), tc.field) {
+					t.Fatalf("Validate err=%v, want field %q", valErr, tc.field)
+				}
+				if tc.forbidden != "" && strings.Contains(valErr.Error(), tc.forbidden) {
+					t.Fatalf("Validate err leaked value %q: %v", tc.forbidden, valErr)
+				}
+			}
+
+			// 传入 nil 连接，证明参数错误在任何连接与写入前返回。
+			res, w, err := p.ExecuteWithWriteOutcome(t.Context(), nil, tc.args)
+			if res.Status != plugin.StatusFailed || w != none || err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("remote Execute: res=%+v writes=%+v err=%v", res, w, err)
+			}
+			if tc.forbidden != "" && strings.Contains(err.Error(), tc.forbidden) {
+				t.Fatalf("remote Execute err leaked value %q: %v", tc.forbidden, err)
+			}
+
+			// 本地模式同样在任何写入前拒绝。
+			root := t.TempDir()
+			localArgs := make(map[string]any, len(tc.args))
+			for k, v := range tc.args {
+				localArgs[k] = v
+			}
+			if tc.field != "dest" {
+				localArgs["dest"] = filepath.Join(root, "out")
+			}
+			res, w, err = p.ExecuteWithWriteOutcome(plugin.WithLocalConnection(t.Context(), root), nil, localArgs)
+			if res.Status != plugin.StatusFailed || w != none || err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("local Execute: res=%+v writes=%+v err=%v", res, w, err)
+			}
+			if tc.forbidden != "" && strings.Contains(err.Error(), tc.forbidden) {
+				t.Fatalf("local Execute err leaked value %q: %v", tc.forbidden, err)
+			}
+			if _, statErr := os.Stat(filepath.Join(root, "out")); !os.IsNotExist(statErr) {
+				t.Fatalf("local Execute created dest: %v", statErr)
+			}
+		})
+	}
+
+	// 支持的布尔值与布尔字符串应保持原有合法行为，并在 check mode 下零写返回 changed。
+	for _, val := range []any{true, false, "yes", "YES", "true", "1", "no", "NO", "false", "0"} {
+		args := base("remote_src", val)
+		if err := p.Validate(args); err != nil {
+			t.Fatalf("Validate(%#v) failed: %v", val, err)
+		}
+		res, w, err := p.ExecuteWithWriteOutcome(withCheckMode(t.Context(), true), nil, args)
+		if err != nil || res.Status != plugin.StatusChanged || w != none {
+			t.Fatalf("check mode(%#v): res=%+v writes=%+v err=%v", val, res, w, err)
+		}
 	}
 }
