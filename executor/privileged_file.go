@@ -170,12 +170,22 @@ func (s *PrivilegedFileStore) ManageWithOutcome(ctx context.Context, dest, state
 		op = "preview"
 	}
 	out, dispatched, err := s.run(ctx, op, dest, state, attrs, nil)
-	changed := string(out) == "changed\n"
-	if err == nil && !changed && string(out) != "unchanged\n" {
-		err = fmt.Errorf("invalid privileged file change receipt")
+	return fileChangeReceipt(out, dispatched && op == "manage", err)
+}
+
+// A preview validates the same receipt without recording a mutation.
+func fileChangeReceipt(out []byte, mutationDispatched bool, err error) (bool, plugin.WriteOutcome, error) {
+	changed := false
+	if err == nil {
+		switch string(out) {
+		case "changed\n":
+			changed = true
+		case "unchanged\n":
+		default:
+			err = fmt.Errorf("invalid privileged file change receipt")
+		}
 	}
-	writes := fileWriteOutcome(dispatched && op == "manage" && (changed || err != nil), err)
-	return changed, writes, err
+	return changed, fileWriteOutcome(mutationDispatched && (changed || err != nil), err), err
 }
 
 func (s *PrivilegedFileStore) command(command string) string {

@@ -133,16 +133,20 @@ func (h *extensionHost) ManageFile(ctx context.Context, method string, req exten
 		}
 	}
 	var changed bool
+	var writes plugin.WriteOutcome
 	if h.check {
+		if !plugin.IsCheckMode(ctx) {
+			ctx = context.WithValue(ctx, plugin.ContextKeyCheckMode, true)
+		}
 		if kind, known := h.plannedFile(remote); known {
 			return h.previewPlannedFile(method, req, remote, kind)
 		}
 	}
 	switch method {
 	case "mkdir":
-		changed, err = store.Manage(ctx, remote, "directory", FileAttributes{Mode: "0700"})
+		changed, writes, err = store.ManageWithOutcome(ctx, remote, "directory", FileAttributes{Mode: "0700"})
 	case "absent":
-		changed, err = store.Manage(ctx, remote, "absent", FileAttributes{})
+		changed, writes, err = store.ManageWithOutcome(ctx, remote, "absent", FileAttributes{})
 	case "symlink":
 		if _, planned := h.planned[target]; h.check && planned {
 			destination, statErr := statExtensionFile(ctx, store, remote)
@@ -166,15 +170,13 @@ func (h *extensionHost) ManageFile(ctx context.Context, method string, req exten
 		if h.check {
 			operation = "preview-link"
 		}
-		out, _, linkErr := store.run(ctx, operation, remote, target, FileAttributes{}, nil)
-		changed, err = string(out) == "changed\n", linkErr
+		out, dispatched, linkErr := store.run(ctx, operation, remote, target, FileAttributes{}, nil)
+		changed, writes, err = fileChangeReceipt(out, dispatched && !h.check, linkErr)
 	default:
 		return empty, fmt.Errorf("unsupported file operation")
 	}
+	h.writes.Merge(writes)
 	if err != nil {
-		if !h.check {
-			h.writes.Unconfirmed = true
-		}
 		return empty, err
 	}
 	if h.check && changed {
