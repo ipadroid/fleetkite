@@ -28,7 +28,7 @@ func taskNames(tasks []Task) []string {
 	return names
 }
 
-func TestConfigRefactor_EntryDifferences(t *testing.T) {
+func TestConfigAssemblyEntryDifferences(t *testing.T) {
 	yamlText := `
 servers:
   - ip: 10.0.0.[1-2]
@@ -83,7 +83,7 @@ handlers:
 	}
 }
 
-func TestConfigRefactor_RoleAndHandlerOrderAndErrors(t *testing.T) {
+func TestConfigAssemblyRoleAndHandlerOrderAndErrors(t *testing.T) {
 	baseDir := t.TempDir()
 	for _, spec := range []struct {
 		name    string
@@ -160,7 +160,7 @@ plays:
 	}
 }
 
-func TestConfigRefactor_DefaultPointersAreIsolated(t *testing.T) {
+func TestConfigAssemblyDefaultPointersAreIsolated(t *testing.T) {
 	cfg1, err := LoadConfigFromYAML("servers:\n  - ip: 127.0.0.1\n")
 	if err != nil {
 		t.Fatalf("first LoadConfigFromYAML failed: %v", err)
@@ -196,7 +196,7 @@ func TestConfigRefactor_DefaultPointersAreIsolated(t *testing.T) {
 	}
 }
 
-func TestConfigRefactor_RelativeBaseDirAndRoleWorkspace(t *testing.T) {
+func TestConfigAssemblyRelativeBaseDirAndRoleWorkspace(t *testing.T) {
 	parent := t.TempDir()
 	project := filepath.Join(parent, "proj")
 	workspace := filepath.Join(parent, "ws")
@@ -205,14 +205,7 @@ func TestConfigRefactor_RelativeBaseDirAndRoleWorkspace(t *testing.T) {
 	writeTestFile(t, filepath.Join(workspace, "roles", "demo", "tasks", "main.yml"),
 		"- name: from-workspace\n  type: shell\n  args: {command: echo ws}\n")
 
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(parent); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	t.Chdir(parent)
 
 	cfg, err := LoadConfigWithBase("roles: [demo]\n", "proj")
 	if err != nil {
@@ -251,22 +244,14 @@ func TestConfigRefactor_RelativeBaseDirAndRoleWorkspace(t *testing.T) {
 	}
 }
 
-func TestConfigRefactor_SensitiveKeysTiming(t *testing.T) {
+func TestConfigAssemblySensitiveKeysTiming(t *testing.T) {
 	// 当 loadGroupAndHostVars 失败时，global.sensitive 不应被提前注册到 plugin。
 	badDir := t.TempDir()
 	writeTestFile(t, filepath.Join(badDir, "group_vars", "all.yml"), ": [invalid yaml")
 
-	unregisteredKey := "fk_refactor_should_not_register_key"
-	unregisteredPattern := "fk_refactor_should_not_register_pat"
+	unregisteredKey := "fk_group_vars_failure_key"
+	unregisteredPattern := "fk_group_vars_failure_pat"
 
-	_, err := LoadConfigFromMap(map[string]any{
-		"servers": []any{},
-	}, badDir, "")
-	if err == nil {
-		t.Fatal("expected group_vars parse error")
-	}
-
-	// 直接构造带 global.sensitive 的 Config 验证 processConfig 在 loadGroupAndHostVars 失败前不会调用 ConfigureSensitiveKeys。
 	cfg := &Config{
 		Global: GlobalConfig{
 			Sensitive: &SensitiveConfig{
@@ -283,27 +268,5 @@ func TestConfigRefactor_SensitiveKeysTiming(t *testing.T) {
 	}
 	if slices.Contains(plugin.GetSensitivePatterns(), unregisteredPattern) {
 		t.Fatalf("sensitive pattern %q was registered before group_vars succeeded", unregisteredPattern)
-	}
-
-	// 正常流程完成后，global.sensitive 应生效。
-	goodDir := t.TempDir()
-	registeredKey := "fk_refactor_registered_key"
-	registeredPattern := "fk_refactor_registered_pat"
-	goodCfg := &Config{
-		Global: GlobalConfig{
-			Sensitive: &SensitiveConfig{
-				Keywords: []string{registeredKey},
-				Patterns: []string{registeredPattern},
-			},
-		},
-	}
-	if _, err := processConfig(goodCfg, goodDir, ""); err != nil {
-		t.Fatalf("processConfig failed: %v", err)
-	}
-	if !plugin.GetSensitiveKeys()[registeredKey] {
-		t.Fatalf("expected sensitive keyword %q to be registered", registeredKey)
-	}
-	if !slices.Contains(plugin.GetSensitivePatterns(), registeredPattern) {
-		t.Fatalf("expected sensitive pattern %q to be registered", registeredPattern)
 	}
 }

@@ -34,55 +34,50 @@ func ResolveRoleDirectory(name, baseDir, roleWorkspace string) (string, error) {
 	return filepath.Join(baseDir, "roles", name), nil
 }
 
-// loadRoles 按顺序加载一组角色并汇总任务与 handler，通过 formatErr 保留不同调用点的错误上下文。
-func (c *Config) loadRoles(roleNames []string, configDir, roleWorkspace string, formatErr func(roleName string, err error) error) ([]Task, []Task, error) {
-	var tasks []Task
-	var handlers []Task
-	for _, roleName := range roleNames {
-		roleTasks, roleHandlers, err := c.loadRole(roleName, configDir, roleWorkspace)
+// A nil play denotes legacy top-level roles. An unnamed play still needs
+// play-specific error context.
+func (c *Config) loadRoles(configDir string, play *Play) ([]Task, []Task, error) {
+	names := c.Roles
+	if play != nil {
+		names = play.Roles
+	}
+	var tasks, handlers []Task
+	for _, name := range names {
+		rt, rh, err := c.loadRole(name, configDir, c.RoleWorkspace)
 		if err != nil {
-			return nil, nil, formatErr(roleName, err)
+			if play != nil {
+				return nil, nil, fmt.Errorf("failed to load role '%s' for play '%s': %w", name, play.Name, err)
+			}
+			return nil, nil, fmt.Errorf("failed to load role '%s': %w", name, err)
 		}
-		tasks = append(tasks, roleTasks...)
-		handlers = append(handlers, roleHandlers...)
+		tasks = append(tasks, rt...)
+		handlers = append(handlers, rh...)
 	}
 	return tasks, handlers, nil
 }
 
-// assembleRoles 将顶层角色与各 Play 的角色按既有顺序合并到配置中，并在缺少 Play 时补齐默认 Play。
-func (c *Config) assembleRoles(configDir, roleWorkspace string) error {
-	allRoleTasks, allRoleHandlers, err := c.loadRoles(c.Roles, configDir, roleWorkspace, func(roleName string, err error) error {
-		return fmt.Errorf("failed to load role '%s': %w", roleName, err)
-	})
+func (c *Config) assembleRoles(configDir string) error {
+	tasks, handlers, err := c.loadRoles(configDir, nil)
 	if err != nil {
 		return err
 	}
-	c.Tasks = append(allRoleTasks, c.Tasks...)
-	c.Handlers = append(allRoleHandlers, c.Handlers...)
+	c.Tasks = append(tasks, c.Tasks...)
+	c.Handlers = append(handlers, c.Handlers...)
 
 	if len(c.Plays) == 0 && len(c.Tasks) > 0 {
-		c.Plays = []Play{
-			{
-				Name:        "Default Play",
-				Hosts:       "all",
-				GatherFacts: c.GatherFacts,
-				Tasks:       c.Tasks,
-			},
-		}
+		c.Plays = []Play{{Name: "Default Play", Hosts: "all", GatherFacts: c.GatherFacts, Tasks: c.Tasks}}
 	}
 
 	for i := range c.Plays {
-		playName := c.Plays[i].Name
-		playRoleTasks, playRoleHandlers, err := c.loadRoles(c.Plays[i].Roles, configDir, roleWorkspace, func(roleName string, err error) error {
-			return fmt.Errorf("failed to load role '%s' for play '%s': %w", roleName, playName, err)
-		})
+		play := &c.Plays[i]
+		tasks, handlers, err := c.loadRoles(configDir, play)
 		if err != nil {
 			return err
 		}
-		c.Plays[i].Tasks = append(playRoleTasks, c.Plays[i].Tasks...)
-		c.Plays[i].Handlers = append(append(playRoleHandlers, c.Handlers...), c.Plays[i].Handlers...)
+		play.Tasks = append(tasks, play.Tasks...)
+		// Play roles precede global handlers, then the play's own handlers.
+		play.Handlers = append(append(handlers, c.Handlers...), play.Handlers...)
 	}
-
 	return nil
 }
 

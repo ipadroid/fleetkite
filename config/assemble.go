@@ -15,7 +15,7 @@ func processConfig(cfg *Config, configDir, roleWorkspace string) (*Config, error
 		return nil, fmt.Errorf("failed to load group_vars/host_vars: %w", err)
 	}
 
-	applySecurityDefaults(cfg)
+	applyGlobalDefaults(cfg)
 
 	if cfg.Global.Sensitive != nil {
 		plugin.ConfigureSensitiveKeys(cfg.Global.Sensitive.Keywords, cfg.Global.Sensitive.Patterns)
@@ -29,14 +29,13 @@ func processConfig(cfg *Config, configDir, roleWorkspace string) (*Config, error
 		return nil, err
 	}
 
-	if err := cfg.assembleRoles(configDir, roleWorkspace); err != nil {
+	if err := cfg.assembleRoles(configDir); err != nil {
 		return nil, err
 	}
 
 	return cfg, nil
 }
 
-// applyBaseDefaults 设置工作目录、角色工作区及默认并发数。
 func applyBaseDefaults(cfg *Config, configDir, roleWorkspace string) {
 	cfg.RoleWorkspace = roleWorkspace
 	if configDir != "" {
@@ -49,8 +48,7 @@ func applyBaseDefaults(cfg *Config, configDir, roleWorkspace string) {
 	}
 }
 
-// applySecurityDefaults 为未显式配置的安全与连接池选项填充默认指针。
-func applySecurityDefaults(cfg *Config) {
+func applyGlobalDefaults(cfg *Config) {
 	if cfg.Global.StrictHostKeyCheck == nil {
 		defaultStrict := true
 		cfg.Global.StrictHostKeyCheck = &defaultStrict
