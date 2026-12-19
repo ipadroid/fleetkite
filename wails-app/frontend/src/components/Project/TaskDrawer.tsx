@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import * as yaml from 'js-yaml';
 import { useI18n } from '../../i18n';
 import { api } from '../../services/api';
+import { ConfirmDialog } from '../common/ConfirmDialog';
 import { PluginListField } from './PluginListField';
 import type { PluginExample } from './pluginSchema';
 import { selectedVersion, PLUGIN_DEFINITIONS, PluginDefinition, TaskItem } from './pluginSchema';
@@ -27,6 +28,8 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
   const { language, t } = useI18n();
   const zh = language === 'zh';
   const headingId = useId();
+  const drawer = useRef<HTMLDivElement>(null);
+  const [confirmation, setConfirmation] = useState<{ title: string; message: string; apply: () => void }>();
   const [localPlugins, setLocalPlugins] = useState<string[]>();
   const [mode, setMode] = useState<'form' | 'block' | 'yaml'>('form');
   const [name, setName] = useState('');
@@ -56,6 +59,7 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
   }
 
   useEffect(() => {
+    setConfirmation(undefined);
     if (!isOpen) return;
     let current = true;
     api.projects.localPlugins().then(names => { if (current) setLocalPlugins(names); })
@@ -82,6 +86,11 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
     }
     return () => { current = false; };
   }, [isOpen, task]);
+
+  useEffect(() => {
+    // While a change is pending, keyboard input must not edit the underlying draft.
+    if (drawer.current) drawer.current.inert = !!confirmation;
+  }, [confirmation]);
 
   function definitionsFor(choices: Record<string, string>) {
     return [...PLUGIN_DEFINITIONS, ...externalPlugins, ...Object.values(pluginVersions).flatMap(versions => {
@@ -200,21 +209,29 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
   function fillExample(example: PluginExample) {
     setError('');
     try {
+      let needsConfirmation: boolean;
+      let apply: () => void;
       if (mode === 'yaml') {
         const current = fromYaml();
         if (current.type !== plugin?.type) throw new Error(zh ? '示例需对应当前 YAML 中的插件。' : 'The example must match the plugin in the YAML.');
-        if (Object.keys(current.action_args).length && !window.confirm(zh
-          ? '用示例参数覆盖同名字段？' : 'Replace matching fields with example values?')) return;
-        setYamlDraft(dumpTaskYaml({ ...current, name: current.name || example.name,
-          action_args: { ...current.action_args, ...example.args } }));
+        needsConfirmation = Object.keys(current.action_args).length > 0;
+        const source = dumpTaskYaml({ ...current, name: current.name || example.name,
+          action_args: { ...current.action_args, ...example.args } });
+        apply = () => setYamlDraft(source);
       } else {
-        if ((Object.keys(originalArgs).length || Object.keys(draftArgs).length) && !window.confirm(zh
-          ? '用示例参数覆盖同名字段？' : 'Replace matching fields with example values?')) return;
-        setDraftArgs(previous => ({ ...previous, ...Object.fromEntries(
-          Object.entries(example.args).map(([key, value]) => [key, argumentText(value)]),
-        ) }));
-        if (!name.trim()) setName(example.name);
+        needsConfirmation = Object.keys(originalArgs).length > 0 || Object.keys(draftArgs).length > 0;
+        const fields = Object.fromEntries(Object.entries(example.args).map(([key, value]) => [key, argumentText(value)]));
+        apply = () => {
+          setDraftArgs(previous => ({ ...previous, ...fields }));
+          if (!name.trim()) setName(example.name);
+        };
       }
+      if (!needsConfirmation) return apply();
+      setConfirmation({
+        title: zh ? '填入示例参数' : 'Fill example arguments',
+        message: zh ? '用示例参数覆盖同名字段？' : 'Replace matching fields with example values?',
+        apply,
+      });
     } catch (err) {
       setError(String(err));
     }
@@ -255,18 +272,23 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
             ...plugin.args.filter(arg => !after.has(arg.key)).map(arg => '-' + arg.key),
             ...next.args.filter(arg => plugin.args.some(old => old.key === arg.key &&
               (old.type !== arg.type || old.required !== arg.required))).map(arg => '~' + arg.key)];
-          if (!window.confirm((zh ? '切换版本并核对参数？' : 'Switch version and review arguments?') +
-              '\n' + plugin.version + ' → ' + next.version + '\n' + changes.join(', '))) return;
-          setVersionTask(pending);
-          resetForm(pending);
-          setYamlDraft(dumpTaskYaml(pending));
-          setMode(next.yamlOnly ? 'yaml' : 'form');
+          const source = dumpTaskYaml(pending);
+          setConfirmation({
+            title: zh ? '切换版本并核对参数？' : 'Switch version and review arguments?',
+            message: `${plugin.version} · ${plugin.sha256?.slice(0, 8)} → ${next.version} · ${digest.slice(0, 8)} ${changes.join(', ')}`,
+            apply: () => {
+              setVersionTask(pending);
+              resetForm(pending);
+              setYamlDraft(source);
+              setMode(next.yamlOnly ? 'yaml' : 'form');
+              setPins(previous => ({ ...previous, [plugin.type]: digest }));
+              setError('');
+            },
+          });
         } catch (err) {
           setError(String(err));
           return;
         }
-        setPins(previous => ({ ...previous, [plugin.type]: digest }));
-        setError('');
       }}>
         {options.map((entry, index) => <option key={entry.sha256} value={entry.sha256}>
           {entry.version} · {entry.sha256?.slice(0, 8)}{index === 0 ? (zh ? '（推荐）' : ' (recommended)') : ''}
@@ -291,9 +313,9 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
 
   if (!isOpen) return null;
   return <>
-    <div className="task-drawer-overlay" style={{ display: nestedEditor ? 'none' : undefined }}>
+    <div ref={drawer} className="task-drawer-overlay" style={{ display: nestedEditor ? 'none' : undefined }}>
       <section className="task-drawer" role="dialog" aria-modal="true" aria-labelledby={headingId}
-        onKeyDown={(event) => { if (event.key === 'Escape' && !saving) onClose(); }}>
+        onKeyDown={(event) => { if (event.key === 'Escape' && !saving && !confirmation) onClose(); }}>
         <header>
           <div>
             <h2 id={headingId}>{task ? t('taskDrawer.titleEdit') : t('taskDrawer.titleAdd')}</h2>
@@ -426,6 +448,9 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
         </footer>
       </section>
     </div>
+    {confirmation && <ConfirmDialog open title={confirmation.title} message={confirmation.message}
+      onCancel={() => setConfirmation(undefined)}
+      onConfirm={() => { setConfirmation(undefined); confirmation.apply(); }} />}
     {nestedEditor && <TaskDrawer isOpen externalPlugins={externalPlugins} pluginVersions={pluginVersions} initialPins={pins} task={nestedEditor.index === undefined ? null : blockTasks[nestedEditor.section]![nestedEditor.index]}
       onClose={() => setNestedEditor(null)} onSave={(child, childPins) => {
         const { section, index } = nestedEditor;

@@ -82,8 +82,8 @@ assert.equal(isProtectedRoleEntryFile('tasks', 'install.yml'), false);
 assert.equal(isProtectedRoleEntryFile('templates', 'main.j2'), true);
 assert.equal(isProtectedRoleEntryFile('templates', 'nginx.conf.j2', false), false);
 
-// 5. 禁止在 Roles.tsx、Projects.tsx 和 FileSwitchBar.tsx 中调用 window.confirm / window.prompt
-for (const rel of ['src/pages/Roles.tsx', 'src/pages/Projects.tsx', 'src/components/Project/FileSwitchBar.tsx']) {
+// 5. 桌面 WKWebView 中的确认流程必须使用应用内弹窗。
+for (const rel of ['src/pages/Roles.tsx', 'src/pages/Projects.tsx', 'src/components/Project/FileSwitchBar.tsx', 'src/components/Project/TaskDrawer.tsx']) {
   const raw = readFileSync(path.join(frontendDir, rel), 'utf8');
   const codeOnly = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   assert.equal(/\bwindow\.(confirm|prompt)\b/.test(codeOnly), false, `${rel} must not call window.confirm or window.prompt`);

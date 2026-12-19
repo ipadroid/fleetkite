@@ -133,6 +133,8 @@ Renaming a task in a flat playbook keeps top-level roles and handlers in place. 
 
 Saving checks built-in arguments and task controls offline. For example, a stopped container needs no image, and a standalone systemd daemon reload needs no unit name. HTTP accepts a list such as `[200, 204]`. For `get_url.headers`, enter a single header as text or use braces for a mapping. A task file saved through the project drawer records the selected external plugin version in the project lock. Approval remains separate. Templates and host-dependent checks still run at execution time.
 
+When choosing a different version before the first save, check both version numbers and the first eight characters of each SHA-256 digest in the confirmation dialog. Cancel to keep your current version and draft. Filling an example into an existing draft also asks for confirmation before replacing matching fields.
+
 ![The playbook workbench shows the task list and the switch to YAML](website/public/images/docs/playbook-workbench.webp)
 
 ![The diff preview dialog with Check Mode and Diff Mode enabled and the target limited to staging](website/public/images/docs/diff-preview.webp)

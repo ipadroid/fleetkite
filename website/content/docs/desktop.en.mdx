@@ -70,6 +70,8 @@ Renaming a task in a flat playbook keeps top-level roles and handlers in place. 
 
 Saving checks built-in arguments and task controls offline. For example, a stopped container needs no image, and a standalone systemd daemon reload needs no unit name. HTTP accepts a list such as `[200, 204]`. For `get_url.headers`, enter a single header as text or use braces for a mapping. A task file saved through the project drawer records the selected external plugin version in the project lock. Approval remains separate. Templates and host-dependent checks still run at execution time.
 
+When choosing a different version before the first save, check both version numbers and the first eight characters of each SHA-256 digest in the confirmation dialog. Cancel to keep your current version and draft. Filling an example into an existing draft also asks for confirmation before replacing matching fields.
+
 ## Role management
 
 The left column lists the public roles and the project roles grouped by project; imported ZIP projects appear there too. With a role selected, the four tabs on the right — task definitions, role variables, event handlers and rendered templates — each carry a multi-file switcher that can create, edit, rename and delete the files in that directory (the role entry point `tasks/main.yml` / `main.yaml` is protected from being deleted or moved away). Clicking an `include_tasks` path on a task row jumps to the file or creates it inside the role.
