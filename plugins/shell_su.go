@@ -47,8 +47,13 @@ LC_ALL=C su --login --shell "$launcher/login" -c "exit 125" -- "$1" "$login_shel
 // runPasswordSu executes su in a terminal for PAM and collects its actual
 // exit status. Only output before the trusted launcher boundary can prompt.
 func runPasswordSu(session *ssh.Session, command string, become plugin.BecomeConfig) ([]byte, error) {
+	out, _, err := runPasswordSuWithWriteOutcome(session, command, become)
+	return out, err
+}
+
+func runPasswordSuWithWriteOutcome(session *ssh.Session, command string, become plugin.BecomeConfig) ([]byte, plugin.WriteOutcome, error) {
 	if strings.ContainsAny(become.Password, "\r\n") {
-		return nil, fmt.Errorf("su password must be a single line")
+		return nil, plugin.WriteOutcome{}, fmt.Errorf("su password must be a single line")
 	}
 	var nonce [16]byte
 	_, _ = rand.Read(nonce[:])
@@ -57,18 +62,18 @@ func runPasswordSu(session *ssh.Session, command string, become plugin.BecomeCon
 		util.ShellEscape(become.User) + " " + util.ShellEscape(command) + " " + util.ShellEscape(marker)
 
 	if err := session.RequestPty("xterm", 24, 80, ssh.TerminalModes{ssh.ECHO: 0}); err != nil {
-		return nil, err
+		return nil, plugin.WriteOutcome{}, err
 	}
 	stdin, err := session.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, plugin.WriteOutcome{}, err
 	}
 	stdout, err := session.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, plugin.WriteOutcome{}, err
 	}
 	if err := session.Start(remote); err != nil {
-		return nil, err
+		return nil, plugin.WriteOutcome{Unconfirmed: true}, err
 	}
 
 	output, started, readErr := readSuOutput(stdout, stdin, marker+":", become.Password)
@@ -76,10 +81,15 @@ func runPasswordSu(session *ssh.Session, command string, become plugin.BecomeCon
 		_ = session.Close()
 	}
 	waitErr := session.Wait()
-	if !started && readErr == nil && waitErr == nil {
+	var writes plugin.WriteOutcome
+	if readErr != nil {
+		writes = plugin.WriteOutcome{Unconfirmed: true}
+	} else if !started && waitErr == nil {
 		waitErr = fmt.Errorf("su exited before the login launcher started")
+	} else {
+		writes = sshWriteOutcome(waitErr)
 	}
-	return bytes.ReplaceAll(output, []byte(become.Password), []byte("[REDACTED]")), errors.Join(waitErr, readErr)
+	return bytes.ReplaceAll(output, []byte(become.Password), []byte("[REDACTED]")), writes, errors.Join(waitErr, readErr)
 }
 
 func readSuOutput(stdout io.Reader, stdin io.WriteCloser, boundary, password string) ([]byte, bool, error) {
