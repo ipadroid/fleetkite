@@ -97,14 +97,14 @@ func newMemConnPair() (net.Conn, net.Conn) {
 	return &memConn{r: b2a, w: a2b}, &memConn{r: a2b, w: b2a}
 }
 
-func (c *memConn) Read(b []byte) (int, error)        { return c.r.Read(b) }
-func (c *memConn) Write(b []byte) (int, error)       { return c.w.Write(b) }
-func (c *memConn) Close() error                      { _ = c.r.Close(); return c.w.Close() }
-func (c *memConn) LocalAddr() net.Addr               { return mockAddr("local") }
-func (c *memConn) RemoteAddr() net.Addr              { return mockAddr("remote") }
-func (c *memConn) SetDeadline(time.Time) error       { return nil }
-func (c *memConn) SetReadDeadline(time.Time) error   { return nil }
-func (c *memConn) SetWriteDeadline(time.Time) error  { return nil }
+func (c *memConn) Read(b []byte) (int, error)       { return c.r.Read(b) }
+func (c *memConn) Write(b []byte) (int, error)      { return c.w.Write(b) }
+func (c *memConn) Close() error                     { _ = c.r.Close(); return c.w.Close() }
+func (c *memConn) LocalAddr() net.Addr              { return mockAddr("local") }
+func (c *memConn) RemoteAddr() net.Addr             { return mockAddr("remote") }
+func (c *memConn) SetDeadline(time.Time) error      { return nil }
+func (c *memConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *memConn) SetWriteDeadline(time.Time) error { return nil }
 
 type mockAddr string
 

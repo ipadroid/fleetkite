@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -119,12 +118,35 @@ func CommonContainerExecute(ctx context.Context, conn ServerConnection, binary s
 		return Result{Status: StatusFailed}, err
 	}
 
+	if conn == nil || (binary != "docker" && binary != "podman") {
+		return Result{Status: StatusFailed}, errors.New("invalid container connection or engine")
+	}
+	r := containerReplacement{ctx: ctx, conn: conn, binary: binary, name: parsed.name}
+	unlock, err := r.lock(ctx)
+	if err != nil {
+		return Result{Status: StatusFailed}, fmt.Errorf("container recovery lock: %w", err)
+	}
+	defer unlock()
+	recovered, err := r.recover()
+	if err != nil {
+		return Result{Status: StatusFailed}, fmt.Errorf("recover interrupted %s replacement for %s: %w", binary, parsed.name, err)
+	}
+	result, err := r.apply(parsed)
+	if recovered && err == nil {
+		result.Status = StatusChanged
+		result.Msg = "reconciled interrupted replacement; " + result.Msg
+	}
+	return result, err
+}
+
+func (r *containerReplacement) apply(parsed containerArgs) (Result, error) {
+	binary := r.binary
 	image, state := parsed.image, parsed.state
 	eName := util.ShellEscape(parsed.name)
 
 	inspectFormat := util.ShellEscape("{{.State.Running}}:{{.Config.Image}}")
 	inspectCmd := fmt.Sprintf("%s container inspect --format %s -- %s", binary, inspectFormat, eName)
-	out, stderr, err := runGenericCommand(conn, inspectCmd)
+	out, stderr, err := runContainerCommand(r.ctx, r.conn, inspectCmd)
 
 	exists := err == nil
 	isRunning := false
@@ -147,7 +169,7 @@ func CommonContainerExecute(ctx context.Context, conn ServerConnection, binary s
 			return Result{Status: StatusOk, Msg: "container already absent"}, nil
 		}
 		rmCmd := fmt.Sprintf("%s rm -f -- %s", binary, eName)
-		if _, _, err := runGenericCommand(conn, rmCmd); err != nil {
+		if _, _, err := runContainerCommand(r.ctx, r.conn, rmCmd); err != nil {
 			return Result{Status: StatusFailed}, fmt.Errorf("failed to remove: %w", err)
 		}
 		return Result{Status: StatusChanged, Msg: "container removed"}, nil
@@ -160,25 +182,25 @@ func CommonContainerExecute(ctx context.Context, conn ServerConnection, binary s
 			return Result{Status: StatusOk, Msg: "already stopped"}, nil
 		}
 		stopCmd := fmt.Sprintf("%s stop -- %s", binary, eName)
-		if _, _, err := runGenericCommand(conn, stopCmd); err != nil {
+		if _, _, err := runContainerCommand(r.ctx, r.conn, stopCmd); err != nil {
 			return Result{Status: StatusFailed}, fmt.Errorf("stop failed: %w", err)
 		}
 		return Result{Status: StatusChanged, Msg: "container stopped"}, nil
 
 	case "started":
 		if exists && curImage != image {
-			return recreateContainer(conn, binary, parsed, curImage, isRunning)
+			return r.recreate(parsed, curImage, isRunning)
 		}
 		if !exists {
 			runCmd := containerCreateCommand(binary, "run -d", parsed.name, parsed)
-			if _, _, err := runGenericCommand(conn, runCmd); err != nil {
+			if _, _, err := runContainerCommand(r.ctx, r.conn, runCmd); err != nil {
 				return Result{Status: StatusFailed}, fmt.Errorf("run failed: %w", err)
 			}
 			return Result{Status: StatusChanged, Msg: fmt.Sprintf("container started with image %s", image)}, nil
 		}
 		if !isRunning {
 			startCmd := fmt.Sprintf("%s start -- %s", binary, eName)
-			if _, _, err := runGenericCommand(conn, startCmd); err != nil {
+			if _, _, err := runContainerCommand(r.ctx, r.conn, startCmd); err != nil {
 				return Result{Status: StatusFailed}, fmt.Errorf("start failed: %w", err)
 			}
 			return Result{Status: StatusChanged, Msg: "container started"}, nil
@@ -207,21 +229,6 @@ func containerInspectMissing(binary, name, stderr string, err error) bool {
 				message == "Error: no such container "+name+": "+detail)
 	}
 	return false
-}
-
-func runGenericCommand(conn ServerConnection, cmd string) (string, string, error) {
-	session, err := conn.NewSession()
-	if err != nil {
-		return "", "", err
-	}
-	defer session.Close()
-	var stderr bytes.Buffer
-	session.Stderr = &stderr
-	out, err := session.Output(cmd)
-	if err != nil && stderr.Len() != 0 {
-		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-	}
-	return string(out), stderr.String(), err
 }
 
 // Helper methods that were in config but are needed here for independence

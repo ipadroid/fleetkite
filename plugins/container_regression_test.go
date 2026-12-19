@@ -51,6 +51,7 @@ func TestContainerRejectsInvalidArgumentsBeforeSSH(t *testing.T) {
 }
 
 func TestContainerInspectAndRecreateRegression(t *testing.T) {
+	t.Setenv("FLEETKITE_DATA_DIR", t.TempDir())
 	for _, engine := range []struct {
 		p       plugin.Plugin
 		missing string
@@ -105,6 +106,7 @@ func TestContainerInspectAndRecreateRegression(t *testing.T) {
 }
 
 func TestContainerReplacement(t *testing.T) {
+	t.Setenv("FLEETKITE_DATA_DIR", t.TempDir())
 	old, next := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	for _, p := range []plugin.Plugin{&DockerPlugin{}, &PodmanPlugin{}} {
 		t.Run(p.Name(), func(t *testing.T) {
@@ -122,6 +124,7 @@ func TestContainerReplacement(t *testing.T) {
 				{"name conflict", "running", "promote restore", "rollback rename", "inspect snapshot create recheck backup stop promote discard restore"},
 				{"start failed", "running", "start", "original container restored", "inspect snapshot create recheck backup stop promote start discard restore restart check"},
 				{"previously stopped", "exited", "start", "original container restored", "inspect snapshot create recheck backup promote start discard restore"},
+				{"unhealthy", "running", "unhealthy", "is unhealthy", "inspect snapshot create recheck backup stop promote start verify discard restore restart check"},
 				{"early exit", "running", "exited", "verify replacement", "inspect snapshot create recheck backup stop promote start verify discard restore restart check"},
 				{"rollback failed", "running", "start restart", "rollback start", "inspect snapshot create recheck backup stop promote start discard restore restart"},
 				{"cleanup failed", "running", "start discard restore", "remove replacement", "inspect snapshot create recheck backup stop promote start discard restore"},
@@ -163,9 +166,12 @@ func TestContainerReplacement(t *testing.T) {
 						case strings.HasPrefix(cmd, "rename -- '"+old+"' 'fk-old-"):
 							step = "backup"
 						case strings.HasPrefix(cmd, "container inspect ") && strings.HasSuffix(cmd, "'"+next+"'"):
-							step, out = "verify", "demo:running"
+							step, out = "verify", "\"demo\"\n"+`{"Status":"running","Health":{"Status":"healthy"}}`
+							if tc.fail == "unhealthy" {
+								out = strings.Replace(out, "healthy", "unhealthy", 1)
+							}
 							if tc.fail == "exited" {
-								out = "demo:exited"
+								out = strings.Replace(out, "running", "exited", 1)
 							}
 						case strings.HasPrefix(cmd, "container inspect ") && strings.HasSuffix(cmd, "'"+old+"'"):
 							step, out = "check", "/demo:running"
@@ -188,7 +194,7 @@ func TestContainerReplacement(t *testing.T) {
 					}
 					assertQueryRegressionResult(t, result, err, status, tc.reason)
 					for _, step := range strings.Fields(tc.fail) {
-						if step != "changed" && step != "badID" && step != "exited" && !strings.Contains(err.Error(), step+" denied") {
+						if step != "changed" && step != "badID" && step != "exited" && step != "unhealthy" && !strings.Contains(err.Error(), step+" denied") {
 							t.Fatalf("lost %s error: %v", step, err)
 						}
 					}

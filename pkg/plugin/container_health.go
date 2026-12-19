@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -46,9 +45,29 @@ func runContainerCommand(ctx context.Context, conn ServerConnection, cmd string)
 		return "", "", err
 	}
 
+	// A stalled channel open or a peer ignoring SSH Close must not defeat
+	// the health deadline. Give the session a chance to close cleanly first.
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	abort := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		select {
+		case <-done:
+		case <-time.After(250 * time.Millisecond):
+			if client := conn.GetClient(); client != nil {
+				_ = client.Close()
+			}
+		}
+	})
+	defer func() {
+		close(done)
+		if !abort() {
+			<-stopped
+		}
+	}()
 	session, err := conn.NewSession()
 	if err != nil {
-		return "", "", err
+		return "", "", errors.Join(ctx.Err(), err)
 	}
 	defer session.Close()
 
@@ -105,12 +124,6 @@ func (r *containerReplacement) waitHealthy(ctx context.Context, id string) error
 	defer cancel()
 
 	cmd := containerHealthInspectCommand(r.binary, id)
-	var timer *time.Timer
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
 
 	for {
 		if err := healthCtx.Err(); err != nil {
@@ -131,15 +144,10 @@ func (r *containerReplacement) waitHealthy(ctx context.Context, id string) error
 		case containerHealthHealthy, containerHealthNone:
 			return nil
 		case containerHealthStarting:
-			if timer == nil {
-				timer = time.NewTimer(containerHealthInterval)
-			} else {
-				timer.Reset(containerHealthInterval)
-			}
 			select {
 			case <-healthCtx.Done():
 				return fmt.Errorf("wait healthy for %s: %w", r.name, healthCtx.Err())
-			case <-timer.C:
+			case <-time.After(containerHealthInterval):
 			}
 		case containerHealthUnhealthy:
 			return fmt.Errorf("container %s is unhealthy", r.name)
@@ -163,19 +171,6 @@ type containerHealthPayload struct {
 	Status *string `json:"Status"`
 }
 
-// decodeSingleJSON 严格解析单个 JSON 值，拒绝尾随多余内容。
-func decodeSingleJSON(data []byte, dst interface{}) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(dst); err != nil {
-		return err
-	}
-	var trailing interface{}
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return errors.New("unexpected trailing JSON data")
-	}
-	return nil
-}
-
 // parseContainerHealthInspect 解析 "{{println (json .Name)}}{{json .State}}" 的输出。
 // 兼容 Docker State.Health 与 Podman State.Health / State.Healthcheck 差异，
 // 拒绝缺失字段、异常类型、名称不匹配及未知状态，且错误消息不包含原始 State 内容。
@@ -187,7 +182,7 @@ func parseContainerHealthInspect(out, expectedName string) (string, error) {
 	}
 
 	var rawName string
-	if err := decodeSingleJSON([]byte(lines[0]), &rawName); err != nil {
+	if err := json.Unmarshal([]byte(lines[0]), &rawName); err != nil {
 		return "", errors.New("invalid container name in health inspect output")
 	}
 	actualName := strings.TrimPrefix(rawName, "/")
@@ -201,7 +196,7 @@ func parseContainerHealthInspect(out, expectedName string) (string, error) {
 	}
 
 	var state containerInspectState
-	if err := decodeSingleJSON(stateBytes, &state); err != nil {
+	if err := json.Unmarshal(stateBytes, &state); err != nil {
 		return "", errors.New("invalid container state JSON in health inspect output")
 	}
 
@@ -255,7 +250,7 @@ func parseHealthField(raw json.RawMessage) (string, bool, error) {
 	}
 
 	var payload containerHealthPayload
-	if err := decodeSingleJSON(trimmed, &payload); err != nil {
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
 		return "", false, errors.New("invalid JSON object")
 	}
 	if payload.Status == nil {

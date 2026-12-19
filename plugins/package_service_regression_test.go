@@ -160,6 +160,7 @@ func testServiceQueries(t *testing.T, p plugin.Plugin) {
 }
 
 func TestQuerySessionFailureStopsPlugin(t *testing.T) {
+	t.Setenv("FLEETKITE_DATA_DIR", t.TempDir())
 	conn, commands := newMockSSHServer(t, func(string) (string, string, int) { return "", "", 0 })
 	if err := conn.GetClient().Close(); err != nil {
 		t.Fatal(err)
