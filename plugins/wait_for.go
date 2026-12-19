@@ -3,8 +3,8 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"github.com/ipadroid/fleetkite/pkg/util"
 	"io"
+	"math"
 	"net"
 	"os"
 	"regexp"
@@ -14,11 +14,31 @@ import (
 
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
+	"github.com/ipadroid/fleetkite/pkg/util"
 )
+
+const (
+	defaultWaitForTimeout = 300
+	defaultWaitForDelay   = 0
+	maxWaitForSeconds     = min(int64(math.MaxInt), int64(math.MaxInt64/time.Second))
+)
+
+var _ plugin.RenderedValidator = (*WaitForPlugin)(nil)
 
 // WaitForPlugin implements the wait_for functionality
 // Compatible with Ansible's wait_for module
 type WaitForPlugin struct{}
+
+type waitForOptions struct {
+	port      int
+	path      string
+	host      string
+	timeout   int
+	delay     int
+	state     string
+	searchRE  *regexp.Regexp
+	excludeRE *regexp.Regexp
+}
 
 func init() {
 	plugin.Register(&WaitForPlugin{})
@@ -29,90 +49,151 @@ func (p *WaitForPlugin) Name() string {
 }
 
 func (p *WaitForPlugin) Validate(args map[string]interface{}) error {
-	// At least one of port, path, or host should be specified
-	port, _ := config.GetIntArg(args, "port", 0)
-	path, _ := config.GetStringArg(args, "path", "")
-	host, _ := config.GetStringArg(args, "host", "")
+	_, err := parseWaitForOptions(args, true)
+	return err
+}
 
-	if port == 0 && path == "" && host == "" {
-		return fmt.Errorf("wait_for requires at least one of: port, path, or host")
+// ValidateRendered 严格校验模板渲染后的 wait_for 参数，拒绝未渲染模板与非法值。
+func (p *WaitForPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseWaitForOptions(args, false)
+	return err
+}
+
+// parseWaitForOptions 统一解析并校验 wait_for 的全部消费字段；仅在 Validate 阶段允许模板占位。
+// 所有错误信息仅描述字段与约束，不回显原始参数值。
+func parseWaitForOptions(args map[string]any, allowTemplates bool) (waitForOptions, error) {
+	opts := waitForOptions{
+		timeout: defaultWaitForTimeout,
+		delay:   defaultWaitForDelay,
+		state:   "started",
+	}
+	var err error
+
+	if opts.path, err = config.GetStringArg(args, "path", ""); err != nil {
+		return waitForOptions{}, err
+	}
+	if opts.host, err = config.GetStringArg(args, "host", ""); err != nil {
+		return waitForOptions{}, err
 	}
 
-	// Validate timeout
-	timeout, _ := config.GetIntArg(args, "timeout", 300)
-	if timeout < 0 {
-		return fmt.Errorf("timeout must be non-negative")
+	rawPort, portSet := args["port"]
+	if portSet {
+		if v, ok := rawPort.(string); ok && allowTemplates && strings.Contains(v, "{{") {
+			// 静态校验阶段放行模板端口
+		} else {
+			port, ok := unsignedDecimal(rawPort)
+			if !ok || port < 1 || port > 65535 {
+				return waitForOptions{}, fmt.Errorf("argument 'port' must be an integer between 1 and 65535")
+			}
+			opts.port = int(port)
+		}
 	}
 
-	return nil
+	if !portSet && opts.path == "" && opts.host == "" {
+		return waitForOptions{}, fmt.Errorf("wait_for requires at least one of: port, path, or host")
+	}
+
+	if opts.timeout, err = parseWaitForSeconds(args, "timeout", defaultWaitForTimeout, allowTemplates); err != nil {
+		return waitForOptions{}, err
+	}
+	if opts.delay, err = parseWaitForSeconds(args, "delay", defaultWaitForDelay, allowTemplates); err != nil {
+		return waitForOptions{}, err
+	}
+
+	if opts.state, err = config.GetStringArg(args, "state", "started"); err != nil {
+		return waitForOptions{}, err
+	}
+	if !allowTemplates || !strings.Contains(opts.state, "{{") {
+		switch opts.state {
+		case "started", "stopped", "present", "absent":
+		default:
+			return waitForOptions{}, fmt.Errorf("argument 'state' must be one of: started, stopped, present, absent")
+		}
+	}
+
+	if opts.searchRE, err = parseWaitForRegex(args, "search_regex", allowTemplates); err != nil {
+		return waitForOptions{}, err
+	}
+	if opts.excludeRE, err = parseWaitForRegex(args, "exclude_regex", allowTemplates); err != nil {
+		return waitForOptions{}, err
+	}
+
+	return opts, nil
+}
+
+func parseWaitForSeconds(args map[string]any, key string, fallback int, allowTemplates bool) (int, error) {
+	raw, exists := args[key]
+	if !exists {
+		return fallback, nil
+	}
+	if v, ok := raw.(string); ok && allowTemplates && strings.Contains(v, "{{") {
+		return fallback, nil
+	}
+	seconds, ok := unsignedDecimal(raw)
+	if !ok || seconds > uint64(maxWaitForSeconds) {
+		return 0, fmt.Errorf("argument '%s' must be a non-negative integer within duration limits", key)
+	}
+	return int(seconds), nil
+}
+
+func parseWaitForRegex(args map[string]any, key string, allowTemplates bool) (*regexp.Regexp, error) {
+	pattern, err := config.GetStringArg(args, key, "")
+	if err != nil {
+		return nil, err
+	}
+	if pattern == "" || (allowTemplates && strings.Contains(pattern, "{{")) {
+		return nil, nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		// regexp.Compile 的错误文本会回显原始表达式，此处返回不含原值的错误。
+		return nil, fmt.Errorf("argument '%s' is not a valid regular expression", key)
+	}
+	return re, nil
 }
 
 func (p *WaitForPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	if err := p.Validate(args); err != nil {
+	opts, err := parseWaitForOptions(args, false)
+	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, err
 	}
-	port, _ := config.GetIntArg(args, "port", 0)
-	file, _ := config.GetStringArg(args, "path", "")
-	host, _ := config.GetStringArg(args, "host", "")
-	seconds, _ := config.GetIntArg(args, "timeout", 300)
-	delay, _ := config.GetIntArg(args, "delay", 0)
-	state, _ := config.GetStringArg(args, "state", "started")
-	search, _ := config.GetStringArg(args, "search_regex", "")
-	exclude, _ := config.GetStringArg(args, "exclude_regex", "")
-	if state != "started" && state != "stopped" && state != "present" && state != "absent" {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("invalid wait_for state %q", state)
-	}
-	if port < 0 || port > 65535 {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("invalid port")
-	}
-	var searchRE, excludeRE *regexp.Regexp
-	var err error
-	if search != "" {
-		searchRE, err = regexp.Compile(search)
-		if err != nil {
+	if opts.delay > 0 {
+		if err = waitForDelay(ctx, time.Duration(opts.delay)*time.Second); err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, err
 		}
 	}
-	if exclude != "" {
-		excludeRE, err = regexp.Compile(exclude)
-		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
-		}
-	}
-	if err = waitForDelay(ctx, time.Duration(delay)*time.Second); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
-	}
-	if seconds > 0 {
+	if opts.timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(opts.timeout)*time.Second)
 		defer cancel()
 	}
+	host := opts.host
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	wantAbsent := state == "absent" || state == "stopped"
+	wantAbsent := opts.state == "absent" || opts.state == "stopped"
 	for {
 		if ctx.Err() != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("wait_for condition not met: %w", ctx.Err())
 		}
 		satisfied := false
-		if file != "" {
-			present, content, err := waitForFile(ctx, conn, file, searchRE != nil || excludeRE != nil)
+		if opts.path != "" {
+			present, content, err := waitForFile(ctx, conn, opts.path, opts.searchRE != nil || opts.excludeRE != nil)
 			if err != nil {
 				return plugin.Result{Status: plugin.StatusFailed}, err
 			}
 			satisfied = (wantAbsent && !present) || (!wantAbsent && present)
 			if satisfied && !wantAbsent {
-				if searchRE != nil {
-					satisfied = searchRE.MatchString(content)
+				if opts.searchRE != nil {
+					satisfied = opts.searchRE.MatchString(content)
 				}
-				if excludeRE != nil && excludeRE.MatchString(content) {
+				if opts.excludeRE != nil && opts.excludeRE.MatchString(content) {
 					satisfied = false
 				}
 			}
 		} else {
-			ports := []int{port}
-			if port == 0 {
+			ports := []int{opts.port}
+			if opts.port == 0 {
 				ports = []int{22, 80, 443}
 			}
 			reachable := false
@@ -138,7 +219,7 @@ func (p *WaitForPlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 		if satisfied {
 			return plugin.Result{Status: plugin.StatusOk, Msg: "wait_for condition satisfied"}, nil
 		}
-		if seconds == 0 {
+		if opts.timeout == 0 {
 			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("wait_for condition not met")
 		}
 		if err := waitForDelay(ctx, 250*time.Millisecond); err != nil {
