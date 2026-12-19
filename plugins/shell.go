@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,9 +15,20 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+const defaultShellEndPrompt = "[#$]\\s*$"
+
 type ShellPlugin struct{}
 
-var _ plugin.WriteAwarePlugin = (*ShellPlugin)(nil)
+var (
+	_ plugin.WriteAwarePlugin  = (*ShellPlugin)(nil)
+	_ plugin.RenderedValidator = (*ShellPlugin)(nil)
+)
+
+type shellOptions struct {
+	command     string
+	expectPairs []plugin.ExpectPair
+	endPrompt   string
+}
 
 // splitLines splits stdout into lines, removing empty trailing lines
 func splitLines(stdout string) []interface{} {
@@ -56,15 +68,116 @@ func (p *ShellPlugin) Name() string {
 	return "shell"
 }
 
-func (p *ShellPlugin) Validate(args map[string]interface{}) error {
+// parseShellOptions 统一解析并校验 shell 的全部消费字段；仅在 Validate 阶段允许未渲染的正则模板占位。
+// 所有错误信息仅包含字段名与索引，不回显具体参数值。
+func parseShellOptions(args map[string]any, allowTemplates bool) (shellOptions, error) {
 	command, err := config.GetStringArg(args, "command", "")
 	if err != nil {
-		return err
+		return shellOptions{}, err
 	}
-	if command == "" {
-		return fmt.Errorf("command is required")
+	if strings.TrimSpace(command) == "" {
+		return shellOptions{}, fmt.Errorf("command is required")
 	}
-	return nil
+
+	expectPairs, err := parseShellExpectPairs(args, allowTemplates)
+	if err != nil {
+		return shellOptions{}, err
+	}
+
+	endPrompt, err := config.GetStringArg(args, "end_prompt", defaultShellEndPrompt)
+	if err != nil {
+		return shellOptions{}, err
+	}
+	if endPrompt != "" && (!allowTemplates || !strings.Contains(endPrompt, "{{")) {
+		if _, err := regexp.Compile(endPrompt); err != nil {
+			return shellOptions{}, fmt.Errorf("argument 'end_prompt' must be a valid regex")
+		}
+	}
+
+	return shellOptions{
+		command:     command,
+		expectPairs: expectPairs,
+		endPrompt:   endPrompt,
+	}, nil
+}
+
+func parseShellExpectPairs(args map[string]any, allowTemplates bool) ([]plugin.ExpectPair, error) {
+	raw, exists := args["expect_pairs"]
+	if !exists {
+		return nil, nil
+	}
+
+	var items []map[string]any
+	switch v := raw.(type) {
+	case []any:
+		if v == nil {
+			return nil, fmt.Errorf("argument 'expect_pairs' must be a slice of maps")
+		}
+		items = make([]map[string]any, len(v))
+		for i, elem := range v {
+			m, ok := elem.(map[string]any)
+			if !ok || m == nil {
+				return nil, fmt.Errorf("argument 'expect_pairs' contains non-map element at index %d", i)
+			}
+			items[i] = m
+		}
+	case []map[string]any:
+		if v == nil {
+			return nil, fmt.Errorf("argument 'expect_pairs' must be a slice of maps")
+		}
+		items = make([]map[string]any, len(v))
+		for i, m := range v {
+			if m == nil {
+				return nil, fmt.Errorf("argument 'expect_pairs' contains non-map element at index %d", i)
+			}
+			items[i] = m
+		}
+	default:
+		return nil, fmt.Errorf("argument 'expect_pairs' must be a slice of maps")
+	}
+
+	pairs := make([]plugin.ExpectPair, 0, len(items))
+	for i, m := range items {
+		rawPrompt, ok := m["prompt"]
+		if !ok {
+			return nil, fmt.Errorf("argument 'expect_pairs[%d].prompt' is required", i)
+		}
+		prompt, ok := rawPrompt.(string)
+		if !ok {
+			return nil, fmt.Errorf("argument 'expect_pairs[%d].prompt' must be a string", i)
+		}
+		if !allowTemplates || !strings.Contains(prompt, "{{") {
+			if _, err := regexp.Compile(prompt); err != nil {
+				return nil, fmt.Errorf("argument 'expect_pairs[%d].prompt' must be a valid regex", i)
+			}
+		}
+
+		rawAnswer, ok := m["answer"]
+		if !ok {
+			return nil, fmt.Errorf("argument 'expect_pairs[%d].answer' is required", i)
+		}
+		answer, ok := rawAnswer.(string)
+		if !ok {
+			return nil, fmt.Errorf("argument 'expect_pairs[%d].answer' must be a string", i)
+		}
+
+		pairs = append(pairs, plugin.ExpectPair{
+			Prompt: prompt,
+			Answer: answer,
+		})
+	}
+	return pairs, nil
+}
+
+func (p *ShellPlugin) Validate(args map[string]interface{}) error {
+	_, err := parseShellOptions(args, true)
+	return err
+}
+
+// ValidateRendered 严格校验模板渲染后的 shell 参数，拒绝未渲染的正则模板占位与非法值。
+func (p *ShellPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseShellOptions(args, false)
+	return err
 }
 
 func (p *ShellPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -81,22 +194,14 @@ func (p *ShellPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.S
 		res, err := shellOutput(nil, err)
 		return res, writes, err
 	}
-	command, _ := config.GetStringArg(args, "command", "")
 
-	expectPairsData, _ := config.GetMapSliceArg(args, "expect_pairs")
-
-	// Parse expect pairs
-	var expectPairs []plugin.ExpectPair
-	for _, pairData := range expectPairsData {
-		prompt, _ := config.GetStringArg(pairData, "prompt", "")
-		answer, _ := config.GetStringArg(pairData, "answer", "")
-		expectPairs = append(expectPairs, plugin.ExpectPair{
-			Prompt: prompt,
-			Answer: answer,
-		})
+	opts, err := parseShellOptions(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-
-	endPrompt, _ := config.GetStringArg(args, "end_prompt", "[#$]\\s*$")
+	command := opts.command
+	expectPairs := opts.expectPairs
+	endPrompt := opts.endPrompt
 
 	become := plugin.GetBecomeConfigFromArgs(args)
 	passwordSu := become.Enabled && become.Method == "su" && become.Password != ""
