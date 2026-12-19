@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -35,7 +36,8 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 			return result, ctx.Err()
 		}
 		if err != nil {
-			if ctx.Err() != nil || n == retries {
+			var condErr *conditionEvalError
+			if ctx.Err() != nil || errors.As(err, &condErr) || n == retries {
 				return result, err
 			}
 			log.Warnf("  Task '%s' failed (attempt %d/%d), retrying in %d seconds...", task.Name, n, retries, delay)
@@ -48,7 +50,13 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 			}
 			met, err := evaluateUntil(task, vs, *result)
 			if err != nil {
-				return result, fmt.Errorf("until: %w", err)
+				condErr := &conditionEvalError{kind: "until", err: err}
+				result.Status = plugin.StatusFailed
+				result.Msg = log.Redact(condErr.Error())
+				if task.Register != "" {
+					vs.Set(task.Register, resultVariables(*result))
+				}
+				return result, condErr
 			}
 			if met {
 				log.Debugf("  Task '%s': until condition met, task succeeded", task.Name)
