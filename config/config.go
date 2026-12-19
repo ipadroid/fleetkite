@@ -539,13 +539,6 @@ func parseTask(data map[string]interface{}) Task {
 	if v, ok := data["loop"]; ok {
 		task.Loop = v
 	}
-	if v, ok := data["ignore_errors"].(bool); ok {
-		task.IgnoreErrors = v
-		task.ignoreErrorsSet = true
-	}
-	if raw, ok := data["timeout"]; ok {
-		task.Timeout, task.invalidTimeout = parseTaskTimeout(raw)
-	}
 	if v, ok := data["register"].(string); ok {
 		task.Register = v
 	}
@@ -563,12 +556,6 @@ func parseTask(data map[string]interface{}) Task {
 	}
 	if v, ok := data["until"].(string); ok {
 		task.Until = v
-	}
-	if v, ok := data["retries"].(int); ok {
-		task.Retries = v
-	}
-	if v, ok := data["delay"].(int); ok {
-		task.Delay = v
 	}
 	if v, ok := data["delegate_to"].(string); ok {
 		task.DelegateTo = v

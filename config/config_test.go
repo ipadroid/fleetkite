@@ -68,6 +68,10 @@ func TestTaskExecutionControlValidation(t *testing.T) {
 		{"type: shell, run_once: 1", "run_once"},
 		{"type: shell, async: '1'", "async"},
 		{"type: shell, poll: 1.0", "poll"},
+		{"type: shell, ignore_errors: 'false'", "ignore_errors"},
+		{"type: shell, retries: 1.5", "retries"},
+		{"type: shell, delay: '2'", "delay"},
+		{"type: shell, delay: 9223372037", "delay"},
 		{"type: shell, async: -1", "async"},
 		{"type: shell, poll: -1", "poll"},
 		{"type: shell, async: 9223372037", "async"},
@@ -122,7 +126,7 @@ func TestStaticRoleRejectsCoercedTaskControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	playbook := "servers: [{ip: localhost}]\nplays: [{hosts: all, roles: [example]}]\n"
-	for _, field := range []string{"no_log: null", "async: 1.5"} {
+	for _, field := range []string{"no_log: null", "async: 1.5", "timeout: null", "ignore_errors: null", "delay: 1.5", "retries: null"} {
 		t.Run(field, func(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(tasksDir, "main.yml"), []byte("- {name: role step, type: shell, "+field+"}\n"), 0600); err != nil {
 				t.Fatal(err)
@@ -584,5 +588,36 @@ tasks:
 	skipTags := TaskTags{Skip: []string{"web"}}
 	if skipTags.Visit(Task{Type: "include_role", Tags: []string{"web"}, Args: map[string]any{"name": "common"}}) {
 		t.Fatal("expected skipped include_role not to be visited")
+	}
+}
+
+func TestStaticRoleControlInheritance(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "roles", "example", "tasks")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.yml"), []byte(`
+- ignore_errors: true
+  block:
+    - {type: debug, timeout: 2, ignore_errors: false}
+    - {type: debug, timeout: 25ms}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigWithBase("servers: [{ip: localhost}]\nplays: [{hosts: all, roles: [example]}]\n", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := cfg.Plays[0].Tasks[0]
+	if len(parent.Block) != 2 {
+		t.Fatalf("expected two children, got %d", len(parent.Block))
+	}
+	for i, child := range parent.Block {
+		child.InheritIgnoreErrors(parent)
+		want := []time.Duration{2 * time.Second, 25 * time.Millisecond}[i]
+		if child.IgnoreErrors != (i == 1) || child.ActionTimeout() != want {
+			t.Errorf("child %d: ignore_errors=%t timeout=%q", i, child.IgnoreErrors, child.Timeout)
+		}
 	}
 }

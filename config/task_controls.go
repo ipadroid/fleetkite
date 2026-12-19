@@ -9,7 +9,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var strictTaskControls = [...]string{"no_log", "become", "run_once", "async", "poll"}
+var strictTaskControls = [...]string{
+	"no_log", "become", "run_once", "async", "poll",
+	"ignore_errors", "timeout", "retries", "delay",
+}
 
 // UnmarshalYAML preserves typed task decoding for static roles while checking
 // controls that YAML would otherwise coerce or silently treat as absent.
@@ -44,6 +47,12 @@ func (task *Task) readExecutionControls(data map[string]any) {
 	task.RunOnce, _ = readTaskControl[bool](task, data, "run_once")
 	task.Async, _ = readTaskControl[int](task, data, "async")
 	task.Poll, _ = readTaskControl[int](task, data, "poll")
+	task.IgnoreErrors, task.ignoreErrorsSet = readTaskControl[bool](task, data, "ignore_errors")
+	task.Retries, _ = readTaskControl[int](task, data, "retries")
+	task.Delay, _ = readTaskControl[int](task, data, "delay")
+	if raw, ok := data["timeout"]; ok {
+		task.Timeout, task.invalidTimeout = parseTaskTimeout(raw)
+	}
 }
 
 func readTaskControl[T bool | int](task *Task, data map[string]any, key string) (T, bool) {
@@ -105,6 +114,10 @@ func (task Task) validateExecutionControls() error {
 		return fmt.Errorf("task %q: loop is not supported on a block", task.Name)
 	}
 	const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
+	// Non-positive retry delays retain the existing five-second default.
+	if int64(task.Delay) > maxDurationSeconds {
+		return fmt.Errorf("task %q: delay exceeds the supported duration range", task.Name)
+	}
 	if task.Async < 0 || int64(task.Async) > maxDurationSeconds {
 		return fmt.Errorf("task %q: async must be non-negative seconds within the supported duration range", task.Name)
 	}
