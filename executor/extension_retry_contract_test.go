@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,25 +20,23 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 )
 
-// newExtensionScriptError 通过真实 Goja 外置插件运行一次抛出异常的脚本，
-// 返回未导出字段构成的 *extension.ScriptError。调用方需在 synctest.Test 之外执行。
-func newExtensionScriptError(t *testing.T, msg string) error {
+func retryPlugin(t *testing.T, url string) *extension.PluginResolver {
 	t.Helper()
-
 	dir := t.TempDir()
-	const manifest = `apiVersion: fleetkite.io/v1
+	const manifest = `apiVersion: fleetkite.io/v1.5
 kind: Plugin
 id: demo/retry-err
 version: 1.0.0
 title: Retry Error Fixture
 description: Produce a real extension.ScriptError for retry contract tests
 runtime: {type: goja, entry: index.js}
-permissions: []
+permissions: [http.request]
 argsSchema: {type: object, additionalProperties: false, properties: {msg: {type: string}}}
 examples: [{name: Example, args: {}}]
 `
 	const script = `module.exports = (h, a) => {
-	throw new Error(a.msg);
+	if (!a.msg) h.http.request("notify", {test: true});
+ throw new Error(a.msg || "post succeeded but plugin failed");
 };`
 	for name, data := range map[string]string{"manifest.yaml": manifest, "index.js": script} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
@@ -48,16 +49,20 @@ examples: [{name: Example, args: {}}]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Approve(bundle, nil); err != nil {
+	if err := store.ApproveWithScopes(bundle, extension.ApprovalScopes{HTTPEndpoints: map[string]extension.HTTPEndpoint{"notify": {Method: "POST", URL: url}}}); err != nil {
 		t.Fatal(err)
 	}
-	resolver := store.NewResolver(extension.ProjectLock{
+	return store.NewResolver(extension.ProjectLock{
 		Version: 1,
 		Plugins: map[string]extension.Pin{
 			"demo/retry-err": {Version: bundle.Manifest.Version, Digest: bundle.Digest},
 		},
 	}, true)
-	selected, err := resolver.Resolve("demo/retry-err")
+}
+
+func newExtensionScriptError(t *testing.T, msg string) error {
+	t.Helper()
+	selected, err := retryPlugin(t, "http://127.0.0.1/unused").Resolve("demo/retry-err")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,206 +79,93 @@ examples: [{name: Example, args: {}}]
 	return execErr
 }
 
-// TestExtensionRetryContract 锁定外置插件在重试循环（until/retries）中的契约：
-//   - 一旦发生 host.operation(OperationApplied) 写入，后续无论 worker 丢回执、
-//     子 context deadline 超时还是无条件覆盖的脚本报错，都必须只尝试一次并保留写入警告/失败；
-//   - 未发生写入的普通错误、仅 check mode 下的 OperationWouldChange 错误，
-//     以及正常成功但 until 尚未满足的情况，仍须按配置继续重试。
 func TestExtensionRetryContract(t *testing.T) {
 	scriptErr := newExtensionScriptError(t, "script failed after apply")
-
-	t.Run("applied_then_worker_lost_receipt", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
-			vs := plugin.NewVariableStore()
-			task := config.Task{
-				Name:    "ext-write-lost-receipt",
-				Type:    "demo/write",
-				Until:   "false",
-				Retries: 3,
-				Delay:   1,
-			}
-
-			calls := 0
-			result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
-				calls++
-				host := &extensionHost{}
-				host.operation("fs.write", extension.OperationApplied, "")
-				action := tr.extensionResult(task.Type, extension.APIVersion, host, extension.Output{}, errors.New("worker exited without response"))
-				return tr.evaluateAttempt(task, vs, action, true)
+	lost := errors.New("worker exited without response")
+	deadline := fmt.Errorf("plugin invocation timed out: %w", context.DeadlineExceeded)
+	for _, tc := range []struct {
+		name      string
+		operation extension.OperationStatus
+		cause     error
+		attempts  int
+	}{
+		{"applied_then_worker_lost_receipt", extension.OperationApplied, lost, 1},
+		{"applied_then_subcontext_deadline", extension.OperationApplied, deadline, 1},
+		{"applied_then_script_error", extension.OperationApplied, scriptErr, 1},
+		{"no_write_plain_error_retries", extension.OperationUnchanged, lost, 3},
+		{"check_mode_would_change_error_retries", extension.OperationWouldChange, lost, 3},
+		{"success_until_not_met_retries", extension.OperationUnchanged, nil, 3},
+		{"successful_write_with_explicit_polling", extension.OperationApplied, nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+				tr.checkMode = tc.operation == extension.OperationWouldChange
+				vs := plugin.NewVariableStore()
+				task := config.Task{Type: "demo/write", Register: "res", Until: "false", Retries: 3, Delay: 1}
+				calls, start := 0, time.Now()
+				result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
+					calls++
+					host := &extensionHost{check: tr.checkMode}
+					host.operation("fs.write", tc.operation, "")
+					action := tr.extensionResult(task.Type, extension.APIVersion, host, extension.Output{}, tc.cause)
+					return tr.evaluateAttempt(task, vs, action, true)
+				})
+				if calls != tc.attempts || time.Since(start) != time.Duration(tc.attempts-1)*time.Second || err == nil || result == nil || result.Status != plugin.StatusFailed || vs.Get("res.status") != plugin.StatusFailed {
+					t.Fatalf("calls=%d elapsed=%s result=%+v err=%v", calls, time.Since(start), result, err)
+				}
+				var stopped *extensionWriteError
+				if errors.As(err, &stopped) != (tc.attempts == 1) || strings.Contains(result.Msg, "changes were applied") != (tc.attempts == 1) {
+					t.Fatalf("wrong write disposition: %+v %v", result, err)
+				}
+				if tc.cause == deadline && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatal("lost deadline identity")
+				}
+				if tc.cause == scriptErr && !strings.Contains(result.Msg, "script failed after apply") {
+					t.Fatal("lost script error")
+				}
+				if tc.cause == nil && !strings.Contains(result.Msg, "until condition not met") {
+					t.Fatal("lost exhaustion reason")
+				}
 			})
+		})
+	}
+}
 
-			if calls != 1 {
-				t.Fatalf("expected 1 attempt after OperationApplied + lost receipt, got %d (err=%v)", calls, err)
+// Exercise the real Goja bridge, approved host operation and outer retry
+// loop. Count POSTs at the receiver, independent of executor bookkeeping.
+func TestExtensionPostStopsAfterWriteFailure(t *testing.T) {
+	for _, drop := range []bool{true, false} {
+		t.Run(fmt.Sprintf("drop_reply=%t", drop), func(t *testing.T) {
+			var posts atomic.Int32
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("unexpected %s", r.Method)
+				}
+				posts.Add(1)
+				if drop {
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			defer endpoint.Close()
+			server, global, _ := reviewSSH(t, false)
+			tr := NewTaskRunner(&config.Config{Global: global}, 5*time.Second, logger.NewDiscardLogger(), 1, nil)
+			tr.extensions = retryPlugin(t, endpoint.URL)
+			tr.connPool = NewSSHConnectionPool(PoolConfig{MaxPoolSize: 1})
+			defer tr.connPool.CloseAll()
+			vs := plugin.NewVariableStore()
+			task := config.Task{Type: "demo/retry-err", Args: map[string]any{}, Register: "res", Until: "false", Retries: 3, Delay: 1, IgnoreErrors: true, FailedWhen: "false"}
+			ctx := context.WithValue(t.Context(), managedTransportKey{}, true)
+			result, err := tr.executeTaskContext(ctx, nil, server, task, vs, nil)
+			warning := "changes were applied"
+			if drop {
+				warning = "write outcome is unknown"
 			}
-			if err == nil || !strings.Contains(err.Error(), "changes were applied before the error") {
-				t.Fatalf("expected applied-state warning in error, got %v", err)
-			}
-			if result == nil || result.Status != plugin.StatusFailed || !strings.Contains(result.Msg, "changes were applied before the error") {
-				t.Fatalf("expected failed result preserving applied-state warning, got %+v", result)
+			var stopped *extensionWriteError
+			if !errors.As(err, &stopped) || posts.Load() != 1 || result == nil || !strings.Contains(result.Msg, warning) || vs.Get("res.status") != plugin.StatusFailed || vs.Get("res.msg") != result.Msg {
+				t.Fatalf("posts=%d result=%+v err=%v register=%v", posts.Load(), result, err, vs.Get("res"))
 			}
 		})
-	})
-
-	t.Run("applied_then_subcontext_deadline", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
-			vs := plugin.NewVariableStore()
-			task := config.Task{
-				Name:    "ext-write-subcontext-deadline",
-				Type:    "demo/write",
-				Until:   "false",
-				Retries: 3,
-				Delay:   1,
-			}
-
-			calls := 0
-			// 父 context 未取消，模拟单次调用的子 context 超时返回 DeadlineExceeded。
-			result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
-				calls++
-				host := &extensionHost{}
-				host.operation("fs.write", extension.OperationApplied, "")
-				subErr := fmt.Errorf("plugin invocation timed out: %w", context.DeadlineExceeded)
-				action := tr.extensionResult(task.Type, extension.APIVersion, host, extension.Output{}, subErr)
-				return tr.evaluateAttempt(task, vs, action, true)
-			})
-
-			if calls != 1 {
-				t.Fatalf("expected 1 attempt after OperationApplied + sub-context deadline, got %d (err=%v)", calls, err)
-			}
-			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "changes were applied before the error") {
-				t.Fatalf("expected DeadlineExceeded with applied-state warning, got %v", err)
-			}
-			if result == nil || result.Status != plugin.StatusFailed || !strings.Contains(result.Msg, "changes were applied before the error") {
-				t.Fatalf("expected failed result preserving applied-state warning, got %+v", result)
-			}
-		})
-	})
-
-	t.Run("applied_then_script_error", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
-			vs := plugin.NewVariableStore()
-			task := config.Task{
-				Name:    "ext-write-script-error",
-				Type:    "demo/write",
-				Until:   "false",
-				Retries: 3,
-				Delay:   1,
-			}
-
-			calls := 0
-			result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
-				calls++
-				host := &extensionHost{}
-				host.operation("fs.write", extension.OperationApplied, "")
-				action := tr.extensionResult(task.Type, extension.APIVersion, host, extension.Output{}, scriptErr)
-				return tr.evaluateAttempt(task, vs, action, true)
-			})
-
-			if calls != 1 {
-				t.Fatalf("expected 1 attempt after OperationApplied + script error, got %d (err=%v)", calls, err)
-			}
-			if err == nil {
-				t.Fatalf("expected failure after applied script error, got nil")
-			}
-			if result == nil || result.Status != plugin.StatusFailed || !strings.Contains(result.Msg, "changes were applied before the error") || !strings.Contains(result.Msg, "script failed after apply") {
-				t.Fatalf("expected failed result preserving script error and applied-state warning, got %+v", result)
-			}
-		})
-	})
-
-	t.Run("no_write_plain_error_retries", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
-			vs := plugin.NewVariableStore()
-			task := config.Task{
-				Name:    "ext-probe-plain-error",
-				Type:    "demo/probe",
-				Until:   "false",
-				Retries: 3,
-				Delay:   1,
-			}
-
-			start := time.Now()
-			calls := 0
-			result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
-				calls++
-				host := &extensionHost{}
-				action := tr.extensionResult(task.Type, extension.APIVersion, host, extension.Output{}, errors.New("temporary transport failure"))
-				return tr.evaluateAttempt(task, vs, action, true)
-			})
-
-			if calls != 3 || time.Since(start) != 2*time.Second {
-				t.Fatalf("expected 3 attempts over 2s for plain error without writes, got calls=%d elapsed=%s err=%v", calls, time.Since(start), err)
-			}
-			if err == nil || result == nil || result.Status != plugin.StatusFailed || strings.Contains(result.Msg, "changes were applied") {
-				t.Fatalf("expected failed result without applied-state warning, got result=%+v err=%v", result, err)
-			}
-		})
-	})
-
-	t.Run("check_mode_would_change_error_retries", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
-			tr.checkMode = true
-			vs := plugin.NewVariableStore()
-			task := config.Task{
-				Name:    "ext-check-would-change",
-				Type:    "demo/check",
-				Until:   "false",
-				Retries: 3,
-				Delay:   1,
-			}
-
-			start := time.Now()
-			calls := 0
-			result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
-				calls++
-				host := &extensionHost{check: true}
-				host.operation("fs.write", extension.OperationWouldChange, "")
-				action := tr.extensionResult(task.Type, extension.APIVersion, host, extension.Output{}, errors.New("temporary check failure"))
-				return tr.evaluateAttempt(task, vs, action, true)
-			})
-
-			if calls != 3 || time.Since(start) != 2*time.Second {
-				t.Fatalf("expected 3 attempts over 2s for check mode WouldChange error, got calls=%d elapsed=%s err=%v", calls, time.Since(start), err)
-			}
-			if err == nil || result == nil || result.Status != plugin.StatusFailed || strings.Contains(result.Msg, "changes were applied") {
-				t.Fatalf("expected failed result without applied-state warning, got result=%+v err=%v", result, err)
-			}
-		})
-	})
-
-	t.Run("success_until_not_met_retries", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
-			vs := plugin.NewVariableStore()
-			task := config.Task{
-				Name:    "ext-wait-until-not-met",
-				Type:    "demo/wait",
-				Until:   "result.ready == true",
-				Retries: 3,
-				Delay:   1,
-			}
-
-			start := time.Now()
-			calls := 0
-			result, err := runAttempts(t.Context(), task, vs, tr.logger, func() (*plugin.Result, error) {
-				calls++
-				host := &extensionHost{}
-				host.operation("service.status", extension.OperationUnchanged, "")
-				out := extension.Output{Message: "pending", Data: map[string]any{"ready": false}}
-				action := tr.extensionResult(task.Type, extension.APIVersion, host, out, nil)
-				return tr.evaluateAttempt(task, vs, action, true)
-			})
-
-			if calls != 3 || time.Since(start) != 2*time.Second {
-				t.Fatalf("expected 3 attempts over 2s when until is not met, got calls=%d elapsed=%s err=%v", calls, time.Since(start), err)
-			}
-			if err == nil || result == nil || result.Status != plugin.StatusFailed || !strings.Contains(result.Msg, "until condition not met") {
-				t.Fatalf("expected until exhaustion failure, got result=%+v err=%v", result, err)
-			}
-		})
-	})
+	}
 }
