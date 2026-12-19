@@ -24,29 +24,68 @@ func (p *StatPlugin) Name() string {
 	return "stat"
 }
 
-func (p *StatPlugin) Validate(args map[string]interface{}) error {
-	path, _ := config.GetStringArg(args, "path", "")
-	if path == "" {
-		return fmt.Errorf("stat requires 'path' parameter")
+type statOptions struct {
+	path        string
+	getChecksum bool
+	getMd5      bool
+	follow      bool
+}
+
+// parseStatOptions 统一校验并解析 stat 参数；仅在 Validate 阶段允许未渲染的布尔模板。
+// 错误信息仅包含字段名，避免泄露原始参数值。
+func parseStatOptions(args map[string]any, allowTemplates bool) (statOptions, error) {
+	var opts statOptions
+	var err error
+
+	if opts.path, err = config.GetStringArg(args, "path", ""); err != nil {
+		return statOptions{}, err
+	}
+	if opts.path == "" {
+		return statOptions{}, fmt.Errorf("stat requires 'path' parameter")
 	}
 
 	// Path should be absolute for remote operations (allow variables)
-	if !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "~") && !strings.Contains(path, "{{") && !strings.Contains(path, "${") {
-		return fmt.Errorf("path should be absolute, got: %s", path)
+	if !filepath.IsAbs(opts.path) && !strings.HasPrefix(opts.path, "/") && !strings.HasPrefix(opts.path, "~") && !strings.Contains(opts.path, "{{") && !strings.Contains(opts.path, "${") {
+		return statOptions{}, fmt.Errorf("argument 'path' must be absolute")
 	}
 
-	return nil
+	if opts.getChecksum, err = parseBoolOption(args, "get_checksum", allowTemplates); err != nil {
+		return statOptions{}, err
+	}
+	if opts.getMd5, err = parseBoolOption(args, "get_md5", allowTemplates); err != nil {
+		return statOptions{}, err
+	}
+	if opts.follow, err = parseBoolOption(args, "follow", allowTemplates); err != nil {
+		return statOptions{}, err
+	}
+
+	return opts, nil
+}
+
+func (p *StatPlugin) Validate(args map[string]interface{}) error {
+	_, err := parseStatOptions(args, true)
+	return err
+}
+
+// ValidateRendered 严格校验渲染后的 stat 参数，拒绝未解析的布尔模板。
+func (p *StatPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseStatOptions(args, false)
+	return err
 }
 
 func (p *StatPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	opts, err := parseStatOptions(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, err
+	}
+
 	// Get VariableStore from context
 	vs, _ := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
 
-	// Extract parameters
-	path, _ := config.GetStringArg(args, "path", "")
-	getChecksum, _ := config.GetBoolArg(args, "get_checksum", false)
-	getMd5, _ := config.GetBoolArg(args, "get_md5", false)
-	follow, _ := config.GetBoolArg(args, "follow", false)
+	path := opts.path
+	getChecksum := opts.getChecksum
+	getMd5 := opts.getMd5
+	follow := opts.follow
 
 	// Render path with variables
 	if vs != nil {
