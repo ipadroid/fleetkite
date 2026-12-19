@@ -3,7 +3,7 @@ import { useI18n } from '../../i18n';
 import { api, type Project, type TargetPreview } from '../../services/api';
 import type { ConfirmDialogProps } from '../common/ConfirmDialog';
 import { useToast } from '../common/Toast';
-import { pinsUsedInTasks, dumpPlaybookYaml, editablePlays, isMapping, parsePlaybookYaml, validateYaml, type ParsedPlaybook } from './playbookParser';
+import { pinsUsedInPlaybook, dumpPlaybookYaml, parsePlaybookYaml, validateYaml, type ParsedPlaybook } from './playbookParser';
 import { targetSourceLabels } from './ProjectTargetPicker';
 
 interface ProjectPlaybookOptions {
@@ -24,16 +24,6 @@ interface DraftUpdateOptions {
   checkInventorySource?: boolean;
   confirmMessage?: string;
   pins?: Record<string, string>;
-}
-
-function pinsUsedInPlaybook(raw: unknown, choices: Record<string, string>) {
-  const pins: Record<string, string> = {};
-  const scopes = [...editablePlays(raw)];
-  if (isMapping(raw) && Array.isArray(raw.plays)) scopes.push(raw);
-  for (const scope of scopes) {
-    Object.assign(pins, pinsUsedInTasks(scope.tasks, choices), pinsUsedInTasks(scope.handlers, choices));
-  }
-  return pins;
 }
 
 export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSaved }: ProjectPlaybookOptions) {
@@ -57,9 +47,15 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
 
   const draft = draftState?.projectId === projectId && draftState?.baseConfig === savedConfig ? draftState : undefined;
   const yamlDraft = draft?.content ?? savedConfig;
-  const isYamlDirty = yamlDraft !== savedConfig || Object.keys(draft?.pins ?? {}).length > 0;
+  useEffect(() => {
+    setDraft(previous => previous?.projectId === projectId ? previous : undefined);
+  }, [projectId]);
   const selectedPlayIndex = selection?.projectId === projectId ? selection?.index ?? 0 : 0;
   const playbookData = useMemo(() => parsePlaybookYaml(yamlDraft, selectedPlayIndex), [yamlDraft, selectedPlayIndex]);
+  // Keep candidate pins through incomplete YAML edits, but only offer versions still in use.
+  const draftPins = useMemo(() => pinsUsedInPlaybook(playbookData.rawObject, draft?.pins),
+    [playbookData.rawObject, draft?.pins]);
+  const isYamlDirty = yamlDraft !== savedConfig || Object.keys(draftPins).length > 0;
   const yamlValidation = useMemo(() => {
     if (!playbookData.parseError) return { valid: true };
     const syntax = validateYaml(yamlDraft);
@@ -140,8 +136,7 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
     setIsSavingYaml(true);
     try {
       const updated = { ...project, config: yamlDraft };
-      const pins = draft?.pins ? pinsUsedInPlaybook(playbookData.rawObject, draft.pins) : {};
-      if (Object.keys(pins).length) await api.projects.updateWithPluginPins(project.id, updated, pins);
+      if (Object.keys(draftPins).length) await api.projects.updateWithPluginPins(project.id, updated, draftPins);
       else await api.projects.update(project.id, updated);
       onSaved(project.id, yamlDraft);
       setDraft(undefined);
@@ -182,7 +177,7 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
 
   return {
     yamlDraft, yamlValidation, isYamlDirty, isSavingYaml, handleYamlChange, handleSaveYamlInline,
-    checkYamlDraft, formatYamlDraft, discardYamlDraft: () => setDraft(undefined), draftPins: draft?.pins,
+    checkYamlDraft, formatYamlDraft, discardYamlDraft: () => setDraft(undefined), draftPins,
     playbookData, playIndex, selectPlay, updatePlaybookDraft, previewResult, targetPreview, previewPlaybookData,
     refreshTargetPreview: () => setTargetPreviewRevision(previous => previous + 1),
   };

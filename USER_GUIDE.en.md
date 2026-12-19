@@ -135,6 +135,10 @@ Saving checks built-in arguments and task controls offline. For example, a stopp
 
 When choosing a different version before the first save, check both version numbers and the first eight characters of each SHA-256 digest in the confirmation dialog. Cancel to keep your current version and draft. Filling an example into an existing draft also asks for confirmation before replacing matching fields.
 
+In Plugin Manager, check the version and the first 12 characters of the SHA-256 digest before switching versions, revoking approval, unlinking a project, or uninstalling a package. Unlinking leaves task files unchanged. Remove or replace references before the next run.
+
+Switching to the terminal keeps your draft open. If you open a different project from the terminal or leave the editor for another page, choose Cancel or press Esc to keep unsaved changes. Deleting a host group or an unused SSH credential also requires confirmation.
+
 ![The playbook workbench shows the task list and the switch to YAML](website/public/images/docs/playbook-workbench.webp)
 
 ![The diff preview dialog with Check Mode and Diff Mode enabled and the target limited to staging](website/public/images/docs/diff-preview.webp)

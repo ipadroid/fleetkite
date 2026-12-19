@@ -4,7 +4,25 @@ import * as yaml from 'js-yaml';
 import { readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { selectedVersion, taskControlLabels, PLUGIN_DEFINITIONS, getPluginByType, previewTaskArguments, pluginFromManifest } from './src/components/Project/pluginSchema.ts';
-import { visualYamlError, loadEditableYaml, parsePlaybookYaml, dumpPlaybookYaml, parseTasksYaml, dumpTasksYaml, validatePlaybookYaml, parseTaskArguments, normalizeTask, taskObject, readBlockTasks, writeBlockTask } from './src/components/Project/playbookParser.ts';
+import { pinsUsedInPlaybook, visualYamlError, loadEditableYaml, parsePlaybookYaml, dumpPlaybookYaml, parseTasksYaml, dumpTasksYaml, validatePlaybookYaml, parseTaskArguments, normalizeTask, taskObject, readBlockTasks, writeBlockTask } from './src/components/Project/playbookParser.ts';
+
+const choices = { 'qa/tool': 'old', 'qa/other': 'new' };
+const draftDoc = parsePlaybookYaml(`
+plays:
+  - hosts: all
+    tasks:
+      - block: [{type: debug}]
+        compensate: [{type: qa/tool}]
+  - hosts: all
+    handlers: [{type: qa/other}]
+`).rawObject;
+assert.deepEqual(pinsUsedInPlaybook(draftDoc, choices), choices);
+draftDoc.plays[0].tasks = [];
+assert.deepEqual(pinsUsedInPlaybook(draftDoc, choices), { 'qa/other': 'new' });
+draftDoc.plays[1].handlers = [];
+assert.deepEqual(pinsUsedInPlaybook(draftDoc, choices), {});
+assert.deepEqual(pinsUsedInPlaybook({ tasks: [{ type: 'qa/tool' }] }, choices), { 'qa/tool': 'old' });
+assert.deepEqual(pinsUsedInPlaybook(undefined, choices), {});
 
 const groupVariables = { port: 8080, enabled: false, label: 'true', id: '0102', multiline: 'one\ntwo', tags: ['web'], options: { retries: 2 }, empty: null };
 const groupJSON = JSON.stringify(groupVariables);

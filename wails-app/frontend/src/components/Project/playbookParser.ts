@@ -422,6 +422,17 @@ export function pinsUsedInTasks(tasks: unknown, choices: Record<string, string>)
   return pins;
 }
 
+export function pinsUsedInPlaybook(raw: unknown, choices?: Record<string, string>) {
+  const pins: Record<string, string> = {};
+  if (!choices || !Object.keys(choices).length) return pins;
+  const scopes = [...editablePlays(raw)];
+  if (isMapping(raw) && Array.isArray(raw.plays)) scopes.push(raw);
+  for (const scope of scopes) {
+    Object.assign(pins, pinsUsedInTasks(scope.tasks, choices), pinsUsedInTasks(scope.handlers, choices));
+  }
+  return pins;
+}
+
 /**
  * 解析任务文件 YAML 并过滤出实际仍被引用的插件版本钉选。
  */

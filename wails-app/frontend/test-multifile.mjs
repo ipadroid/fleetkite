@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
@@ -83,11 +83,27 @@ assert.equal(isProtectedRoleEntryFile('templates', 'main.j2'), true);
 assert.equal(isProtectedRoleEntryFile('templates', 'nginx.conf.j2', false), false);
 
 // 5. 桌面 WKWebView 中的确认流程必须使用应用内弹窗。
-for (const rel of ['src/pages/Roles.tsx', 'src/pages/Projects.tsx', 'src/components/Project/FileSwitchBar.tsx', 'src/components/Project/TaskDrawer.tsx']) {
+const ts = require('typescript');
+const dialogs = new Set(['alert', 'confirm', 'prompt']);
+for (const file of readdirSync(path.join(frontendDir, 'src'), { recursive: true })) {
+  if (!/\.tsx?$/.test(file)) continue;
+  const rel = path.join('src', file);
   const raw = readFileSync(path.join(frontendDir, rel), 'utf8');
-  const codeOnly = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-  assert.equal(/\bwindow\.(confirm|prompt)\b/.test(codeOnly), false, `${rel} must not call window.confirm or window.prompt`);
-  assert.equal(/(?<![\w.])(confirm|prompt)\s*\(/.test(codeOnly), false, `${rel} must not call bare confirm() or prompt()`);
+  const source = ts.createSourceFile(rel, raw, ts.ScriptTarget.Latest);
+  function check(node) {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text :
+        ts.isPropertyAccessExpression(callee) && ['window', 'globalThis'].includes(callee.expression.getText(source))
+          ? callee.name.text : undefined;
+      if (dialogs.has(name)) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        assert.fail(`${rel}:${line + 1} must not call ${name}()`);
+      }
+    }
+    ts.forEachChild(node, check);
+  }
+  check(source);
 }
 
 // 6. SSR 验证 FileSwitchBar / ProjectTaskFileEditor / extractIncludeTaskPaths

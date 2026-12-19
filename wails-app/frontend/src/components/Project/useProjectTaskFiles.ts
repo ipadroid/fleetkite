@@ -34,7 +34,7 @@ export function useProjectTaskFiles({
   const [taskFileMode, setTaskFileMode] = useState<'visual' | 'yaml'>('visual');
 
   const isTaskFileDirty = activeProjectFile !== null && (
-    taskFileDraft !== taskFileSavedContent || Object.keys(taskFileDraftPins).length > 0
+    taskFileDraft !== taskFileSavedContent || Object.keys(filterPinsUsedInTaskYaml(taskFileDraft, taskFileDraftPins)).length > 0
   );
 
   useEffect(() => {

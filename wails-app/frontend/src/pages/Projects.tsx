@@ -1,6 +1,6 @@
 import { useCollapsedPanel } from '../components/Layout/PanelToggle';
 import { Icon, IconButton } from '../components/common/ActionIcon';
-import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { useConfirmation } from '../components/common/useConfirmation';
 import { nextSelectedProjectIdAfterDelete, removeDeletedProject, type ProjectCategoryFilter } from './projectList';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useI18n } from '../i18n';
@@ -40,7 +40,7 @@ import '../App.css';
 
 interface ProjectsProps {
   onNavigate?: (page: string) => void;
-  onDraftChange?: (dirty: boolean) => void;
+  onDraftChange?: (dirty: boolean, projectId?: number) => void;
   onOpenProjectRoles?: (destination: RoleDestination) => void;
   onOpenTerminal?: (host: TerminalHost) => void;
   onOpenSchedules?: (projectId: number, openCreate: boolean) => void;
@@ -130,13 +130,11 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
   const [creatingBundleGroup, setCreatingBundleGroup] = useState(false);
 
   useEffect(() => {
-    loadProjects();
     loadRoles();
   }, []);
 
   useEffect(() => {
-    if (!projectDestination) return;
-    void loadProjects(projectDestination.id);
+    void loadProjects(projectDestination?.id);
   }, [projectDestination?.nonce]);
 
   const loadProjects = async (preferProjectId?: number) => {
@@ -166,32 +164,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
 
   // 项目级任务文件列表与独立编辑状态（activeProjectFile === null 表示主剧本）
   const [projectTaskFiles, setProjectTaskFiles] = useState<ProjectTaskFileEntry[]>([]);
-  // 应用内通用确认弹窗（替代 window.confirm）
-  const [confirmState, setConfirmState] = useState<{
-    title: string;
-    message: string;
-    confirmLabel?: string;
-    danger?: boolean;
-  } | null>(null);
-  const confirmResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
-
-  const requestConfirm = (options: {
-    title: string;
-    message: string;
-    confirmLabel?: string;
-    danger?: boolean;
-  }): Promise<boolean> => new Promise((resolve) => {
-    confirmResolverRef.current?.(false);
-    confirmResolverRef.current = resolve;
-    setConfirmState(options);
-  });
-
-  const resolveConfirmDialog = (confirmed: boolean) => {
-    const resolver = confirmResolverRef.current;
-    confirmResolverRef.current = null;
-    setConfirmState(null);
-    resolver?.(confirmed);
-  };
+  const { requestConfirm, confirmation } = useConfirmation();
 
   // 角色库加载与绑定状态
   const [availableRoles, setAvailableRoles] = useState<Role[]>([]);
@@ -318,9 +291,9 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
   const hasAnyProjectDraft = isYamlDirty || isTaskFileDirty;
 
   useEffect(() => {
-    onDraftChange?.(hasAnyProjectDraft);
+    onDraftChange?.(hasAnyProjectDraft, roleProjectId);
     return () => onDraftChange?.(false);
-  }, [hasAnyProjectDraft, onDraftChange]);
+  }, [hasAnyProjectDraft, onDraftChange, roleProjectId]);
 
   const openAssetTerminal = async (assetId: number) => {
     if (!onOpenTerminal) return;
@@ -1991,15 +1964,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
         onSave={handleSaveDrawerTask}
       />
 
-      <ConfirmDialog
-        open={Boolean(confirmState)}
-        title={confirmState?.title || ''}
-        message={confirmState?.message || ''}
-        confirmLabel={confirmState?.confirmLabel}
-        danger={confirmState?.danger}
-        onCancel={() => resolveConfirmDialog(false)}
-        onConfirm={() => resolveConfirmDialog(true)}
-      />
+      {confirmation}
     </div>
   );
 }

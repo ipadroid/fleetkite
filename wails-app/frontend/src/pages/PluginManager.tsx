@@ -1,3 +1,4 @@
+import { useConfirmation } from '../components/common/useConfirmation';
 import { useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
 import { api } from '../services/api';
@@ -9,6 +10,7 @@ import './PluginManager.css';
 export function PluginManager() {
   const { language, t } = useI18n();
   const label = (zh: string, en: string) => language === 'zh' ? zh : en;
+  const { requestConfirm, confirmation } = useConfirmation();
   const [catalogue, setCatalogue] = useState<Awaited<ReturnType<typeof api.plugins.list>>>();
   const [digest, setDigest] = useState('');
   const [targetID, setTargetID] = useState('');
@@ -44,6 +46,7 @@ export function PluginManager() {
 
   const active = catalogue?.plugins.find(entry => entry.info.sha256 === digest);
   const id = active?.info.name ?? '';
+  const packageLabel = `${id}@${active?.info.version} (${digest.slice(0, 12)})`;
   const associated = catalogue?.projects.filter(project => project.pins?.[id]?.sha256 === digest) ?? [];
   const target = catalogue?.projects.find(project => String(project.id) === targetID);
 
@@ -114,10 +117,14 @@ export function PluginManager() {
   async function pin() {
     if (!target || !active) return;
     const previous = target.pins?.[id];
-    if (previous && !window.confirm(label(
-      `将「${target.name}」中的 ${id} 从 ${previous.version}（${previous.sha256.slice(0, 12)}）切换到 ${active.info.version}（${digest.slice(0, 12)}）？`,
-      `Switch ${id} in “${target.name}” from ${previous.version} (${previous.sha256.slice(0, 12)}) to ${active.info.version} (${digest.slice(0, 12)})?`,
-    ))) return;
+    if (previous && !await requestConfirm({
+      title: label('切换版本', 'Switch version'),
+      message: label(
+        `将「${target.name}」中的 ${id} 从 ${previous.version}（${previous.sha256.slice(0, 12)}）切换到 ${active.info.version}（${digest.slice(0, 12)}）？`,
+        `Switch ${id} in “${target.name}” from ${previous.version} (${previous.sha256.slice(0, 12)}) to ${active.info.version} (${digest.slice(0, 12)})?`,
+      ),
+      confirmLabel: label('切换版本', 'Switch version'),
+    })) return;
     await operate(async () => {
       await api.plugins.changeProject(target.id, id, previous?.sha256 ?? '', digest);
       await refresh();
@@ -127,6 +134,7 @@ export function PluginManager() {
   }
 
   return <main className="main-content plugin-manager">
+    {confirmation}
     <header className="page-header plugin-manager-header">
       <div><h1 className="page-title">{t('nav.plugins')}</h1>
         <p className="page-subtitle">{label('管理本地插件包、执行权限和剧本项目依赖。', 'Manage local plugin packages, permissions, and playbook project dependencies.')}</p></div>
@@ -189,8 +197,13 @@ export function PluginManager() {
           </ul>}
           <div className="plugin-actions">
             <button className="btn btn-secondary" disabled={busy} onClick={() => void operate(openApproval)}>{active.approval ? label('编辑授权', 'Edit approval') : label('审查并授权', 'Review and approve')}</button>
-            {active.approval && <button className="btn btn-secondary" disabled={busy} onClick={() => {
-              if (!window.confirm(label('撤销此版本的本机执行授权？', 'Revoke local execution approval for this package?'))) return;
+            {active.approval && <button className="btn btn-secondary" disabled={busy} onClick={async () => {
+              if (!await requestConfirm({
+                title: label('撤销授权', 'Revoke approval'),
+                message: label(`撤销 ${packageLabel} 的本机执行授权？`, `Revoke local execution approval for ${packageLabel}?`),
+                confirmLabel: label('撤销授权', 'Revoke approval'),
+                danger: true,
+              })) return;
               void operate(async () => { await api.plugins.revoke(id, digest); await refresh(); setStatus(label('已撤销授权。', 'Approval revoked.')); });
             }}>{label('撤销授权', 'Revoke approval')}</button>}
           </div>
@@ -204,9 +217,14 @@ export function PluginManager() {
           </div>}
           {associated.length ? <ul className="plugin-project-list">{associated.map(project => <li key={project.id}>
             <span>{project.name}</span>
-            <button className="btn btn-secondary btn-sm" disabled={busy} onClick={() => {
-              if (!window.confirm(label(`解除「${project.name}」的插件依赖？剧本中使用此插件的任务需要调整。`,
-                `Remove the dependency from “${project.name}”? Tasks using this plugin will need to be updated.`))) return;
+            <button className="btn btn-secondary btn-sm" disabled={busy} onClick={async () => {
+              if (!await requestConfirm({
+                title: label('解除关联', 'Unlink'),
+                message: label(`解除「${project.name}」与 ${packageLabel} 的关联？剧本中使用此插件的任务需要调整。`,
+                  `Unlink ${packageLabel} from “${project.name}”? Tasks using this plugin will need to be updated.`),
+                confirmLabel: label('解除关联', 'Unlink'),
+                danger: true,
+              })) return;
               void operate(async () => {
                 await api.plugins.changeProject(project.id, id, digest, '');
                 await refresh();
@@ -229,9 +247,14 @@ export function PluginManager() {
           </div>
         </section>
         <footer className="plugin-detail-section plugin-actions">
-          <button className="btn btn-danger" disabled={busy || associated.length > 0} onClick={() => {
-            if (!window.confirm(label(`卸载 ${id}@${active.info.version}？此版本的本机授权也将移除。`,
-              `Uninstall ${id}@${active.info.version}? Its local approval will also be removed.`))) return;
+          <button className="btn btn-danger" disabled={busy || associated.length > 0} onClick={async () => {
+            if (!await requestConfirm({
+              title: label('卸载此版本', 'Uninstall version'),
+              message: label(`卸载 ${packageLabel}？此版本的本机授权也将移除。`,
+                `Uninstall ${packageLabel}? Its local approval will also be removed.`),
+              confirmLabel: label('卸载', 'Uninstall'),
+              danger: true,
+            })) return;
             void operate(async () => {
               await api.plugins.uninstall(id, digest);
               await refresh();

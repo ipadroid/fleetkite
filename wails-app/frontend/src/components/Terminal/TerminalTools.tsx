@@ -1,3 +1,4 @@
+import { useConfirmation } from '../common/useConfirmation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useI18n } from '../../i18n';
 import { api } from '../../services/api';
@@ -17,6 +18,7 @@ export function TerminalTools({ connected, state, dispatch, onClose, embedded = 
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const { requestConfirm, confirmation } = useConfirmation();
   const [presets, setPresets] = useState<TerminalPreset[]>();
   const [draft, setDraft] = useState<TerminalPreset>();
   const [run, setRun] = useState<TerminalPreset>();
@@ -78,6 +80,7 @@ export function TerminalTools({ connected, state, dispatch, onClose, embedded = 
   }
 
   return <aside className={embedded ? "terminal-legacy-tools" : "terminal-tools"} aria-label={t('terminal.tools')}>
+    {confirmation}
     {!embedded && <div className="terminal-tools-head">
       <h2>{t('terminal.tools')}</h2>
       <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={onClose}>{t('terminal.toolsClose')}</button>
@@ -143,8 +146,13 @@ export function TerminalTools({ connected, state, dispatch, onClose, embedded = 
               onClick={() => dispatch({ kind: 'command', command: item.command, execute: false })}>{t('terminal.toolsInsert')}</button>
           </>}
           <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => { setDraft(item); setError(''); }}>{t('terminal.toolsEdit')}</button>
-          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => {
-            if (window.confirm(t('terminal.toolsConfirmDelete', { name: item.name }))) void save(presets.filter(preset => preset.id !== item.id));
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={async () => {
+            if (await requestConfirm({
+              title: t('terminal.toolsRemove'),
+              message: t('terminal.toolsConfirmDelete', { name: item.name }),
+              confirmLabel: t('common.delete'),
+              danger: true,
+            })) await save(presets.filter(preset => preset.id !== item.id));
           }}>{t('terminal.toolsRemove')}</button>
         </div>
       </div>)}

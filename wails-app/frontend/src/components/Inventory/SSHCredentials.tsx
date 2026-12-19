@@ -1,3 +1,4 @@
+import { useConfirmation } from '../common/useConfirmation';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { api, type Host, type SSHCredential, type SSHCredentialInput, type SSHCredentialMethod } from '../../services/api';
@@ -219,6 +220,7 @@ export function SSHCredentials({ credentials, hosts, onEdit, onReload }: {
 }) {
   const { t } = useI18n();
   const toast = useToast();
+  const { requestConfirm, confirmation } = useConfirmation();
   const [removing, setRemoving] = useState<number>();
   const linkedByCredential = new Map<number, Host[]>();
   for (const host of hosts) {
@@ -229,7 +231,12 @@ export function SSHCredentials({ credentials, hosts, onEdit, onReload }: {
   }
 
   async function remove(credential: SSHCredential) {
-    if (credential.linked_hosts || !window.confirm(t('credentials.removeConfirm', { name: credential.name }))) return;
+    if (credential.linked_hosts || !await requestConfirm({
+      title: t('credentials.deleteTitle'),
+      message: t('credentials.removeConfirm', { name: credential.name }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    })) return;
     setRemoving(credential.id);
     try {
       await api.inventory.deleteSSHCredential(credential.id);
@@ -243,7 +250,7 @@ export function SSHCredentials({ credentials, hosts, onEdit, onReload }: {
   }
 
   if (!credentials.length) return <p className="credential-empty">{t('credentials.empty')}</p>;
-  return <div className="table-container credential-table"><table className="table">
+  return <div className="table-container credential-table">{confirmation}<table className="table">
     <thead><tr>
       <th scope="col">{t('credentials.name')}</th><th scope="col">{t('inventory.user')}</th>
       <th scope="col">{t('credentials.method')}</th><th scope="col">{t('credentials.linkedHosts')}</th>

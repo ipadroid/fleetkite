@@ -1,3 +1,4 @@
+import { useConfirmation } from '../components/common/useConfirmation';
 import { Fragment, useState, useEffect, useMemo, useRef } from 'react';
 import { useI18n } from '../i18n';
 import { api, Host, Group, PingResult, type SSHCredential } from '../services/api';
@@ -181,6 +182,7 @@ export function Inventory({ onOpenTerminal, onEditHost, onSecurityAudit, hostRev
 }) {
   const { t } = useI18n();
   const { showToast } = useToast();
+  const { requestConfirm, confirmation } = useConfirmation();
   const [activeTab, setActiveTab] = useState<TabType>('hosts');
   const [hosts, setHosts] = useState<Host[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
@@ -433,8 +435,13 @@ export function Inventory({ onOpenTerminal, onEditHost, onSecurityAudit, hostRev
     setShowGroupModal(true);
   };
 
-  const handleDeleteGroup = async (id: number) => {
-    if (!window.confirm('确定要删除该主机组吗？')) return;
+  const handleDeleteGroup = async ({ id, name }: Group) => {
+    if (!await requestConfirm({
+      title: t('inventory.deleteGroup'),
+      message: t('inventory.confirmDeleteGroup', { name }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    })) return;
     try {
       await api.inventory.deleteGroup(id);
       showToast('分组已删除', 'info');
@@ -490,6 +497,7 @@ export function Inventory({ onOpenTerminal, onEditHost, onSecurityAudit, hostRev
 
   return (
     <div className="main-content">
+      {confirmation}
       <div className="page-container inventory-page">
         {rowMenu && createPortal(<div className="inventory-row-menu" ref={menuRef}
           style={{ left: Math.max(8, rowMenu.trigger.getBoundingClientRect().right - 180),
@@ -1032,7 +1040,7 @@ export function Inventory({ onOpenTerminal, onEditHost, onSecurityAudit, hostRev
                               <button
                                 className="btn btn-secondary btn-sm"
                                 style={{ borderRadius: '6px', padding: '4px 10px', fontSize: '12px', color: '#ef4444' }}
-                                onClick={() => handleDeleteGroup(group.id)}
+                                onClick={() => handleDeleteGroup(group)}
                               >
                                 🗑 {t('inventory.delete')}
                               </button>

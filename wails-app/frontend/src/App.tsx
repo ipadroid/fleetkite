@@ -20,7 +20,8 @@ import { closeTerminalPanes, focusTerminalPane, openTerminalTab, resizeTerminalS
 import type { DesktopNotificationEvent } from './services/api';
 import { reorderById } from './services/terminal-tier2';
 import type { TerminalPhase } from './services/terminal';
-import { I18nProvider } from './i18n';
+import { useConfirmation } from './components/common/useConfirmation';
+import { I18nProvider, useI18n } from './i18n';
 import { ToastProvider, useToast } from './components/common/Toast';
 import './App.css';
 
@@ -28,7 +29,12 @@ function AppShell() {
   const { showToast } = useToast();
   const [sidebarCollapsed, toggleSidebar] = useCollapsedPanel('sidebar');
   const [activePage, setActivePage] = useState('inventory');
-  const [hasPlaybookDraft, setHasPlaybookDraft] = useState(false);
+  const { t } = useI18n();
+  const { requestConfirm, confirmation } = useConfirmation();
+  const [draft, setDraft] = useState<{ projectId?: number }>();
+  const onDraftChange = useCallback((dirty: boolean, projectId?: number) => {
+    setDraft(dirty ? { projectId } : undefined);
+  }, []);
   const [roleDestination, setRoleDestination] = useState<RoleDestination>();
   const [projectDestination, setProjectDestination] = useState<{ id: number; nonce: number }>();
   const [scheduleDestination, setScheduleDestination] = useState<ScheduleDestination>();
@@ -73,13 +79,23 @@ function AppShell() {
   const [terminal, setTerminal] = useState<TerminalWorkspaceState>({ tabs: [], panes: [] });
   const nextTerminalId = useRef(0);
 
-  function navigate(page: string, destination?: RoleDestination) {
+  async function navigate(page: string, target?: RoleDestination & { openCreate?: boolean }) {
     if (page === 'terminal') {
       enterTerminal();
       return;
     }
-    if (page !== activePage && hasPlaybookDraft && !window.confirm('放弃未保存的剧本草稿？')) return;
-    if (page !== activePage || destination) setRoleDestination(destination);
+    const switchProject = page === 'projects' && target && target.projectId !== draft?.projectId;
+    if (draft && (page !== activePage || switchProject) && !await requestConfirm({
+      title: t('projects.discardDraftTitle'),
+      message: t('projects.discardProjectDraftMessage'),
+      confirmLabel: t('fileSwitch.discardAndSwitch'),
+      danger: true,
+    })) return;
+    if (switchProject) setProjectDestination({ id: target.projectId, nonce: Date.now() });
+    if (page === 'schedules' && target) {
+      setScheduleDestination({ projectId: target.projectId, createNonce: target.openCreate ? Date.now() : undefined });
+    }
+    if (page !== activePage || target) setRoleDestination(page === 'roles' ? target : undefined);
     setTerminalVisible(false);
     setActivePage(page);
   }
@@ -141,10 +157,7 @@ function AppShell() {
       case 'security':
         return <SecurityAudit
           destination={securityDestination}
-          onOpenProject={id => {
-            setProjectDestination({ id, nonce: Date.now() });
-            navigate('projects');
-          }}
+          onOpenProject={projectId => void navigate('projects', { projectId })}
           onOpenSchedule={target => {
             setScheduleDestination({ targetType: 'security_audit', securityTarget: target, createNonce: Date.now() });
             navigate('schedules');
@@ -152,12 +165,9 @@ function AppShell() {
           onOpenTerminal={openTerminal}
         />;
       case 'projects':
-        return <Projects onNavigate={navigate} onDraftChange={setHasPlaybookDraft} onOpenTerminal={openTerminal}
+        return <Projects onNavigate={navigate} onDraftChange={onDraftChange} onOpenTerminal={openTerminal}
           projectDestination={projectDestination}
-          onOpenSchedules={(projectId, openCreate) => {
-            setScheduleDestination({ projectId, createNonce: openCreate ? Date.now() : undefined });
-            navigate('schedules');
-          }}
+          onOpenSchedules={(projectId, openCreate) => void navigate('schedules', { projectId, openCreate })}
           onOpenProjectRoles={destination => navigate('roles', destination)} />;
       case 'plugins':
         return <PluginManager />;
@@ -186,10 +196,10 @@ function AppShell() {
         return <PlaybookWizard
           onDone={() => setActivePage('projects')}
           onCancel={() => {
-            setHasPlaybookDraft(false);
+            onDraftChange(false);
             setActivePage('projects');
           }}
-          onDraftChange={setHasPlaybookDraft}
+          onDraftChange={onDraftChange}
         />;
       default:
         return <Inventory onOpenTerminal={openTerminal} onEditHost={editHost} hostRevision={hostRevision} />;
@@ -197,6 +207,7 @@ function AppShell() {
   };
 
   return <div className="app-container" data-sidebar-collapsed={navCollapsed} data-terminal={terminalVisible}>
+    {confirmation}
     <Sidebar activePage={terminalVisible ? 'terminal' : activePage} onNavigate={navigate}
       collapsed={navCollapsed} onToggle={terminalVisible ? () => setTerminalNavCollapsed(value => !value) : toggleSidebar} />
     <div className="app-page" hidden={terminalVisible}>{renderPage()}</div>
@@ -210,7 +221,7 @@ function AppShell() {
       onSelectTab={id => setTerminal(current => ({ ...current, activeTabId: id }))}
       onSelectPane={id => setTerminal(current => focusTerminalPane(current, id))}
       onOpenInventory={() => navigate('inventory')}
-      onOpenProject={id => { setProjectDestination({ id, nonce: Date.now() }); navigate('projects'); }}
+      onOpenProject={projectId => void navigate('projects', { projectId })}
       onOpenAudit={() => navigate('history')}
       onEditHost={editHost}
       onAddHost={groupId => editHost(undefined, 'details', groupId)}
