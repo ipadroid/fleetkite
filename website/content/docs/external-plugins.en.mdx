@@ -171,7 +171,11 @@ Throw `new Error("reason for failure")` to supply a useful message. Within the i
 
 Script exceptions produce a `ScriptError`. Output encoding failures remain engine errors.
 
-Development builds allow up to four Goja workers and four Wasm instances at once. Queue time counts toward the 60-second deadline. Goja must be able to start the current executable. Each call gets a fresh VM. The parent checks approvals and performs remote operations. Each worker uses a 96 MiB Go memory target and checks heap objects every 10 ms, exiting above 128 MiB. Short spikes can exceed this threshold. There is no OS-enforced memory ceiling. After a timeout or process failure, check for completed writes before retrying.
+Development builds allow up to four Goja workers and four Wasm instances at once. Queue time counts toward the 60-second deadline. Goja must be able to start the current executable. Each call gets a fresh VM. The parent checks approvals and performs remote operations. Each worker uses a 96 MiB Go memory target and checks heap objects every 10 ms, exiting above 128 MiB. Short spikes can exceed this threshold.
+
+On Linux, each Goja worker also sets both `RLIMIT_AS` limits to at most its starting virtual address space plus 512 MiB. Stricter inherited limits remain in force. If the worker cannot read `/proc/self/statm` or apply the limit, it exits before running the plugin. This caps virtual address space, not resident memory (RSS). Other platforms retain the Go heap checks.
+
+**Development build · External plugin writes.** With `until`, a failed attempt stops immediately if the host recorded a write or cannot confirm its outcome. This includes a lost POST response or a script error after a write. Neither `ignore_errors: true` nor `failed_when: false` permits replay in these cases. Check the target before rerunning. If the plugin succeeds but `until` is false, FleetKite still repeats the whole action. For a non-idempotent operation, write once and poll with a separate read-only task.
 
 ## Next steps
 

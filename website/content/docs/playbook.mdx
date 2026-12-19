@@ -231,7 +231,9 @@ roles/nginx_proxy/
 <Callout type="warn" title="迁移到开发版前，请检查重试条件">
 如果只想执行一次，请**删除 `until` 字段**。内联任务、静态角色和动态包含都把 `until: false` 视为永不满足的条件。即使动作已经成功，仍可能重复执行，直到用完 `retries` 指定的尝试次数。
 
-**开发版**中，若 `failed_when`、`changed_when` 或 `until` 表达式无法求值，任务和注册变量均标记为 `failed`。即使任务设置了 `ignore_errors: true`，执行器也会返回错误，不会为此重复执行动作。首次执行可能已产生改动，重新运行前请先核实。合法的 `until` 表达式求值为假时，仍按原规则重试。
+**开发版**中，若 `failed_when`、`changed_when` 或 `until` 表达式无法求值，任务和注册变量均标记为 `failed`。即使任务设置了 `ignore_errors: true`，执行器也会返回错误，不会为此重复执行动作。首次执行可能已产生改动，重新运行前请先核实。在 `until` 循环中，引擎报错且返回结果时，`register` 会更新为 `failed` 并保存脱敏消息。若上层取消循环或最后一次尝试没有结果，则恢复循环前的变量绑定。
+
+**开发版 · 外置插件写入**　设置 `until` 时，如果宿主已记录写入或无法确认写入结果，本次执行一旦报错就停止重试。例如，POST 发出后丢失响应，或写入成功后脚本抛错。此时即使设置 `ignore_errors: true` 或 `failed_when: false`，任务仍返回失败。重新执行前请先核对目标状态。若插件执行成功但 `until` 为假，执行器仍会重复整个动作。非幂等操作请只写一次，再用单独的只读任务轮询。
 </Callout>
 
 **开发版校验规则**　运行 `fleetkite validate --config playbook.yml` 检查主剧本和可见的静态任务。错误信息会指出位置，例如 `plays[0].tasks[1].tags`。

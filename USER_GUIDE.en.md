@@ -494,7 +494,9 @@ Each entry in a task or handler list must be an object. Use a list of strings fo
 
 **Retry compatibility.** Inline tasks, roles and included files now interpret `until: false` as a condition that never succeeds. A successful action may run repeatedly until all attempts are exhausted. Omit `until` to run it once.
 
-**Development build.** If FleetKite cannot evaluate `failed_when`, `changed_when` or `until`, the task and its register report `failed`. The task stops even with `ignore_errors: true`. FleetKite does not replay the action for this error. Check for effects of the first attempt before rerunning. A valid `until` expression that evaluates to false still triggers normal retries.
+**Development build.** If FleetKite cannot evaluate `failed_when`, `changed_when` or `until`, the task and its register report `failed`. The task stops even with `ignore_errors: true`. FleetKite does not replay the action for this error. Check for effects of the first attempt before rerunning. In an `until` loop, an engine error with a result now updates `register` to `failed` with a redacted message. If the parent cancels the loop or the final attempt produces no result, FleetKite restores the previous binding.
+
+**Development build · External plugin writes.** With `until`, a failed attempt stops immediately if the host recorded a write or cannot confirm its outcome. This includes a lost POST response or a script error after a write. Neither `ignore_errors: true` nor `failed_when: false` permits replay in these cases. Check the target before rerunning. If the plugin succeeds but `until` is false, FleetKite still repeats the whole action. For a non-idempotent operation, write once and poll with a separate read-only task.
 
 These fields sit at the root of the task object, **level with `name` / `type` / `args`, not inside `args`**:
 
@@ -1688,7 +1690,9 @@ Start, stop, or remove a Podman container. Image changes follow the same [replac
 
 ## Chapter 5: External plugins
 
-Development builds allow up to four Goja workers and four Wasm instances at once. Queue time counts toward the 60-second deadline. Goja must be able to start the current executable. Each call gets a fresh VM. The parent checks approvals and performs remote operations. Each worker uses a 96 MiB Go memory target and checks heap objects every 10 ms, exiting above 128 MiB. Short spikes can exceed this threshold. There is no OS-enforced memory ceiling. After a timeout or process failure, check for completed writes before retrying.
+Development builds allow up to four Goja workers and four Wasm instances at once. Queue time counts toward the 60-second deadline. Goja must be able to start the current executable. Each call gets a fresh VM. The parent checks approvals and performs remote operations. Each worker uses a 96 MiB Go memory target and checks heap objects every 10 ms, exiting above 128 MiB. Short spikes can exceed this threshold.
+
+On Linux, each Goja worker also sets both `RLIMIT_AS` limits to at most its starting virtual address space plus 512 MiB. Stricter inherited limits remain in force. If the worker cannot read `/proc/self/statm` or apply the limit, it exits before running the plugin. This caps virtual address space, not resident memory (RSS). Other platforms retain the Go heap checks.
 
 When the 27 built-in plugins do not cover a particular cloud provider API, an internal configuration format, a webhook notification or a bespoke inspection, an external plugin package extends the task types **without recompiling the FleetKite core**.
 
