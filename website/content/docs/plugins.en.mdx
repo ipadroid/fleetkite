@@ -892,10 +892,10 @@ Start, stop, or remove a Docker container. Supply `image` for `state: started`. 
 When image names differ, v0.1.0 attempts to remove the original container before starting its replacement. Save the original configuration and plan for manual recovery. Development builds use the following procedure.
 
 1. FleetKite creates a candidate while leaving the original in place. It cannot replace paused containers or those configured with `--rm`.
-2. Expect a brief interruption during the switch. FleetKite removes the original only after the candidate is `running` under the requested name. Check application readiness separately.
+2. Expect a brief interruption during the switch. The candidate must be `running` under the requested name. When the image defines a health check, it must also be `healthy`. FleetKite polls `starting` once per second for up to 60 seconds or the remaining task time, whichever is shorter. Verify application readiness separately for images without a health check. FleetKite removes the original after verification.
 3. If the switch fails, FleetKite tries to restore the original name and running or stopped state. The task reports failure even if recovery succeeds.
 
-After a disconnect or failed recovery, run `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Match the original name and the `fk-old-` and `fk-new-` names against the IDs in the error. If only backup cleanup failed, verify the new service before removing the backup.
+The controller needs write access to `$FLEETKITE_DATA_DIR/container-recovery` (default `~/.fleetkite/container-recovery`). After an interruption, use the same data directory, SSH address and user, engine and container name. The next non-check operation verifies full IDs before applying the requested state. It attempts to restore the old instance before commit or rechecks the new instance and removes the backup after commit. On conflicting identities or an invalid journal, inspect names, `fk-old-`, `fk-new-` and IDs with `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Separate controllers do not share locks or journals.
 
 **Arguments**:
 

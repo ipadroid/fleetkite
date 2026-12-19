@@ -54,7 +54,7 @@ The screenshots and GIF show the Chinese desktop interface with demo data.
 
 - **CLI.** Produce JSON summaries, JSONL histories, or HTML reports. Inspect the CLI schema, diagnose failures, and encrypt sensitive values with `fleetkite vault`.
 - **MCP.** Seven read-only offline tools expose plugin parameters, playbook validation, draft templates, and execution diagnostics to AI assistants.
-- **External plugins.** Use JavaScript with Goja or compiled Go/Wasm with WASI. SHA-256 content addressing, project lock files, optional Ed25519 signatures, and explicit local approval control which packages run and what they can access.
+- **External plugins.** Use JavaScript with Goja or compiled Go/Wasm with WASI. SHA-256 content addressing, project lock files, optional Ed25519 signatures, and explicit local approval control which packages run and what they can access. Development builds isolate Goja in worker processes, limit concurrent invocations of both runtimes, and add health checks and interruption recovery to container replacements.
 - **Go SDK and team web console.** Embed the Go SDK or use `fleetkite-web` for read-only review and controlled execution with `viewer` and `operator` access and a local audit log.
 
 ## Quick start

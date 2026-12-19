@@ -271,6 +271,7 @@ FleetKite **借鉴** Ansible 的部分概念（inventory、group_vars、host_var
 
 ### 5.9 插件系统（概述）
 
+- [运行时资源隔离、容器健康检查与中断恢复、主机变量快照](CORE_PLUGIN_AUDIT.md#runtime-recovery)已完成开发版验收。Goja 使用独立工作进程，Wasm 限制并发实例，容器重建按健康状态提交，跨 Play 变量按需读取副本。
 - [插件参数快照与 Goja 编译复用](CORE_PLUGIN_AUDIT.md#plugin-invocation-snapshot)要求执行器与两个运行时使用同一份已校验的参数，每次调用独立检查权限和初始化运行状态。
 - [主机选择、连接参数与区间展开](CORE_PLUGIN_AUDIT.md#target-input)规定目标配置的字段校验、SDK 预览与执行一致性和地址展开上限。
 - [任务列表、条件求值与脚本异常](CORE_PLUGIN_AUDIT.md#task-expression-boundaries)覆盖动态包含的预检查、条件与缓存的一致性，以及 Goja 异常隔离。

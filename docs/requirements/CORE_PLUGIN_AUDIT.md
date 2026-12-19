@@ -349,4 +349,29 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=10 -run 'Goja|Invocation|MissingPlugin
 - 修复前 `TestGojaUsesValidatedArguments` 与 `TestWasmSDKContract/validated_arguments` 均观察到两次编码。仅修运行时后，`TestExtensionInvocationLifecycle` 仍能观察到预检和执行各编码一次。接入快照后以上用例通过。Goja 与执行器专项通过 10 轮竞态检测，覆盖相同源码不同授权、并发执行、同键复用、淘汰、等待取消和失败后重试。
 - 使用本地临时插件目录、临时信任库和回环 SSH 测试服务，依次完成 CLI 验证、安装、锁定、审批、严格校验和计划检查。普通执行与检查模式各调用插件 12 次，每次断言参数和模式，两轮各 24 次成功、零失败、零跳过。
 - 根模块 `config`、`executor`、`pkg/plugin`、`pkg/extension`、`pkg/util`、`plugins`、`cmd`，以及 `sdk` 根包和 `plugin-sdk/fkplugin` 通过 `go test -race -count=1` 与 `go vet`。`plugin-sdk/protocol` 无独立用例，通过静态检查。macOS 构建和严格签名验证通过，Linux、Windows amd64 命令行交叉编译通过。
-- 缓存限制的是保留的编译程序数。Goja 仍在宿主进程内运行，未限制单次执行的堆大小。编译已开始时，取消需要等解析或编译函数返回后才能生效。
+- 本节基线的 Goja 与宿主共用进程。后续的进程隔离和取消策略见[运行时与重建恢复](#runtime-recovery)。
+
+<a id="runtime-recovery"></a>
+
+## 运行时资源隔离、容器重建恢复与主机变量快照
+
+2026-12-19 开发版已完成。以下行号以修复前的 `6451aa7` 为准，验收代码为 `a575315`。
+
+| 问题 | 证据与影响 | 实现及边界 |
+| --- | --- | --- |
+| D34 · P1 脚本资源与宿主共用 | `pkg/extension/runtime.go:157–175` 在主进程编译和运行 Goja，调用栈与时限无法阻止堆增长。 `pkg/extension/wasm_runtime.go:35–46,63–68` 限制单实例线性内存，但并行实例数随任务数增长。 | `goja_process.go` 和 `goja_worker.go` 将编译和执行移到当前可执行文件的工作进程。进程空闲 30 秒回收，复用编译程序，每次新建 VM。父进程按次审核权限与 Host 额度，管道帧最大 2 MiB，输出仍限 1 MiB。Goja 和 Wasm 各有 4 个并发名额，等待计入时限。工作进程失败时不自动重放调用。 |
+| D35 · P1 容器过早提交且中断后丢失上下文 | `pkg/plugin/container_recreate.go:26–51,83–121` 只在内存中持有临时名和两个 ID，确认进程运行就删除旧实例。 | `pkg/plugin/container_health.go` 轮询健康检查，每秒一次，最多等待 60 秒并服从任务取消。无检查时只确认运行态。 `pkg/plugin/container_recovery.go` 在创建前、取得候选 ID 后和健康确认后原子更新控制端记录。恢复先核对完整 ID、临时名与目标名，提交前尝试恢复旧容器，提交后再次验健康并清理备份。身份不明、记录异常或提交后健康未确认时保留记录并停止。 |
+| D36 · P1 可变引用泄漏，单字段读取复制全清单 | `executor/facts.go:35–46`、`executor/play_run.go:194,218–225` 和 `pkg/plugin/vars.go:130–142,222` 以共享引用合入本机事实，首次取值构建完整清单，后续读取复用可变 map。 | 每个 Play 维护私有索引。单字段查找和简单单主机模板只复制需要的值，本机事实、全量视图、列表及嵌套对象在读取时隔离并重新过滤敏感值。一次全量读取中两个别名指向同一个副本。复杂表达式保留全量行为。 |
+
+### 运维边界
+
+- Goja 使用 96 MiB 的 Go 内存软目标。每 10 毫秒、发送 Host 请求前及返回结果前检查堆对象字节数，超过 128 MiB 退出工作进程。该值不限制操作系统驻留内存，突发分配可能越过阈值。运行环境需允许启动当前程序。进程间通信增加固定耗时，父进程分配统计不再包含子进程分配。
+- 恢复记录在控制端 `$FLEETKITE_DATA_DIR/container-recovery`，默认根目录为 `~/.fleetkite`。按 SSH 连接地址、用户、引擎和名字加锁。标记包含容器 ID、临时名随机部分、原运行态及提交标志，不写入环境变量。要保留目录并使用相同连接身份。跨控制端、不同数据目录及旧版本留下的无记录备份需手动核对。检查模式跳过恢复。回滚只恢复容器名称和启停状态，无法撤销卷写入。
+- 256 台主机依次初始化并读取一个字段的本地基准为 1.18 ms、约 611 KB。每台读取全清单为 123 ms、约 65 MB。明确请求全部主机数据的总体复制成本仍随主机数平方增长。
+
+### 验收依据
+
+- `TestGojaWorkerHeapLimit` 验证工作进程持有 130 MiB 数组时被终止，后续调用成功。工作进程、授权、调用配额与取消专项通过 3 轮竞态检测。CLI 与签名应用的工作进程分别连续验证 3 次参数、模式、独立全局变量和事实传输。
+- `TestContainerReplacementRecovery` 在两种引擎的模拟 SSH 上覆盖创建回复丢失、改名、停止、切换、回滚、清理、名称冲突和 ID 不符。`TestContainerRecoveryLockAndCorruption` 验证等待取消和损坏记录无远端写入。容器专项通过 2 轮竞态检测。
+- 在 Rocky Linux 10 临时克隆 `fleetkite-test-health-1219-1` 内安装 Podman 6.1.4，以本地最小镜像和测试 SSH 通道转发真实容器命令。停止旧容器后取消，下一次调用成功恢复。故障镜像触发回滚，健康镜像通过切换，再次执行返回 `ok`。实测发现并兼容 Podman 带双引号的容器缺失诊断。测试克隆已删除。Docker 仅做模拟 SSH 验证。
+- `TestPlayHostvarsImmutableSameStoreCrossStoreExternalAndConcurrent` 和 `TestHostVarsSnapshotLookupAndTemplateFastPath` 覆盖可变值隔离、并发、延迟脱敏和按需读取。根模块七个核心包、SDK 和插件 SDK 的竞态测试及静态检查通过。macOS 打包和严格签名验证、Linux 和 Windows amd64 CLI 交叉编译、双语文档生产构建通过。

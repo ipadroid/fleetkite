@@ -169,7 +169,9 @@ Each invocation allows up to **256 host calls**. Prefetching facts counts as one
 
 Throw `new Error("reason for failure")` to supply a useful message. Within the invocation deadline, FleetKite copies a thrown string or the object's own string message, up to 4096 UTF-16 code units, and keeps the first available stack frame. Host calls are disabled during extraction. Unreadable messages fall back to a generic error.
 
-Script exceptions produce a `ScriptError`. Output encoding failures remain engine errors. Goja still runs in the host process without a separate hard limit on the JavaScript heap.
+Script exceptions produce a `ScriptError`. Output encoding failures remain engine errors.
+
+Development builds allow up to four Goja workers and four Wasm instances at once. Queue time counts toward the 60-second deadline. Goja must be able to start the current executable. Each call gets a fresh VM. The parent checks approvals and performs remote operations. Each worker uses a 96 MiB Go memory target and checks heap objects every 10 ms, exiting above 128 MiB. Short spikes can exceed this threshold. There is no OS-enforced memory ceiling. After a timeout or process failure, check for completed writes before retrying.
 
 ## Next steps
 

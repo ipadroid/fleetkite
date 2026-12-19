@@ -384,7 +384,8 @@ ABI 版本字符串为 `"1"`。请求、响应与输出的 JSON 载荷上限各 
 
 ### 11.1 已完成
 
-- [参数快照与编译复用](CORE_PLUGIN_AUDIT.md#plugin-invocation-snapshot)已完成。Goja 和 Wasm 直接使用已校验的参数快照。Goja 最多复用 8 个入口编译程序，桥接脚本单独编译一次。虚拟机、授权检查和调用预算仍按次隔离。验收见 `TestExtensionInvocationLifecycle`、`TestGojaUsesValidatedArguments`、`TestWasmSDKContract/validated_arguments`、`TestGojaProgramCacheIdentityAndLRU` 和 `TestGojaInvocationIsolationConcurrent`。
+- [运行时资源隔离](CORE_PLUGIN_AUDIT.md#runtime-recovery)已完成开发版验收。Goja 由当前程序启动工作进程，宿主保留审批、凭据和 Host 调度。每个宿主最多同时执行 4 个 Goja 调用和 4 个 Wasm 实例。等待名额计入 60 秒调用时限。Goja 的 128 MiB 堆对象采样阈值允许短时超出，Wasm 每个实例的线性内存上限保持 128 MiB。
+- [参数快照与编译复用](CORE_PLUGIN_AUDIT.md#plugin-invocation-snapshot)已完成。Goja 和 Wasm 直接使用已校验的参数快照。每个 Goja 工作进程最多复用 8 个入口编译程序，桥接脚本单独编译一次。虚拟机、授权检查和调用预算仍按次隔离。验收见 `TestExtensionInvocationLifecycle`、`TestGojaUsesValidatedArguments`、`TestWasmSDKContract/validated_arguments`、`TestGojaProgramCacheIdentityAndLRU` 和 `TestGojaInvocationIsolationConcurrent`。
 - [Goja 异常隔离](CORE_PLUGIN_AUDIT.md#task-expression-boundaries)已完成。脚本异常在调用时限内提取字符串或对象自身的字符串消息，正文最多 4096 个 UTF-16 码元。提取时禁止调用 Host API。调用结束后，错误链不再持有脚本抛出的异常对象。验收见 `TestGojaExceptionIsolation`、`TestGojaExceptionInspectionHasNoHostAccess` 和 `TestGojaExceptionSnapshotBoundsAndOutput`。
 - [同步插件调用生命周期](CORE_PLUGIN_AUDIT.md#action-lifecycle)已统一。宿主管理每次尝试的连接、超时和取消回收。Goja 与 Wasm 共用运行前校验，按次隔离执行状态，复用 Wasm 编译缓存。现有插件接口、协议和审批格式保持兼容。验收见 `TestPluginInvocationLeaseLifetime`、`TestExtensionInvocationLifecycle`、`TestWasmSDKContract` 和 `TestContextConnectionJoinsCancellation`。
 - [核心执行与插件审计](CORE_PLUGIN_AUDIT.md)覆盖运行时、项目锁和 SDK 取消。Goja 直接执行先检查运行时、审批和参数，每次执行共享 256 次 Host 调用额度，预取 facts 计一次。原有细分限额仍然适用。解析器固定创建时的 pin 映射，非法 pin 不得写入。

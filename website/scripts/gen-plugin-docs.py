@@ -534,19 +534,19 @@ DEV_NOTES = {
 在 v0.1.0 中，镜像名不匹配时会先尝试删除原容器，再启动新容器。升级前请保存原配置，并准备好手动恢复。开发版按以下步骤切换。
 
 1. 引擎先创建候选容器，原容器保持原状。暂停或配置了 `--rm` 的容器无法自动替换。
-2. 切换时服务会短暂中断。候选容器以原名进入 `running` 状态后，引擎才删除旧容器。请另行检查应用是否就绪。
+2. 切换时服务会短暂中断。候选容器必须以原名进入 `running`。若镜像启用了健康检查，还须达到 `healthy`。处于 `starting` 时每秒检查一次，最多等待 60 秒或任务剩余时间。没有健康检查时仍需自行确认应用就绪。验证通过后才删除旧容器。
 3. 切换失败时，引擎尝试恢复原名和原有启停状态。即使恢复成功，任务也会报错。
 
-若连接中断或恢复失败，先运行 `docker ps -a --no-trunc` 或 `podman ps -a --no-trunc`，核对原名、以 `fk-old-` 和 `fk-new-` 开头的名称及报错中的容器 ID。若仅旧容器清理失败，确认新服务可用后再处理备份。""",
+控制端需能写入 `$FLEETKITE_DATA_DIR/container-recovery`（默认 `~/.fleetkite/container-recovery`）。中断后，使用相同数据目录、SSH 地址和用户、引擎及容器名重跑。下次非检查操作会先按完整 ID 核对现场。提交前尝试恢复旧实例，提交后重新验证新实例并清理备份，然后执行本次请求。身份冲突或记录损坏时停止，请用 `docker ps -a --no-trunc` 或 `podman ps -a --no-trunc` 核对原名、`fk-old-`、`fk-new-` 和 ID。不同控制端之间不共享锁和恢复记录。""",
         """**Docker and Podman image changes**
 
 When image names differ, v0.1.0 attempts to remove the original container before starting its replacement. Save the original configuration and plan for manual recovery. Development builds use the following procedure.
 
 1. FleetKite creates a candidate while leaving the original in place. It cannot replace paused containers or those configured with `--rm`.
-2. Expect a brief interruption during the switch. FleetKite removes the original only after the candidate is `running` under the requested name. Check application readiness separately.
+2. Expect a brief interruption during the switch. The candidate must be `running` under the requested name. When the image defines a health check, it must also be `healthy`. FleetKite polls `starting` once per second for up to 60 seconds or the remaining task time, whichever is shorter. Verify application readiness separately for images without a health check. FleetKite removes the original after verification.
 3. If the switch fails, FleetKite tries to restore the original name and running or stopped state. The task reports failure even if recovery succeeds.
 
-After a disconnect or failed recovery, run `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Match the original name and the `fk-old-` and `fk-new-` names against the IDs in the error. If only backup cleanup failed, verify the new service before removing the backup.""",
+The controller needs write access to `$FLEETKITE_DATA_DIR/container-recovery` (default `~/.fleetkite/container-recovery`). After an interruption, use the same data directory, SSH address and user, engine and container name. The next non-check operation verifies full IDs before applying the requested state. It attempts to restore the old instance before commit or rechecks the new instance and removes the backup after commit. On conflicting identities or an invalid journal, inspect names, `fk-old-`, `fk-new-` and IDs with `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Separate controllers do not share locks or journals.""",
     ),
 }
 

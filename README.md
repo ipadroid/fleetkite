@@ -59,7 +59,7 @@
 
 - **自动化友好 CLI**：支持 `--format json`、`--json-summary`、`--history`（JSONL）、`--report-html`、`fleetkite vault`（AES-256-GCM 敏感字段加密）、`fleetkite schema` 与 `fleetkite diagnose` 故障归因。
 - **只读 AI / MCP 服务**：运行 `fleetkite mcp` 暴露 7 个离线只读工具，辅助 AI 工具编写、校验与诊断剧本。
-- **双引擎外部插件扩展**：支持 **JavaScript 脚本插件（Goja 沙箱运行时）** 与 **Go / Wasm 编译插件（WASI 沙箱运行时）**，共用统一零信任治理闭环：**SHA-256 内容寻址安装 → 项目依赖锁定（`plugins.lock.json`）→ 可选 Ed25519 发布者签名校验 → 本机显式权限与作用域审批（`trust.json`）**；开发指南见 [外置插件从零开发与能力指南](docs/guides/PLUGIN_AUTHORING_GUIDE.md)。
+- **双引擎外部插件扩展**：支持 **JavaScript 脚本插件（Goja 沙箱运行时）** 与 **Go / Wasm 编译插件（WASI 沙箱运行时）**，共用统一零信任治理闭环：**SHA-256 内容寻址安装 → 项目依赖锁定（`plugins.lock.json`）→ 可选 Ed25519 发布者签名校验 → 本机显式权限与作用域审批（`trust.json`）**；开发指南见 [外置插件从零开发与能力指南](docs/guides/PLUGIN_AUTHORING_GUIDE.md)。开发版将 Goja 放入独立工作进程，限制两种运行时的并发数，并为容器重建增加健康检查和中断恢复。
 - **Go SDK 与团队 Web 控制台**：可嵌入 `sdk/` 到自有 Go 服务，或运行独立的 `fleetkite-web` 为团队提供只读审阅与受控执行（`viewer` / `operator` 角色与 `web-audit.jsonl` 审计）。
 
 ---

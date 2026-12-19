@@ -596,6 +596,8 @@ Every play creates a separate `VariableStore` for each host, and the initial var
 
 #### When `hostvars` is built and how it is keyed
 
+In development builds, reads return detached maps and lists. Editing them leaves subsequent reads unchanged. Individual host fields can use the snapshot index. Reading the whole inventory still copies every host, so fetch individual fields when working with large inventories.
+
 Before **each** play starts, the executor takes a snapshot of the global facts:
 
 - **Scope**: a host's dynamic `set_fact` inside a play therefore does not appear live in another host's `hostvars` within the same play. Cross-host cooperation needs two plays: **play 1 (collect, compute and cache) → play 2 (read the other hosts' data through `hostvars`)**.
@@ -1617,9 +1619,9 @@ Clone or update a Git checkout on the target. An unexpected directory probe resu
 
 Start, stop, or remove a Docker container.
 
-For Docker and Podman, an image change first creates a candidate while the original stays in place. Expect a brief interruption during the switch. FleetKite removes the original only after the candidate is running under the requested name. On failure it attempts to restore the original name and running or stopped state. The task still fails. Paused and auto-remove (`--rm`) containers cannot be replaced.
+For Docker and Podman, an image change first creates a candidate while the original stays in place. Expect a brief interruption during the switch. In development builds, FleetKite checks readiness before removing the original. The candidate must be `running` under the requested name. When the image defines a health check, it must also be `healthy`. FleetKite polls `starting` once per second for up to 60 seconds or the remaining task time, whichever is shorter. Verify application readiness separately for images without a health check. On failure it attempts to restore the original name and running or stopped state. The task still fails. Paused and auto-remove (`--rm`) containers cannot be replaced.
 
-A running process does not guarantee application readiness. After a disconnect or failed recovery, use `docker ps -a --no-trunc` or `podman ps -a --no-trunc` to match the requested name, `fk-old-` and `fk-new-` names and reported IDs before intervening. If only backup removal failed, verify the new service before cleaning up the old container.
+The controller needs write access to `$FLEETKITE_DATA_DIR/container-recovery` (default `~/.fleetkite/container-recovery`). After an interruption, use the same data directory, SSH address and user, engine and container name. The next non-check operation verifies full IDs before applying the requested state. It attempts to restore the old instance before commit or rechecks the new instance and removes the backup after commit. On conflicting identities or an invalid journal, inspect names, `fk-old-`, `fk-new-` and IDs with `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Separate controllers do not share locks or journals.
 
 **Arguments**:
 
@@ -1682,6 +1684,8 @@ Start, stop, or remove a Podman container. Image changes follow the same [replac
 ---
 
 ## Chapter 5: External plugins
+
+Development builds allow up to four Goja workers and four Wasm instances at once. Queue time counts toward the 60-second deadline. Goja must be able to start the current executable. Each call gets a fresh VM. The parent checks approvals and performs remote operations. Each worker uses a 96 MiB Go memory target and checks heap objects every 10 ms, exiting above 128 MiB. Short spikes can exceed this threshold. There is no OS-enforced memory ceiling. After a timeout or process failure, check for completed writes before retrying.
 
 When the 27 built-in plugins do not cover a particular cloud provider API, an internal configuration format, a webhook notification or a bespoke inspection, an external plugin package extends the task types **without recompiling the FleetKite core**.
 

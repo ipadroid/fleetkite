@@ -35,6 +35,8 @@ In FleetKite every play rebuilds the `VariableStore` for each host:
 
 ### When `hostvars` is built and how it is keyed
 
+In development builds, reads return detached maps and lists. Editing them leaves subsequent reads unchanged. Individual host fields can use the snapshot index. Reading the whole inventory still copies every host, so fetch individual fields when working with large inventories.
+
 Before **each** play starts, the executor takes a snapshot of the global facts:
 
 - **Scope**: a host's dynamic `set_fact` inside a play therefore does not appear live in another host's `hostvars` within the same play. Cross-host cooperation needs two plays: **play 1 (collect, compute and cache) → play 2 (read the other hosts' data through `hostvars`)**.
