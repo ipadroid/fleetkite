@@ -18,9 +18,7 @@ var strictTaskControls = [...]string{
 // controls that YAML would otherwise coerce or silently treat as absent.
 func (task *Task) UnmarshalYAML(node *yaml.Node) error {
 	type plainTask Task
-	if err := node.Decode((*plainTask)(task)); err != nil {
-		return err
-	}
+	decodeErr := node.Decode((*plainTask)(task))
 	var fields map[string]yaml.Node
 	if err := node.Decode(&fields); err != nil {
 		return err
@@ -36,7 +34,12 @@ func (task *Task) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	task.readExecutionControls(controls)
-	return nil
+	// Typed YAML errors omit the field name. Prefer the same task-specific
+	// diagnostic as inline tasks, retaining unrelated decoding errors.
+	if decodeErr != nil && (task.invalidControl != "" || task.invalidTimeout) {
+		return task.validateExecutionControls()
+	}
+	return decodeErr
 }
 
 func (task *Task) readExecutionControls(data map[string]any) {

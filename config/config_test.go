@@ -126,7 +126,10 @@ func TestStaticRoleRejectsCoercedTaskControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	playbook := "servers: [{ip: localhost}]\nplays: [{hosts: all, roles: [example]}]\n"
-	for _, field := range []string{"no_log: null", "async: 1.5", "timeout: null", "ignore_errors: null", "delay: 1.5", "retries: null"} {
+	for _, field := range []string{
+		"no_log: null", "async: 1.5", "timeout: null", "ignore_errors: null", "delay: 1.5",
+		"retries: null", "delay: '2'", "ignore_errors: 'false'", "retries: '4'",
+	} {
 		t.Run(field, func(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(tasksDir, "main.yml"), []byte("- {name: role step, type: shell, "+field+"}\n"), 0600); err != nil {
 				t.Fatal(err)
