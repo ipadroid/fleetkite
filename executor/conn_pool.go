@@ -28,6 +28,8 @@ type SSHConnectionPool struct {
 	mu            sync.RWMutex
 	connections   map[string]*PooledConnection
 	dialing       map[string]context.CancelFunc
+	active        int
+	metrics       poolMetrics
 	timeout       time.Duration
 	maxIdleTime   time.Duration
 	maxPoolSize   int
@@ -118,6 +120,7 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 		return cached, nil
 	}
 	if len(p.connections)+len(p.dialing) >= p.maxPoolSize && !p.removeOldestLocked() {
+		p.metrics.exhausted++
 		p.mu.Unlock()
 		return nil, fmt.Errorf("connection pool exhausted: all %d slots are active or dialing", p.maxPoolSize)
 	}
@@ -125,21 +128,27 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 	id := fmt.Sprint(p.sequence)
 	dialCtx, cancel := context.WithCancel(ctx)
 	p.dialing[id] = cancel
+	p.metrics.dials++
+	p.metrics.recordPeak(p.active + len(p.dialing))
 	p.mu.Unlock()
 	defer cancel()
 
 	sshConfig := global.SSHConfig(server)
 	sshConfig.Timeout = p.timeout
+	dialStart := time.Now()
 	client, err := util.NewSSHClientWithContext(dialCtx, sshConfig)
+	dialElapsed := time.Since(dialStart)
 
 	p.mu.Lock()
 	delete(p.dialing, id)
+	p.metrics.dialDuration += dialElapsed
 	if p.closed {
 		err = fmt.Errorf("connection pool closed")
 	} else if ctx.Err() != nil {
 		err = ctx.Err()
 	}
 	if err != nil {
+		p.metrics.dialFailures++
 		p.mu.Unlock()
 		if client != nil {
 			_ = client.Close()
@@ -150,6 +159,8 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 	p.connections[id] = &PooledConnection{
 		identity: key, client: client, lastUsed: now, createdAt: now, useCount: 1, active: 1,
 	}
+	p.active++
+	p.metrics.recordPeak(p.active + len(p.dialing))
 	p.mu.Unlock()
 	return client, nil
 }
@@ -179,6 +190,9 @@ func connectionIdentity(server config.Server, global config.GlobalConfig) string
 func (p *SSHConnectionPool) takeIdleLocked(key string) *util.SSHClient {
 	for id, conn := range p.connections {
 		if conn.client == nil || !conn.client.IsAlive() {
+			if conn.active > 0 {
+				p.active--
+			}
 			delete(p.connections, id)
 			if conn.client != nil {
 				conn.client.Close()
@@ -191,6 +205,9 @@ func (p *SSHConnectionPool) takeIdleLocked(key string) *util.SSHClient {
 		conn.active = 1
 		conn.lastUsed = time.Now()
 		conn.useCount++
+		p.active++
+		p.metrics.reuses++
+		p.metrics.recordPeak(p.active + len(p.dialing))
 		return conn.client
 	}
 	return nil
@@ -202,6 +219,9 @@ func (p *SSHConnectionPool) Release(client *util.SSHClient) {
 	for _, conn := range p.connections {
 		if conn.client == client && conn.active > 0 {
 			conn.active--
+			if conn.active == 0 && p.active > 0 {
+				p.active--
+			}
 			conn.lastUsed = time.Now()
 			return
 		}
@@ -286,6 +306,7 @@ func (p *SSHConnectionPool) CloseAll() {
 		}
 		delete(p.connections, key)
 	}
+	p.active = 0
 }
 
 // GetStats returns pool statistics
