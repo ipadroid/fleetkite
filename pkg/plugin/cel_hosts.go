@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
@@ -13,20 +14,9 @@ import (
 
 const hostVarsIdent = "hostvars"
 
-var (
-	celHostParserOnce sync.Once
-	celHostParser     *parser.Parser
-	celHostParserErr  error
-)
-
-func getCELHostParser() (*parser.Parser, error) {
-	celHostParserOnce.Do(func() {
-		celHostParser, celHostParserErr = parser.NewParser(
-			parser.Macros(parser.AllMacros...),
-		)
-	})
-	return celHostParser, celHostParserErr
-}
+var getCELHostParser = sync.OnceValues(func() (*parser.Parser, error) {
+	return parser.NewParser(parser.Macros(parser.AllMacros...))
+})
 
 // VariablesForCEL 返回供单个 CEL 表达式求值使用的变量副本。
 // 表达式不含 hostvars 时直接跳过加载；当每一处 root hostvars 引用都是
@@ -105,18 +95,28 @@ func (c *celHostCollector) walk(expr ast.Expr) bool {
 	case ast.IdentKind:
 		// 仅在独立使用（整表引用、成员调用目标、宏迭代范围等）时会走到这里，
 		// 静态字段选择与常量索引已在 SelectKind/CallKind 中提前消费。
-		return expr.AsIdent() != hostVarsIdent
+		return expr.AsIdent() != hostVarsIdent && expr.AsIdent() != ".hostvars"
 	case ast.SelectKind:
-		sel := expr.AsSelect()
-		if isHostVarsIdent(sel.Operand()) {
-			host := sel.FieldName()
-			if host == "" {
+		// CEL also resolves flattened declarations such as hostvars.db.local.role.
+		// Either db or db.local may be a host. Include every prefix so the
+		// evaluator retains its normal precedence for overlapping names.
+		var fields []string
+		for expr.Kind() == ast.SelectKind {
+			sel := expr.AsSelect()
+			if len(fields) == 16 || sel.FieldName() == "" {
 				return false
 			}
-			c.add(host)
-			return true
+			fields = append(fields, sel.FieldName())
+			expr = sel.Operand()
 		}
-		return c.walk(sel.Operand())
+		if !isHostVarsIdent(expr) {
+			return c.walk(expr)
+		}
+		slices.Reverse(fields)
+		for i := range fields {
+			c.add(strings.Join(fields[:i+1], "."))
+		}
+		return true
 	case ast.CallKind:
 		call := expr.AsCall()
 		if !call.IsMemberFunction() && call.FunctionName() == operators.Index {

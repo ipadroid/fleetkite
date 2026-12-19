@@ -2,6 +2,7 @@ package executor
 
 import (
 	"fmt"
+
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
@@ -14,10 +15,10 @@ func (tr *TaskRunner) evaluateWhenConditions(when interface{}, vs *plugin.Variab
 	case bool:
 		return value, nil
 	case string:
-		return util.EvaluateCondition(value, vs.VariablesFor(value))
+		return util.EvaluateCondition(value, vs.VariablesForCEL(value))
 	case []string:
 		for _, condition := range value {
-			ok, err := util.EvaluateCondition(condition, vs.VariablesFor(condition))
+			ok, err := util.EvaluateCondition(condition, vs.VariablesForCEL(condition))
 			if err != nil || !ok {
 				return ok, err
 			}
@@ -38,7 +39,7 @@ func (tr *TaskRunner) evaluateWhenConditions(when interface{}, vs *plugin.Variab
 
 func (tr *TaskRunner) evaluateResultCondition(kind, condition string, result plugin.Result, vs *plugin.VariableStore) (bool, error) {
 	// Make result available in variables for evaluation
-	vars := vs.VariablesFor(condition)
+	vars := vs.VariablesForCEL(condition)
 
 	// Create result map with status, msg, data
 	resultMap := map[string]interface{}{

@@ -45,7 +45,7 @@ func TestVariablesForCELStaticAndDeduplication(t *testing.T) {
 			name:        "single dot field",
 			expr:        `hostvars.web.role == "frontend"`,
 			wantHosts:   []string{"web"},
-			wantLookups: 1,
+			wantLookups: 2,
 		},
 		{
 			name:        "single bracket IP key",
@@ -63,13 +63,13 @@ func TestVariablesForCELStaticAndDeduplication(t *testing.T) {
 			name:        "deduplicate dot and bracket for same host",
 			expr:        `hostvars.web.role == "frontend" && hostvars["web"].port == 8080 && hostvars['web'].enabled`,
 			wantHosts:   []string{"web"},
-			wantLookups: 1,
+			wantLookups: 2,
 		},
 		{
 			name:        "multi-host deduplicated",
 			expr:        `hostvars.web.role == "frontend" && hostvars.db.port == 5432 && hostvars["10.0.0.1"].region == "us-east" && hostvars.web.port == 8080`,
 			wantHosts:   []string{"web", "db", "10.0.0.1"},
-			wantLookups: 3,
+			wantLookups: 6,
 		},
 		{
 			name:        "missing host deduplicated",
@@ -81,7 +81,7 @@ func TestVariablesForCELStaticAndDeduplication(t *testing.T) {
 			name:        "has on static host field",
 			expr:        `has(hostvars.db.meta.tier) && !has(hostvars.unused_missing.role)`,
 			wantHosts:   []string{"db"},
-			wantLookups: 2,
+			wantLookups: 5,
 		},
 		{
 			name:        "dynamic nested field under static host",
@@ -93,19 +93,19 @@ func TestVariablesForCELStaticAndDeduplication(t *testing.T) {
 			name:        "macro reading static host",
 			expr:        `roles.exists(r, hostvars.web.role == r)`,
 			wantHosts:   []string{"web"},
-			wantLookups: 1,
+			wantLookups: 2,
 		},
 		{
 			name:        "hostvars mentioned only in string and comment",
 			expr:        `hostvars.web.role == "hostvars.db.role" // hostvars.unused.role`,
 			wantHosts:   []string{"web"},
-			wantLookups: 1,
+			wantLookups: 2,
 		},
 		{
 			name:        "static host inside map and list literals",
 			expr:        `{"a": hostvars.web.role, "b": [hostvars.db.role]}.a == "frontend"`,
 			wantHosts:   []string{"web", "db"},
-			wantLookups: 2,
+			wantLookups: 4,
 		},
 	}
 
@@ -179,6 +179,8 @@ func TestVariablesForCELFallbackCases(t *testing.T) {
 		name string
 		expr string
 	}{
+		{name: "absolute whole map", expr: `size(.hostvars) > 0`},
+		{name: "mixed absolute and static", expr: `hostvars.web.role == "frontend" && .hostvars.db.port == 5432`},
 		{name: "whole map", expr: `size(hostvars) > 0`},
 		{name: "whole map membership", expr: `"web" in hostvars`},
 		{name: "whole map equality", expr: `hostvars == other`},
@@ -222,12 +224,16 @@ func TestVariablesForCELEquivalence(t *testing.T) {
 	snap := newCELTestSnapshot()
 	vs := NewVariableStore()
 	vs.SetHostVarsSnapshot(snap, false)
+	snap.data["db.local"] = map[string]any{"role": "other"}
 	vs.Set("target", "db")
 	vs.Set("field_name", "role")
 	vs.Set("items", []any{"web", "db"})
 	vs.Set("roles", []any{"frontend", "cache"})
 
 	expressions := []string{
+		`hostvars.db.local.role == "other"`,
+		`size(.hostvars) == 5`,
+		`.hostvars.db.port == 5432`,
 		`hostvars.web.role == "frontend"`,
 		`hostvars.web.role == "backend"`,
 		`hostvars["10.0.0.1"].role == "gateway" && hostvars["10.0.0.1"].region == "us-east"`,
@@ -237,7 +243,7 @@ func TestVariablesForCELEquivalence(t *testing.T) {
 		`has(hostvars.missing.role)`,
 		`"front" in hostvars.web.role`,
 		`roles.exists(r, hostvars.web.role == r)`,
-		`size(hostvars) == 4`,
+		`size(hostvars) == 5`,
 		`hostvars[target].role == "postgres"`,
 		`items.exists(k, hostvars[k].role == "postgres")`,
 	}
@@ -286,7 +292,7 @@ func TestVariablesForCELOverrideIsolationAndSensitivity(t *testing.T) {
 	eagerStore := NewVariableStore()
 	eagerStore.SetHostVarsSnapshot(eagerSnap, true)
 	vars := eagerStore.VariablesForCEL(`hostvars.web.role == "frontend"`)
-	if eagerSnap.allCalls.Load() != 0 || eagerSnap.lookupCalls.Load() != 1 {
+	if eagerSnap.allCalls.Load() != 0 || eagerSnap.lookupCalls.Load() != 2 {
 		t.Fatalf("eager static read unexpected calls: all=%d lookup=%d", eagerSnap.allCalls.Load(), eagerSnap.lookupCalls.Load())
 	}
 	if _, ok := vars["hostvars"].(map[string]any)["web"]; !ok {
@@ -354,7 +360,7 @@ func TestCELHostsOrderAndDedup(t *testing.T) {
 	if !include {
 		t.Fatal("expected includeHostVars=true")
 	}
-	want := []string{"web", "db", "10.0.0.1"}
+	want := []string{"web", "web.a", "db", "web.c", "10.0.0.1"}
 	if !reflect.DeepEqual(hosts, want) {
 		t.Fatalf("got %v, want %v", hosts, want)
 	}
