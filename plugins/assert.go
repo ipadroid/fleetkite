@@ -38,38 +38,22 @@ func parseAssertOptions(args map[string]any, allowTemplates bool) (assertOptions
 	}
 
 	var conditions []string
-	switch v := that.(type) {
-	case string:
-		if strings.TrimSpace(v) == "" {
-			return assertOptions{}, fmt.Errorf("'that' cannot be empty")
+	if single, ok := that.(string); ok {
+		conditions = []string{single}
+	} else {
+		var err error
+		conditions, err = config.GetStringSliceArg(args, "that")
+		if err != nil {
+			return assertOptions{}, err
 		}
-		conditions = []string{v}
-	case []any:
-		// 包含 typed nil ([]any)(nil)，len(v) == 0 会直接拒绝，避免空跑成功。
-		if len(v) == 0 {
-			return assertOptions{}, fmt.Errorf("'that' cannot be empty list")
+	}
+	if len(conditions) == 0 {
+		return assertOptions{}, fmt.Errorf("'that' cannot be empty")
+	}
+	for i, condition := range conditions {
+		if strings.TrimSpace(condition) == "" {
+			return assertOptions{}, fmt.Errorf("'that' item %d must be a non-empty string", i)
 		}
-		conditions = make([]string, 0, len(v))
-		for i, item := range v {
-			str, ok := item.(string)
-			if !ok || strings.TrimSpace(str) == "" {
-				return assertOptions{}, fmt.Errorf("'that' list item %d must be a non-empty string", i)
-			}
-			conditions = append(conditions, str)
-		}
-	case []string:
-		// 包含 typed nil ([]string)(nil)，len(v) == 0 会直接拒绝，避免空跑成功。
-		if len(v) == 0 {
-			return assertOptions{}, fmt.Errorf("'that' cannot be empty list")
-		}
-		for i, str := range v {
-			if strings.TrimSpace(str) == "" {
-				return assertOptions{}, fmt.Errorf("'that' list item %d must be a non-empty string", i)
-			}
-		}
-		conditions = append([]string(nil), v...)
-	default:
-		return assertOptions{}, fmt.Errorf("'that' must be a string or list of strings")
 	}
 
 	successMsg, err := config.GetStringArg(args, "success_msg", "All assertions passed")

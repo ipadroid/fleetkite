@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ipadroid/fleetkite/config"
+	"github.com/ipadroid/fleetkite/executor"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
@@ -31,9 +32,7 @@ type lineInFileOptions struct {
 	state        string
 	insertafter  string
 	insertbefore string
-	owner        string
-	group        string
-	mode         string
+	attrs        executor.FileAttributes
 	create       bool
 	backup       bool
 }
@@ -71,13 +70,7 @@ func parseLineInFileArgs(args map[string]interface{}, allowTemplates bool) (line
 	if opts.insertbefore, err = config.GetStringArg(args, "insertbefore", ""); err != nil {
 		return lineInFileOptions{}, err
 	}
-	if opts.owner, err = config.GetStringArg(args, "owner", ""); err != nil {
-		return lineInFileOptions{}, err
-	}
-	if opts.group, err = config.GetStringArg(args, "group", ""); err != nil {
-		return lineInFileOptions{}, err
-	}
-	if opts.mode, err = config.GetStringArg(args, "mode", ""); err != nil {
+	if opts.attrs, err = parseFileAttrs(args); err != nil {
 		return lineInFileOptions{}, err
 	}
 	if opts.create, err = parseBoolOption(args, "create", allowTemplates); err != nil {
@@ -122,9 +115,7 @@ func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plu
 	state := opts.state
 	insertafter := opts.insertafter
 	insertbefore := opts.insertbefore
-	owner := opts.owner
-	group := opts.group
-	mode := opts.mode
+	owner, group, mode := opts.attrs.Owner, opts.attrs.Group, opts.attrs.Mode
 	create := opts.create
 	backup := opts.backup
 
@@ -156,7 +147,7 @@ func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plu
 		return failed, writes, err
 	}
 	if store != nil {
-		attrs := fileAttrs(args)
+		attrs := opts.attrs
 		prior, err := store.Snapshot(ctx, path, attrs)
 		if err != nil {
 			return failed, writes, err

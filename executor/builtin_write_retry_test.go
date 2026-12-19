@@ -32,7 +32,7 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "input"), []byte("payload"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"shell", "docker", "podman", "transfer_file", "get_url", "template", "apt", "dnf", "yum", "systemd", "service", "user", "git", "file", "lineinfile", "cron", "unarchive"} {
+	for _, name := range []string{"shell", "expect", "docker", "podman", "transfer_file", "get_url", "template", "apt", "dnf", "yum", "systemd", "service", "user", "git", "file", "lineinfile", "cron", "unarchive"} {
 		t.Run(name, func(t *testing.T) {
 			var mutations atomic.Int32
 			server, global, _ := reviewSSHWithExit(t, false, func(cmd string) (string, int) {
@@ -85,6 +85,8 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 				task.Args = map[string]any{"name": "demo", "job": "/bin/true"}
 			case "unarchive":
 				task.Args = map[string]any{"src": "/tmp/demo.tar.gz", "dest": "/tmp/out", "remote_src": true}
+			case "expect":
+				task.Args = map[string]any{"command": "example", "responses": map[string]any{"{{ prompt }}": "answer"}, "timeout": 2}
 			case "shell":
 				task.Args = map[string]any{"command": "example"}
 			case "docker", "podman":
@@ -103,6 +105,7 @@ func TestBuiltinWriteRetryLostReceipt(t *testing.T) {
 			}
 			tr := NewTaskRunner(&config.Config{BaseDir: dir, Global: global}, 5*time.Second, logger.NewDiscardLogger(), 1, nil)
 			vs := plugin.NewVariableStore()
+			vs.Set("prompt", "ready:")
 			vs.Set("res", map[string]any{"status": "stale"})
 			handlers := map[string]bool{}
 			result, err := tr.executeTaskContext(t.Context(), retryClient(t, server), server, task, vs, handlers)

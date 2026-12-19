@@ -79,7 +79,7 @@ func TestLiveWaitForRegexUsesOneCommandPerSession(t *testing.T) {
 	}
 }
 func TestLiveWaitForAbsenceDeadlineFails(t *testing.T) {
-	conn, _ := newMockSSHServer(t, func(string) (string, string, int) { return "PRESENT\ncontent\n", "", 0 })
+	conn, _ := newMockSSHServer(t, func(string) (string, string, int) { return "PRESENT\n", "", 0 })
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	_, err := (&WaitForPlugin{}).Execute(ctx, conn, map[string]interface{}{"path": "/tmp/file", "state": "absent", "timeout": 2})

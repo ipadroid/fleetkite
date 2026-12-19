@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ipadroid/fleetkite/config"
 )
@@ -43,4 +44,20 @@ func unsignedDecimal(raw any) (uint64, bool) {
 	}
 	value, err := strconv.ParseUint(text, 10, 64)
 	return value, err == nil
+}
+
+const maxArgumentSeconds = min(int64(math.MaxInt), int64(math.MaxInt64/time.Second))
+
+// parseSecondsOption checks both the integer conversion and the later
+// multiplication by time.Second. A zero timeout is meaningful for wait_for.
+func parseSecondsOption(args map[string]any, key string, fallback, minimum int, allowTemplates bool) (int, error) {
+	raw, exists := args[key]
+	if text, _ := raw.(string); !exists || (allowTemplates && strings.Contains(text, "{{")) {
+		return fallback, nil
+	}
+	seconds, ok := unsignedDecimal(raw)
+	if !ok || seconds < uint64(minimum) || seconds > uint64(maxArgumentSeconds) {
+		return 0, fmt.Errorf("argument '%s' must be an integer between %d and %d seconds", key, minimum, maxArgumentSeconds)
+	}
+	return int(seconds), nil
 }

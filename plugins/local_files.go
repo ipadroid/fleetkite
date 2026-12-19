@@ -28,7 +28,10 @@ func localTaskPath(ctx context.Context, name string) (string, error) {
 }
 
 func localPermissions(args map[string]any, fallback os.FileMode) (os.FileMode, error) {
-	attrs := fileAttrs(args)
+	attrs, err := parseFileAttrs(args)
+	if err != nil {
+		return 0, err
+	}
 	if attrs.Owner != "" || attrs.Group != "" {
 		return 0, fmt.Errorf("local file operations support mode without owner/group overrides")
 	}

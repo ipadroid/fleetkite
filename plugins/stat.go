@@ -3,13 +3,13 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"github.com/ipadroid/fleetkite/pkg/util"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
+	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
 // StatPlugin implements the stat functionality
@@ -88,9 +88,8 @@ func (p *StatPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 	follow := opts.follow
 
 	// Render path with variables
-	if vs != nil {
-		allVars := vs.GetAll()
-		path = plugin.RenderString(path, allVars)
+	if vs != nil && strings.Contains(path, "{{") {
+		path = plugin.RenderString(path, vs.VariablesFor(path))
 	}
 
 	if _, local := plugin.LocalFromContext(ctx); local {

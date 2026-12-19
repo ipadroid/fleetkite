@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"os"
 	"regexp"
@@ -20,7 +19,6 @@ import (
 const (
 	defaultWaitForTimeout = 300
 	defaultWaitForDelay   = 0
-	maxWaitForSeconds     = min(int64(math.MaxInt), int64(math.MaxInt64/time.Second))
 )
 
 var _ plugin.RenderedValidator = (*WaitForPlugin)(nil)
@@ -62,11 +60,7 @@ func (p *WaitForPlugin) ValidateRendered(args map[string]any) error {
 // parseWaitForOptions 统一解析并校验 wait_for 的全部消费字段；仅在 Validate 阶段允许模板占位。
 // 所有错误信息仅描述字段与约束，不回显原始参数值。
 func parseWaitForOptions(args map[string]any, allowTemplates bool) (waitForOptions, error) {
-	opts := waitForOptions{
-		timeout: defaultWaitForTimeout,
-		delay:   defaultWaitForDelay,
-		state:   "started",
-	}
+	var opts waitForOptions
 	var err error
 
 	if opts.path, err = config.GetStringArg(args, "path", ""); err != nil {
@@ -77,26 +71,22 @@ func parseWaitForOptions(args map[string]any, allowTemplates bool) (waitForOptio
 	}
 
 	rawPort, portSet := args["port"]
-	if portSet {
-		if v, ok := rawPort.(string); ok && allowTemplates && strings.Contains(v, "{{") {
-			// 静态校验阶段放行模板端口
-		} else {
-			port, ok := unsignedDecimal(rawPort)
-			if !ok || port < 1 || port > 65535 {
-				return waitForOptions{}, fmt.Errorf("argument 'port' must be an integer between 1 and 65535")
-			}
-			opts.port = int(port)
+	if v, _ := rawPort.(string); portSet && !(allowTemplates && strings.Contains(v, "{{")) {
+		port, ok := unsignedDecimal(rawPort)
+		if !ok || port < 1 || port > 65535 {
+			return waitForOptions{}, fmt.Errorf("argument 'port' must be an integer between 1 and 65535")
 		}
+		opts.port = int(port)
 	}
 
 	if !portSet && opts.path == "" && opts.host == "" {
 		return waitForOptions{}, fmt.Errorf("wait_for requires at least one of: port, path, or host")
 	}
 
-	if opts.timeout, err = parseWaitForSeconds(args, "timeout", defaultWaitForTimeout, allowTemplates); err != nil {
+	if opts.timeout, err = parseSecondsOption(args, "timeout", defaultWaitForTimeout, 0, allowTemplates); err != nil {
 		return waitForOptions{}, err
 	}
-	if opts.delay, err = parseWaitForSeconds(args, "delay", defaultWaitForDelay, allowTemplates); err != nil {
+	if opts.delay, err = parseSecondsOption(args, "delay", defaultWaitForDelay, 0, allowTemplates); err != nil {
 		return waitForOptions{}, err
 	}
 
@@ -119,21 +109,6 @@ func parseWaitForOptions(args map[string]any, allowTemplates bool) (waitForOptio
 	}
 
 	return opts, nil
-}
-
-func parseWaitForSeconds(args map[string]any, key string, fallback int, allowTemplates bool) (int, error) {
-	raw, exists := args[key]
-	if !exists {
-		return fallback, nil
-	}
-	if v, ok := raw.(string); ok && allowTemplates && strings.Contains(v, "{{") {
-		return fallback, nil
-	}
-	seconds, ok := unsignedDecimal(raw)
-	if !ok || seconds > uint64(maxWaitForSeconds) {
-		return 0, fmt.Errorf("argument '%s' must be a non-negative integer within duration limits", key)
-	}
-	return int(seconds), nil
 }
 
 func parseWaitForRegex(args map[string]any, key string, allowTemplates bool) (*regexp.Regexp, error) {
@@ -178,7 +153,7 @@ func (p *WaitForPlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 		}
 		satisfied := false
 		if opts.path != "" {
-			present, content, err := waitForFile(ctx, conn, opts.path, opts.searchRE != nil || opts.excludeRE != nil)
+			present, content, err := waitForFile(ctx, conn, opts.path, !wantAbsent && (opts.searchRE != nil || opts.excludeRE != nil))
 			if err != nil {
 				return plugin.Result{Status: plugin.StatusFailed}, err
 			}
@@ -197,15 +172,21 @@ func (p *WaitForPlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 				ports = []int{22, 80, 443}
 			}
 			reachable := false
+			dial := (&net.Dialer{}).DialContext
+			if _, local := plugin.LocalFromContext(ctx); !local {
+				// Missing forwarding transport cannot establish a stopped port.
+				if conn == nil {
+					return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("wait_for requires an SSH connection")
+				}
+				client := conn.GetClient()
+				if client == nil {
+					return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("wait_for requires an SSH client")
+				}
+				dial = client.DialContext
+			}
 			for _, candidate := range ports {
 				probeCtx, cancel := context.WithTimeout(ctx, time.Second)
-				// SSH direct-tcpip makes localhost and private addresses relative to the
-				// managed host rather than the controller's network namespace.
 				endpoint := net.JoinHostPort(host, strconv.Itoa(candidate))
-				dial := (&net.Dialer{}).DialContext
-				if _, local := plugin.LocalFromContext(ctx); !local {
-					dial = conn.GetClient().DialContext
-				}
 				socket, err := dial(probeCtx, "tcp", endpoint)
 				cancel()
 				if err == nil {
@@ -215,6 +196,9 @@ func (p *WaitForPlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 				}
 			}
 			satisfied = reachable != wantAbsent
+		}
+		if err := ctx.Err(); err != nil {
+			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("wait_for condition not met: %w", err)
 		}
 		if satisfied {
 			return plugin.Result{Status: plugin.StatusOk, Msg: "wait_for condition satisfied"}, nil
@@ -227,6 +211,7 @@ func (p *WaitForPlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 		}
 	}
 }
+
 func waitForFile(ctx context.Context, conn plugin.ServerConnection, file string, read bool) (bool, string, error) {
 	if _, local := plugin.LocalFromContext(ctx); local {
 		name, err := localTaskPath(ctx, file)
@@ -251,14 +236,35 @@ func waitForFile(ctx context.Context, conn plugin.ServerConnection, file string,
 		body, err := io.ReadAll(io.LimitReader(open, 65536))
 		return true, string(body), err
 	}
+	if conn == nil {
+		return false, "", fmt.Errorf("wait_for requires an SSH connection")
+	}
 	session, err := conn.NewSession()
 	if err != nil {
 		return false, "", err
 	}
 	defer session.Close()
-	command := fmt.Sprintf("if test -e %s; then printf 'PRESENT\n'; head -c 65536 -- %s; else printf 'ABSENT\n'; fi", util.ShellEscape(file), util.ShellEscape(file))
-	output, err := session.CombinedOutput(command)
-	return strings.HasPrefix(string(output), "PRESENT\n"), strings.TrimPrefix(string(output), "PRESENT\n"), err
+	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+	defer stop()
+	path := util.ShellEscape(file)
+	probe := "printf 'PRESENT\\n'"
+	if read {
+		probe += fmt.Sprintf(" && test -f %s && head -c 65536 -- %s", path, path)
+	}
+	output, err := session.Output(fmt.Sprintf("if test -e %s; then %s; else printf 'ABSENT\\n'; fi", path, probe))
+	if ctx.Err() != nil {
+		return false, "", ctx.Err()
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if string(output) == "ABSENT\n" {
+		return false, "", nil
+	}
+	if content, ok := strings.CutPrefix(string(output), "PRESENT\n"); ok && (read || content == "") {
+		return true, content, nil
+	}
+	return false, "", fmt.Errorf("invalid wait_for file probe response")
 }
 
 func waitForDelay(ctx context.Context, delay time.Duration) error {

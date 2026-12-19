@@ -3,7 +3,7 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"math"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,7 +17,6 @@ import (
 const (
 	defaultExpectTimeoutSeconds = 30
 	defaultExpectEndPrompt      = `#|\$|\%|\>`
-	maxExpectTimeoutSeconds     = uint64(math.MaxInt64 / time.Second)
 )
 
 // ExpectPlugin implements the expect functionality
@@ -36,9 +35,6 @@ type expectOptions struct {
 	chdir       string
 	outputVar   string
 	timeout     time.Duration
-	hasTimeout  bool
-	timeoutRaw  string
-	timeoutTmpl bool
 }
 
 func init() {
@@ -59,7 +55,7 @@ func parseExpectOptions(args map[string]any, allowTemplates bool) (expectOptions
 	if opts.command, err = config.GetStringArg(args, "command", ""); err != nil {
 		return expectOptions{}, err
 	}
-	if opts.command == "" {
+	if strings.TrimSpace(opts.command) == "" {
 		return expectOptions{}, fmt.Errorf("expect requires 'command' parameter")
 	}
 
@@ -111,21 +107,11 @@ func parseExpectOptions(args map[string]any, allowTemplates bool) (expectOptions
 		return expectOptions{}, err
 	}
 
-	opts.timeout = defaultExpectTimeoutSeconds * time.Second
-	if rawTimeout, exists := args["timeout"]; exists {
-		if strTimeout, ok := rawTimeout.(string); ok && allowTemplates && strings.Contains(strTimeout, "{{") {
-			opts.timeoutRaw = strTimeout
-			opts.timeoutTmpl = true
-		} else {
-			secs, ok := unsignedDecimal(rawTimeout)
-			if !ok || secs == 0 || secs > maxExpectTimeoutSeconds {
-				return expectOptions{}, fmt.Errorf("expect 'timeout' must be a positive integer number of seconds")
-			}
-			opts.timeout = time.Duration(secs) * time.Second
-			opts.hasTimeout = true
-		}
+	seconds, err := parseSecondsOption(args, "timeout", defaultExpectTimeoutSeconds, 1, allowTemplates)
+	if err != nil {
+		return expectOptions{}, err
 	}
-
+	opts.timeout = time.Duration(seconds) * time.Second
 	return opts, nil
 }
 
@@ -140,6 +126,63 @@ func (p *ExpectPlugin) ValidateRendered(args map[string]any) error {
 	return err
 }
 
+// PrepareArguments also serves callers that bypass the executor. Prompt
+// patterns are map keys, so the normal value renderer cannot expand them.
+func (p *ExpectPlugin) PrepareArguments(args map[string]any, vs *plugin.VariableStore) (map[string]any, error) {
+	if vs == nil {
+		return args, nil
+	}
+	var data map[string]any
+	render := func(text string) string {
+		if !strings.Contains(text, "{{") {
+			return text
+		}
+		if data == nil {
+			data = vs.GetAllForTemplate()
+		}
+		return util.RenderTemplateSecure(text, data, func(key string) string {
+			value, _ := vs.GetSensitive(key)
+			return value
+		})
+	}
+	var prepared map[string]any
+	set := func(key string, value any) {
+		if prepared == nil {
+			prepared = maps.Clone(args)
+		}
+		prepared[key] = value
+	}
+	for _, key := range []string{"command", "end_prompt", "chdir", "timeout"} {
+		if text, ok := args[key].(string); ok && strings.Contains(text, "{{") {
+			set(key, render(text))
+		}
+	}
+	responses, _ := args["responses"].(map[string]any)
+	for prompt, answer := range responses {
+		text, _ := answer.(string)
+		if !strings.Contains(prompt, "{{") && !strings.Contains(text, "{{") {
+			continue
+		}
+		rendered := make(map[string]any, len(responses))
+		for pattern, value := range responses {
+			key := render(pattern)
+			if _, duplicate := rendered[key]; duplicate {
+				return nil, fmt.Errorf("expect 'responses' contains duplicate rendered prompts")
+			}
+			if raw, ok := value.(string); ok {
+				value = render(raw)
+			}
+			rendered[key] = value
+		}
+		set("responses", rendered)
+		break
+	}
+	if prepared == nil {
+		return args, nil
+	}
+	return prepared, nil
+}
+
 func (p *ExpectPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
 	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
 	return result, err
@@ -152,95 +195,24 @@ func (p *ExpectPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.
 		return plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] expect skipped"}, writes, nil
 	}
 
-	// 静态预检（允许尚未渲染的模板字段），保证非法参数零 I/O。
-	opts, err := parseExpectOptions(args, true)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-
-	// 获取变量存储与模板数据。
 	vs, _ := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
-	var templateData map[string]any
-	if vs != nil {
-		templateData = vs.GetAllForTemplate()
-	} else {
-		templateData = make(map[string]any)
-	}
-
-	// 敏感变量解析器。
-	secureResolver := func(key string) string {
-		if vs != nil {
-			if val, exists := vs.GetSensitive(key); exists {
-				return val
-			}
-		}
-		return ""
-	}
-
-	// 安全渲染命令、应答对与可选参数（保留模板化键的安全渲染）。
-	renderedCommand := util.RenderTemplateSecure(opts.command, templateData, secureResolver)
-	renderedEndPrompt := util.RenderTemplateSecure(opts.endPrompt, templateData, secureResolver)
-	renderedChdir := util.RenderTemplateSecure(opts.chdir, templateData, secureResolver)
-
-	expectPairs := make([]plugin.ExpectPair, len(opts.expectPairs))
-	renderedResponses := make(map[string]any, len(opts.expectPairs))
-	for i, pair := range opts.expectPairs {
-		renderedPrompt := util.RenderTemplateSecure(pair.Prompt, templateData, secureResolver)
-		renderedAnswer := util.RenderTemplateSecure(pair.Answer, templateData, secureResolver)
-		expectPairs[i] = plugin.ExpectPair{
-			Prompt: renderedPrompt,
-			Answer: renderedAnswer,
-		}
-		renderedResponses[renderedPrompt] = renderedAnswer
-	}
-
-	// 组装渲染后参数并在创建 session 前执行严格校验。
-	renderedArgs := map[string]any{
-		"command":   renderedCommand,
-		"responses": renderedResponses,
-	}
-	if renderedEndPrompt != "" {
-		renderedArgs["end_prompt"] = renderedEndPrompt
-	}
-	if renderedChdir != "" {
-		renderedArgs["chdir"] = renderedChdir
-	}
-	if opts.outputVar != "" {
-		renderedArgs["output_var"] = opts.outputVar
-	}
-	if opts.timeoutTmpl {
-		renderedArgs["timeout"] = util.RenderTemplateSecure(opts.timeoutRaw, templateData, secureResolver)
-	} else if opts.hasTimeout {
-		renderedArgs["timeout"] = args["timeout"]
-	}
-
-	renderedOpts, err := parseExpectOptions(renderedArgs, false)
+	args, err := p.PrepareArguments(args, vs)
 	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-	// 当多个模板化键渲染为相同键时，仍逐对校验全部 prompt 正则。
-	for _, pair := range expectPairs {
-		if _, err := regexp.Compile(pair.Prompt); err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("expect 'responses' contains invalid prompt regex")
-		}
+	opts, err := parseExpectOptions(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-
-	command := renderedOpts.command
-	if renderedOpts.chdir != "" {
-		command = fmt.Sprintf("cd %s && %s", util.ShellEscape(renderedOpts.chdir), command)
+	command := opts.command
+	if opts.chdir != "" {
+		command = fmt.Sprintf("cd %s && %s", util.ShellEscape(opts.chdir), command)
 	}
-
-	endPrompt := renderedOpts.endPrompt
-	if endPrompt == "" {
-		endPrompt = defaultExpectEndPrompt
-	}
-
-	// 未显式指定 timeout 时优先沿用上下文超时，否则使用默认 30s。
-	timeoutDuration := renderedOpts.timeout
-	if !renderedOpts.hasTimeout {
-		if t, ok := ctx.Value(plugin.ContextKeyTimeout).(time.Duration); ok && t > 0 {
-			timeoutDuration = t
-		}
+	if opts.endPrompt == "" {
+		opts.endPrompt = defaultExpectEndPrompt
 	}
 
 	// 创建会话。
@@ -251,14 +223,14 @@ func (p *ExpectPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.
 	defer session.Close()
 
 	// 创建交互式执行器。
-	exec, err := plugin.NewInteractiveCommandExecutor(session, timeoutDuration)
+	exec, err := plugin.NewInteractiveCommandExecutor(session, opts.timeout)
 	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to create executor: %w", err)
 	}
 	defer exec.Close()
 
 	// 执行交互式命令并原样传回写入证据。
-	output, writes, err := exec.ExecuteWithWriteOutcome(command, expectPairs, endPrompt)
+	output, writes, err := exec.ExecuteWithWriteOutcome(command, opts.expectPairs, opts.endPrompt)
 	if err != nil {
 		return plugin.Result{
 			Status: plugin.StatusFailed,
@@ -272,8 +244,8 @@ func (p *ExpectPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.
 	}
 
 	// 若指定 output_var 则保存输出到变量。
-	if vs != nil && renderedOpts.outputVar != "" {
-		vs.Set(renderedOpts.outputVar, output)
+	if vs != nil && opts.outputVar != "" {
+		vs.Set(opts.outputVar, output)
 	}
 
 	return plugin.Result{

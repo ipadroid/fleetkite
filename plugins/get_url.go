@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"path"
 	"regexp"
@@ -26,8 +25,7 @@ const (
 	getURLPostMoveExitCode = 114 // mv 已成功替换目标文件，后续 chown/chmod 失败
 	getURLMoveFailExitCode = 115 // mv 本身失败，状态无法确认
 
-	defaultGetURLTimeout    = 30
-	maxGetURLTimeoutSeconds = min(int64(math.MaxInt), int64(math.MaxInt64/time.Second))
+	defaultGetURLTimeout = 30
 )
 
 var _ plugin.WriteAwarePlugin = (*GetUrlPlugin)(nil)
@@ -55,7 +53,7 @@ func (p *GetUrlPlugin) Name() string {
 // parseGetURLOptions 校验并解析 get_url 参数；仅在 Validate 阶段允许未渲染的模板值。
 // 所有错误信息仅包含字段名，不泄露原始参数值。
 func parseGetURLOptions(args map[string]interface{}, allowTemplates bool) (getURLOptions, error) {
-	opts := getURLOptions{timeout: defaultGetURLTimeout}
+	var opts getURLOptions
 	var err error
 
 	if opts.url, err = config.GetStringArg(args, "url", ""); err != nil {
@@ -94,7 +92,7 @@ func parseGetURLOptions(args map[string]interface{}, allowTemplates bool) (getUR
 		return getURLOptions{}, err
 	}
 
-	if opts.timeout, err = parseGetURLTimeout(args, allowTemplates); err != nil {
+	if opts.timeout, err = parseSecondsOption(args, "timeout", defaultGetURLTimeout, 1, allowTemplates); err != nil {
 		return getURLOptions{}, err
 	}
 
@@ -103,21 +101,6 @@ func parseGetURLOptions(args map[string]interface{}, allowTemplates bool) (getUR
 	}
 
 	return opts, nil
-}
-
-func parseGetURLTimeout(args map[string]interface{}, allowTemplates bool) (int, error) {
-	raw, exists := args["timeout"]
-	if !exists {
-		return defaultGetURLTimeout, nil
-	}
-	if v, _ := raw.(string); allowTemplates && strings.Contains(v, "{{") {
-		return defaultGetURLTimeout, nil
-	}
-	seconds, ok := unsignedDecimal(raw)
-	if !ok || seconds == 0 || seconds > uint64(maxGetURLTimeoutSeconds) {
-		return 0, fmt.Errorf("argument 'timeout' must be a positive integer within duration limits")
-	}
-	return int(seconds), nil
 }
 
 var downloadHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")

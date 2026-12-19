@@ -35,6 +35,13 @@ func TestInvalidRenderedArgumentsStopBeforeInvocation(t *testing.T) {
 		{"yum", map[string]any{"name": "demo", "state": "{{ missing }}"}},
 		{"dnf", map[string]any{"name": "demo", "state": "{{ missing }}"}},
 		{"http", map[string]any{"url": "{{ missing }}"}},
+		{"file", map[string]any{"path": "/tmp/demo", "state": "{{ missing }}"}},
+		{"stat", map[string]any{"path": "/tmp/demo", "follow": "{{ missing }}"}},
+		{"wait_for", map[string]any{"port": "{{ missing }}"}},
+		{"expect", map[string]any{"command": "echo", "responses": map[string]any{}, "timeout": "{{ missing }}"}},
+		{"assert", map[string]any{"that": "true", "quiet": "{{ missing }}"}},
+		{"expect", map[string]any{"command": "echo", "responses": map[string]any{"{{ pattern }}": "answer"}}},
+		{"expect", map[string]any{"command": "echo", "responses": map[string]any{"{{ other }}": "x", "ready": "y"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := plugin.ValidateTask(tc.name, tc.args); err != nil {
@@ -44,6 +51,8 @@ func TestInvalidRenderedArgumentsStopBeforeInvocation(t *testing.T) {
 				tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
 				vs := plugin.NewVariableStore()
 				vs.Set("previous", "keep")
+				vs.Set("pattern", "[missing")
+				vs.Set("other", "ready")
 				task := config.Task{Type: tc.name, Args: tc.args, Register: "previous", Until: "false", Retries: 3, Delay: 10, IgnoreErrors: true, FailedWhen: "false", ChangedWhen: "true", Notify: []string{"restart"}}
 				handlers := map[string]bool{}
 				start := time.Now()

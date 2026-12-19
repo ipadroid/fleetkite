@@ -42,6 +42,13 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 		}
 		call.local = &plugin.LocalConnection{Directory: base}
 	}
+	if preparer, ok := p.(plugin.ArgumentPreparer); ok {
+		var err error
+		renderedArgs, err = preparer.PrepareArguments(renderedArgs, vs)
+		if err != nil {
+			return tr.invalidArguments(task.Type, err)
+		}
+	}
 	validate := p.Validate
 	if strict, ok := p.(plugin.RenderedValidator); ok {
 		validate = strict.ValidateRendered

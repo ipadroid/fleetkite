@@ -512,18 +512,18 @@ func TestGetUrlPlugin_OptionValidation(t *testing.T) {
 		{"timeout wrong type", base("timeout", true), "timeout", "true", false, false},
 		{"timeout zero", base("timeout", 0), "timeout", "", false, false},
 		{"timeout negative", base("timeout", -5), "timeout", "-5", false, false},
-		{"timeout int64 overflow", base("timeout", maxGetURLTimeoutSeconds+1), "timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10), false, false},
+		{"timeout int64 overflow", base("timeout", maxArgumentSeconds+1), "timeout", strconv.FormatInt(maxArgumentSeconds+1, 10), false, false},
 		{"timeout float fractional", base("timeout", 1.5), "timeout", "1.5", false, false},
 		{"timeout float nan", base("timeout", math.NaN()), "timeout", "NaN", false, false},
 		{"timeout float inf", base("timeout", math.Inf(1)), "timeout", "Inf", false, false},
-		{"timeout float overflow", base("timeout", float64(maxGetURLTimeoutSeconds+1)), "timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10), false, false},
+		{"timeout float overflow", base("timeout", float64(maxArgumentSeconds+1)), "timeout", strconv.FormatInt(maxArgumentSeconds+1, 10), false, false},
 		{"timeout string empty", base("timeout", ""), "timeout", "", false, false},
 		{"timeout string unit", base("timeout", "30s"), "timeout", "30s", false, false},
 		{"timeout string plus", base("timeout", "+30"), "timeout", "+30", false, false},
 		{"timeout string space", base("timeout", " 30"), "timeout", " 30", false, false},
 		{"timeout string decimal", base("timeout", "1.5"), "timeout", "1.5", false, false},
 		{"timeout string zero", base("timeout", "0"), "timeout", "", false, false},
-		{"timeout string overflow", base("timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10)), "timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10), false, false},
+		{"timeout string overflow", base("timeout", strconv.FormatInt(maxArgumentSeconds+1, 10)), "timeout", strconv.FormatInt(maxArgumentSeconds+1, 10), false, false},
 		{"timeout template", base("timeout", "{{ dl_timeout }}"), "timeout", "dl_timeout", true, false},
 
 		{"headers invalid name", base("headers", map[string]any{"bad key": "private"}), "headers", "private", false, false},
@@ -607,7 +607,7 @@ func TestGetUrlPlugin_OptionValidation(t *testing.T) {
 		{"int64", int64(18), "18"},
 		{"float64 integer", float64(25), "25"},
 		{"decimal string", "45", "45"},
-		{"max boundary", maxGetURLTimeoutSeconds, strconv.FormatInt(maxGetURLTimeoutSeconds, 10)},
+		{"max boundary", maxArgumentSeconds, strconv.FormatInt(maxArgumentSeconds, 10)},
 	}
 	for _, tc := range validTimeouts {
 		t.Run("valid timeout "+tc.name, func(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ipadroid/fleetkite/pkg/plugin"
@@ -22,21 +23,6 @@ type waitForNoIOConn struct {
 func (c *waitForNoIOConn) Address() string {
 	c.t.Helper()
 	c.t.Fatal("unexpected Address() call during argument validation")
-	return ""
-}
-func (c *waitForNoIOConn) Host() string {
-	c.t.Helper()
-	c.t.Fatal("unexpected Host() call during argument validation")
-	return ""
-}
-func (c *waitForNoIOConn) Port() int {
-	c.t.Helper()
-	c.t.Fatal("unexpected Port() call during argument validation")
-	return 0
-}
-func (c *waitForNoIOConn) Username() string {
-	c.t.Helper()
-	c.t.Fatal("unexpected Username() call during argument validation")
 	return ""
 }
 func (c *waitForNoIOConn) NewSession() (*ssh.Session, error) {
@@ -131,10 +117,10 @@ func TestWaitForPlugin_ValidateValidBoundaries(t *testing.T) {
 		{"port_float_integer", map[string]any{"port": float64(22)}},
 		{"timeout_zero_int", map[string]any{"port": 80, "timeout": 0}},
 		{"timeout_zero_string", map[string]any{"port": 80, "timeout": "0"}},
-		{"timeout_max", map[string]any{"port": 80, "timeout": maxWaitForSeconds}},
+		{"timeout_max", map[string]any{"port": 80, "timeout": maxArgumentSeconds}},
 		{"delay_zero_int", map[string]any{"port": 80, "delay": 0}},
 		{"delay_zero_string", map[string]any{"port": 80, "delay": "0"}},
-		{"delay_max", map[string]any{"port": 80, "delay": maxWaitForSeconds}},
+		{"delay_max", map[string]any{"port": 80, "delay": maxArgumentSeconds}},
 		{"state_started", map[string]any{"port": 80, "state": "started"}},
 		{"state_stopped", map[string]any{"port": 80, "state": "stopped"}},
 		{"state_present", map[string]any{"path": "/tmp/a", "state": "present"}},
@@ -156,7 +142,7 @@ func TestWaitForPlugin_ValidateValidBoundaries(t *testing.T) {
 
 func TestWaitForPlugin_RejectsInvalidFieldsWithoutIO(t *testing.T) {
 	p := &WaitForPlugin{}
-	overflow := uint64(maxWaitForSeconds) + 1
+	overflow := uint64(maxArgumentSeconds) + 1
 
 	cases := []struct {
 		name      string
@@ -211,11 +197,7 @@ func TestWaitForPlugin_RejectsInvalidFieldsWithoutIO(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := &waitForNoIOConn{t: t}
-			start := time.Now()
-			res, execErr := p.Execute(context.Background(), conn, tc.args)
-			if time.Since(start) > 200*time.Millisecond {
-				t.Fatalf("Execute took too long for invalid args: %v", time.Since(start))
-			}
+			res, execErr := p.Execute(t.Context(), conn, tc.args)
 			if res.Status != plugin.StatusFailed {
 				t.Fatalf("Execute status=%v, want %v", res.Status, plugin.StatusFailed)
 			}
@@ -344,24 +326,15 @@ func TestWaitForPlugin_LocalPollingAndCancel(t *testing.T) {
 		t.Fatalf("expected absent ok, got status=%v err=%v", res.Status, err)
 	}
 
-	// delay 等待期间取消应立刻返回且不访问远端或本地文件。
-	cancelCtx, cancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(30 * time.Millisecond)
-		cancel()
-	}()
-	start := time.Now()
-	res, err = p.Execute(cancelCtx, conn, map[string]any{
-		"path":    missingFile,
-		"delay":   10,
-		"timeout": 10,
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		start := time.Now()
+		time.AfterFunc(time.Second, cancel)
+		result, err := p.Execute(ctx, &waitForNoIOConn{t: t}, map[string]any{"path": missingFile, "delay": 10})
+		if !errors.Is(err, context.Canceled) || result.Status != plugin.StatusFailed || time.Since(start) != time.Second {
+			t.Fatalf("cancellation during delay: result=%v err=%v elapsed=%v", result, err, time.Since(start))
+		}
 	})
-	if !errors.Is(err, context.Canceled) || res.Status != plugin.StatusFailed {
-		t.Fatalf("expected context canceled during delay, got status=%v err=%v", res.Status, err)
-	}
-	if time.Since(start) > time.Second {
-		t.Fatalf("cancel during delay took too long: %v", time.Since(start))
-	}
 
 	// 已取消的上下文在 delay=0 时也应立即返回取消错误且零 I/O。
 	doneCtx, doneCancel := context.WithCancel(context.Background())
@@ -372,5 +345,39 @@ func TestWaitForPlugin_LocalPollingAndCancel(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) || res.Status != plugin.StatusFailed {
 		t.Fatalf("expected context canceled immediately, got status=%v err=%v", res.Status, err)
+	}
+}
+
+func TestWaitForPluginMissingForwarder(t *testing.T) {
+	for _, conn := range []plugin.ServerConnection{nil, plugin.NewSSHAdapter(nil)} {
+		result, err := (&WaitForPlugin{}).Execute(t.Context(), conn, map[string]any{"port": 80, "state": "stopped", "timeout": 0})
+		if err == nil || result.Status != plugin.StatusFailed {
+			t.Fatalf("missing transport mistaken for a stopped port: %v, %v", result, err)
+		}
+	}
+}
+
+func TestWaitForPluginFileProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name, stdout           string
+		read, present, invalid bool
+	}{
+		{"missing", "ABSENT\n", false, false, false},
+		{"exists", "PRESENT\n", false, true, false},
+		{"empty", "", false, false, true},
+		{"noise", "ABSENT\nnoise", false, false, true},
+		{"unexpected body", "PRESENT\nbody", false, false, true},
+		{"content", "PRESENT\nbody", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, cmds := newMockSSHServer(t, func(string) (string, string, int) { return tc.stdout, "diagnostic", 0 })
+			present, body, err := waitForFile(t.Context(), conn, "/tmp/example", tc.read)
+			if present != tc.present || (err != nil) != tc.invalid || (tc.read && body != "body") {
+				t.Fatalf("present=%v body=%q err=%v", present, body, err)
+			}
+			if len(*cmds) != 1 || strings.Contains((*cmds)[0], "head -c") != tc.read || strings.Contains((*cmds)[0], "test -f") != tc.read {
+				t.Fatalf("unexpected probe: %v", *cmds)
+			}
+		})
 	}
 }

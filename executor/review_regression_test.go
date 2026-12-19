@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -94,6 +95,19 @@ func reviewSSHFixture(t *testing.T, block bool, reply func(string) (string, int)
 								if err == nil {
 									server.Serve()
 									server.Close()
+								}
+								return
+							}
+							if req.Type == "pty-req" {
+								req.Reply(true, nil)
+								continue
+							}
+							if req.Type == "shell" {
+								// Record the first command, then drop the interactive
+								// channel before any prompt or exit status arrives.
+								req.Reply(true, nil)
+								if line, err := bufio.NewReader(ch).ReadString('\n'); err == nil {
+									reply(strings.TrimSuffix(line, "\n"))
 								}
 								return
 							}

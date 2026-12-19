@@ -100,7 +100,7 @@ func TestCLIInspectionAndMachineExitCodes(t *testing.T) {
 		t.Fatalf("expected one stdout report and a stderr recap: %d %q %v", code, out, err)
 	}
 	code, out, _ = callCLI(ctx, "tasks: [{type: stat, args: {path: /etc/os-release, follow: sometimes}}]", "validate", "--inline", "--config", "-", "--format", "json")
-	if code != exitUsage || !json.Valid([]byte(out)) || !strings.Contains(out, "expects boolean") {
+	if code != exitUsage || !json.Valid([]byte(out)) || !strings.Contains(out, "follow") || !strings.Contains(out, "boolean") || strings.Contains(out, "sometimes") {
 		t.Fatalf("expected invalid argument error: %d %s", code, out)
 	}
 	code, out, _ = callCLI(ctx, "tasks: [{type: debug, args: wrong}]", "validate", "--inline", "--config", "-", "--format", "json")
@@ -369,7 +369,17 @@ func TestValidatePluginArgumentTypes(t *testing.T) {
 		{"get_url", `{url: "https://example.invalid/a", dest: dest, timeout: "30s"}`, exitUsage},
 		{"git", `{repo: repo, dest: dest, force: sometimes}`, exitUsage},
 		{"git", `{repo: repo, dest: dest, force: "{{ clean }}", typo: true}`, exitUsage},
-		{"stat", `{path: /tmp/a, follow: "{{ unresolved }}"}`, exitUsage},
+		{"stat", `{path: /tmp/a, follow: "{{ follow }}"}`, 0},
+		{"stat", `{path: /tmp/a, get_md5: 1}`, exitUsage},
+		{"file", `{path: /tmp/a, state: "{{ state }}", mode: "0644"}`, 0},
+		{"file", `{path: /tmp/a, owner: 1001}`, exitUsage},
+		{"wait_for", `{port: "{{ port }}", delay: "0", timeout: "30"}`, 0},
+		{"wait_for", `{host: localhost, port: 0}`, exitUsage},
+		{"wait_for", `{path: /tmp/a, search_regex: "["}`, exitUsage},
+		{"expect", `{command: echo, responses: {}, timeout: "{{ seconds }}"}`, 0},
+		{"expect", `{command: echo, responses: {ready: 123}}`, exitUsage},
+		{"assert", `{that: ["1 == 1"], quiet: "{{ quiet }}"}`, 0},
+		{"assert", `{that: ["true", " "]}`, exitUsage},
 	} {
 		input := "servers: [{ip: localhost, user: test}]\ntasks:\n  - type: " + tc.kind + "\n    args: " + tc.args + "\n"
 		for _, mode := range []string{"--strict", "--inline"} {

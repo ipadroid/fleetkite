@@ -20,11 +20,6 @@ func privilegedStore(ctx context.Context, conn plugin.ServerConnection, args map
 	return executor.NewPrivilegedFileStore(ctx, conn, args, transferSecurity(ctx))
 }
 
-func fileAttrs(args map[string]any) executor.FileAttributes {
-	attrs, _ := parseFileAttrs(args)
-	return attrs
-}
-
 func parseFileAttrs(args map[string]any) (executor.FileAttributes, error) {
 	mode, modeErr := config.GetStringArg(args, "mode", "")
 	owner, ownerErr := config.GetStringArg(args, "owner", "")

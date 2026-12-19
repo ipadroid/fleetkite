@@ -138,6 +138,13 @@ type Plugin interface {
 	Name() string
 }
 
+// ArgumentPreparer handles plugin-specific template positions such as map keys
+// after normal value interpolation and before validation or connection acquisition.
+// Implementations must be side-effect free and leave the input and store intact.
+type ArgumentPreparer interface {
+	PrepareArguments(args map[string]any, vars *VariableStore) (map[string]any, error)
+}
+
 // RenderedValidator is optional. Validate may defer checks on templates,
 // whereas ValidateRendered must check the arguments as they will be used.
 // Both checks must be free of I/O and side effects.
