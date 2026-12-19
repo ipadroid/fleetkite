@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
@@ -15,23 +15,24 @@ import (
 )
 
 var (
-	celProgramCache sync.Map // map[string]cel.Program
-	celCacheSize    int64
+	celCacheMu      sync.RWMutex
+	celProgramCache       = make(map[string]cel.Program)
 	maxCELCacheSize int64 = 5000
 )
 
 // ClearCELCache clears the compiled CEL program cache.
 func ClearCELCache() {
-	celProgramCache.Range(func(key, value interface{}) bool {
-		celProgramCache.Delete(key)
-		return true
-	})
-	atomic.StoreInt64(&celCacheSize, 0)
+	celCacheMu.Lock()
+	celProgramCache = make(map[string]cel.Program)
+	celCacheMu.Unlock()
 }
 
 // GetCELCacheSize returns current number of cached CEL programs.
 func GetCELCacheSize() int64 {
-	return atomic.LoadInt64(&celCacheSize)
+	celCacheMu.RLock()
+	size := int64(len(celProgramCache))
+	celCacheMu.RUnlock()
+	return size
 }
 
 // transformInOperator converts Ansible-style 'x in y' and 'y contains x' expressions to CEL-compatible form.
@@ -93,23 +94,44 @@ func transformInOperator(condition string) string {
 	return condition
 }
 
+func writeLengthPrefixed(b *strings.Builder, s string) {
+	b.WriteString(strconv.Itoa(len(s)))
+	b.WriteByte(':')
+	b.WriteString(s)
+}
+
 func buildCacheKey(transformedCondition string, flatEnv map[string]interface{}) string {
+	var b strings.Builder
+	writeLengthPrefixed(&b, transformedCondition)
 	if len(flatEnv) == 0 {
-		return transformedCondition
+		return b.String()
 	}
+
 	keys := make([]string, 0, len(flatEnv))
-	for k, v := range flatEnv {
-		keys = append(keys, k+":"+getCelType(v).String())
+	for k := range flatEnv {
+		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return transformedCondition + "@" + strings.Join(keys, ",")
+
+	// 使用长度前缀编码表达式、变量名和类型，避免分隔符碰撞
+	b.WriteByte('#')
+	b.WriteString(strconv.Itoa(len(keys)))
+	b.WriteByte('#')
+	for _, k := range keys {
+		writeLengthPrefixed(&b, k)
+		writeLengthPrefixed(&b, getCelType(flatEnv[k]).String())
+	}
+	return b.String()
 }
 
 func getOrCreateProgram(transformedCondition string, originalCondition string, flatEnv map[string]interface{}) (cel.Program, error) {
 	cacheKey := buildCacheKey(transformedCondition, flatEnv)
-	if val, ok := celProgramCache.Load(cacheKey); ok {
-		return val.(cel.Program), nil
+	celCacheMu.RLock()
+	if val, ok := celProgramCache[cacheKey]; ok {
+		celCacheMu.RUnlock()
+		return val, nil
 	}
+	celCacheMu.RUnlock()
 
 	envOpts := make([]cel.EnvOption, 0, len(flatEnv)+1)
 	envOpts = append(envOpts, ext.Strings())
@@ -134,11 +156,15 @@ func getOrCreateProgram(transformedCondition string, originalCondition string, f
 		return nil, fmt.Errorf("failed to create program: %w", err)
 	}
 
-	if atomic.LoadInt64(&celCacheSize) < maxCELCacheSize {
-		if _, loaded := celProgramCache.LoadOrStore(cacheKey, program); !loaded {
-			atomic.AddInt64(&celCacheSize, 1)
-		}
+	celCacheMu.Lock()
+	if existing, ok := celProgramCache[cacheKey]; ok {
+		celCacheMu.Unlock()
+		return existing, nil
 	}
+	if int64(len(celProgramCache)) < maxCELCacheSize {
+		celProgramCache[cacheKey] = program
+	}
+	celCacheMu.Unlock()
 
 	return program, nil
 }
