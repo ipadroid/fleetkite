@@ -14,10 +14,18 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
-func streamDirectory(ctx context.Context, conn plugin.ServerConnection, store *PrivilegedFileStore, entries []directoryTransferEntry, limit int64) error {
+func streamDirectory(ctx context.Context, conn plugin.ServerConnection, store *PrivilegedFileStore, entries []directoryTransferEntry, limit int64) (plugin.WriteOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return plugin.WriteOutcome{}, err
+	}
 	privileged := store != nil
 	command := "/bin/bash -c " + util.ShellEscape(directoryStreamHelper) + " fleetkite " +
 		util.ShellEscape(privilegedFileHelper) + " " + strconv.FormatInt(limit, 10)
+	session, err := conn.NewSession()
+	if err != nil {
+		return plugin.WriteOutcome{}, err
+	}
+	defer session.Close()
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	var input io.Reader = reader
@@ -34,13 +42,27 @@ func streamDirectory(ctx context.Context, conn plugin.ServerConnection, store *P
 		writer.CloseWithError(err)
 		written <- err
 	}()
-	_, err := runFileSession(ctx, conn, "recursive upload", command, input, 1024)
+	session.Stdin = input
+	stdout := fileSessionOutput{limit: 1024}
+	stderr := fileSessionOutput{limit: 16 << 10}
+	session.Stdout = &stdout
+	session.Stderr = &stderr
+	runErr := session.Run(command)
 	reader.Close()
 	archiveErr := <-written
-	if err != nil {
-		return err
+	if runErr != nil {
+		if ctx.Err() != nil {
+			return plugin.WriteOutcome{Unconfirmed: true}, ctx.Err()
+		}
+		return plugin.WriteOutcome{Unconfirmed: true}, fmt.Errorf("remote file %s: %w (%s)", "recursive upload", runErr, strings.TrimSpace(stderr.data.String()))
 	}
-	return archiveErr
+	if stdout.truncated {
+		return plugin.WriteOutcome{Unconfirmed: true}, fmt.Errorf("remote file %s exceeded its output limit", "recursive upload")
+	}
+	if archiveErr != nil {
+		return plugin.WriteOutcome{Unconfirmed: true}, archiveErr
+	}
+	return plugin.WriteOutcome{Applied: true}, nil
 }
 
 func writeDirectoryArchive(ctx context.Context, output io.Writer, entries []directoryTransferEntry, privileged bool) error {
