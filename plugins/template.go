@@ -26,11 +26,9 @@ func (p *TemplatePlugin) Name() string {
 }
 
 type templateOptions struct {
+	attrs      executor.FileAttributes
 	src        string
 	dest       string
-	mode       string
-	owner      string
-	group      string
 	engine     string
 	delimiters []string
 }
@@ -63,13 +61,7 @@ func parseTemplateOptions(args map[string]any, allowTemplates bool) (templateOpt
 	if opts.dest == "" {
 		return templateOptions{}, fmt.Errorf("dest is required for template plugin")
 	}
-	if opts.mode, err = config.GetStringArg(args, "mode", ""); err != nil {
-		return templateOptions{}, err
-	}
-	if opts.owner, err = config.GetStringArg(args, "owner", ""); err != nil {
-		return templateOptions{}, err
-	}
-	if opts.group, err = config.GetStringArg(args, "group", ""); err != nil {
+	if opts.attrs, err = parseFileAttrs(args); err != nil {
 		return templateOptions{}, err
 	}
 
@@ -157,7 +149,7 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	if store != nil {
-		attrs := fileAttrs(args)
+		attrs := opts.attrs
 		prior, err := store.Snapshot(ctx, opts.dest, attrs)
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, err
@@ -174,9 +166,9 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	}
 
 	needsModeUpdate := false
-	if opts.mode != "" {
+	if opts.attrs.Mode != "" {
 		currentMode, err := p.getFileMode(conn, opts.dest)
-		needsModeUpdate = err != nil || currentMode != strings.TrimLeft(opts.mode, "0")
+		needsModeUpdate = err != nil || currentMode != strings.TrimLeft(opts.attrs.Mode, "0")
 	}
 	if !remoteNeedsUpdate && !needsModeUpdate {
 		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Template %s is already up to date", opts.dest)}, writes, nil
@@ -229,15 +221,15 @@ func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 	}
 
 	// 7. Set mode if specified
-	if opts.mode != "" {
+	if opts.attrs.Mode != "" {
 		session, err := conn.NewSession()
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to create session for chmod: %w", err)
 		}
 		defer session.Close()
-		if err := session.Run(fmt.Sprintf("chmod %s %s", util.ShellEscape(opts.mode), util.ShellEscape(opts.dest))); err != nil {
+		if err := session.Run(fmt.Sprintf("chmod %s %s", util.ShellEscape(opts.attrs.Mode), util.ShellEscape(opts.dest))); err != nil {
 			writes.Unconfirmed = true
-			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to set mode %s on %s: %w", opts.mode, opts.dest, err)
+			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to set mode %s on %s: %w", opts.attrs.Mode, opts.dest, err)
 		}
 	}
 

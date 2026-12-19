@@ -358,3 +358,25 @@ func copyDirForTest(src, dst string) error {
 		return os.WriteFile(target, data, 0644)
 	})
 }
+
+func TestValidatePluginArgumentTypes(t *testing.T) {
+	for _, tc := range []struct {
+		kind, args string
+		want       int
+	}{
+		{"git", `{repo: repo, dest: dest, force: "{{ clean }}"}`, 0},
+		{"get_url", `{url: "https://example.invalid/a", dest: dest, timeout: "30"}`, 0},
+		{"get_url", `{url: "https://example.invalid/a", dest: dest, timeout: "30s"}`, exitUsage},
+		{"git", `{repo: repo, dest: dest, force: sometimes}`, exitUsage},
+		{"git", `{repo: repo, dest: dest, force: "{{ clean }}", typo: true}`, exitUsage},
+		{"stat", `{path: /tmp/a, follow: "{{ unresolved }}"}`, exitUsage},
+	} {
+		input := "servers: [{ip: localhost, user: test}]\ntasks:\n  - type: " + tc.kind + "\n    args: " + tc.args + "\n"
+		for _, mode := range []string{"--strict", "--inline"} {
+			code, out, stderr := callCLI(t.Context(), input, "validate", mode, "--config", "-")
+			if code != tc.want {
+				t.Errorf("%s %s %s: got %d, want %d: %s %s", mode, tc.kind, tc.args, code, tc.want, out, stderr)
+			}
+		}
+	}
+}

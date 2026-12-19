@@ -117,7 +117,7 @@ var catalogue = map[string]PluginInfo{
 		append([]Argument{required("url", "string", "HTTP or HTTPS URL."), required("dest", "string", "Remote destination file."),
 			arg("checksum", "string", "Expected checksum, for example sha256:<hex>."),
 			optional("force", "boolean", false, "Download even if the destination already exists."),
-			optional("timeout", "integer", 30, "Download timeout in seconds."), arg("headers", "object or string", "Map of headers or a single header line.")}, filePermissions...)...),
+			optional("timeout", "integer or string", 30, "Positive whole seconds or a decimal string."), arg("headers", "object or string", "Map of headers or a single header line.")}, filePermissions...)...),
 	"git": info("Clone or update a Git checkout on the target.", map[string]any{"repo": "https://example.com/example.git", "dest": "/tmp/fleetkite-example"},
 		required("repo", "string", "Repository URL or remote-local path."), required("dest", "string", "Remote checkout directory."),
 		optional("version", "string", "HEAD", "Git branch, tag or revision."), optional("force", "boolean", false, "Reset local changes before updating.")),
@@ -323,6 +323,14 @@ func PluginArgumentError(task config.Task) error {
 		}
 		spec := entry.Arguments[index]
 		value := task.Args[key]
+		// Static validation has already accepted this template. Only defer a
+		// boolean when invocation will validate the rendered value again.
+		if text, ok := value.(string); ok && spec.Type == "boolean" && strings.Contains(text, "{{") {
+			p, _ := plugin.GetPlugin(task.Type)
+			if _, strict := p.(plugin.RenderedValidator); strict {
+				continue
+			}
+		}
 		if !argumentType(spec.Type, value) {
 			return fmt.Errorf("task %q: %s.%s expects %s", task.Name, task.Type, key, spec.Type)
 		}

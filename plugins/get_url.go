@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ipadroid/fleetkite/config"
+	"github.com/ipadroid/fleetkite/executor"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 	"golang.org/x/crypto/ssh"
@@ -34,12 +35,10 @@ var _ plugin.WriteAwarePlugin = (*GetUrlPlugin)(nil)
 type GetUrlPlugin struct{}
 
 type getURLOptions struct {
+	attrs    executor.FileAttributes
 	url      string
 	dest     string
 	checksum string
-	owner    string
-	group    string
-	mode     string
 	timeout  int
 	force    bool
 	headers  []string
@@ -87,13 +86,7 @@ func parseGetURLOptions(args map[string]interface{}, allowTemplates bool) (getUR
 		}
 	}
 
-	if opts.owner, err = config.GetStringArg(args, "owner", ""); err != nil {
-		return getURLOptions{}, err
-	}
-	if opts.group, err = config.GetStringArg(args, "group", ""); err != nil {
-		return getURLOptions{}, err
-	}
-	if opts.mode, err = config.GetStringArg(args, "mode", ""); err != nil {
+	if opts.attrs, err = parseFileAttrs(args); err != nil {
 		return getURLOptions{}, err
 	}
 
@@ -321,15 +314,15 @@ func (p *GetUrlPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.
 
 	// 属性设置
 	var postMoveCmds []string
-	if opts.owner != "" || opts.group != "" {
-		ownership := opts.owner
-		if opts.group != "" {
-			ownership = fmt.Sprintf("%s:%s", opts.owner, opts.group)
+	if opts.attrs.Owner != "" || opts.attrs.Group != "" {
+		ownership := opts.attrs.Owner
+		if opts.attrs.Group != "" {
+			ownership = fmt.Sprintf("%s:%s", opts.attrs.Owner, opts.attrs.Group)
 		}
 		postMoveCmds = append(postMoveCmds, fmt.Sprintf("chown %s %s", util.ShellEscape(ownership), eTarget))
 	}
-	if opts.mode != "" {
-		postMoveCmds = append(postMoveCmds, fmt.Sprintf("chmod %s %s", util.ShellEscape(opts.mode), eTarget))
+	if opts.attrs.Mode != "" {
+		postMoveCmds = append(postMoveCmds, fmt.Sprintf("chmod %s %s", util.ShellEscape(opts.attrs.Mode), eTarget))
 	}
 	if len(postMoveCmds) > 0 {
 		cmdParts = append(cmdParts, fmt.Sprintf("{ %s; } || exit %d", strings.Join(postMoveCmds, " && "), getURLPostMoveExitCode))

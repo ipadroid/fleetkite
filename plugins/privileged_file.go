@@ -3,6 +3,7 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,10 +21,15 @@ func privilegedStore(ctx context.Context, conn plugin.ServerConnection, args map
 }
 
 func fileAttrs(args map[string]any) executor.FileAttributes {
-	mode, _ := config.GetStringArg(args, "mode", "")
-	owner, _ := config.GetStringArg(args, "owner", "")
-	group, _ := config.GetStringArg(args, "group", "")
-	return executor.FileAttributes{Mode: mode, Owner: owner, Group: group}
+	attrs, _ := parseFileAttrs(args)
+	return attrs
+}
+
+func parseFileAttrs(args map[string]any) (executor.FileAttributes, error) {
+	mode, modeErr := config.GetStringArg(args, "mode", "")
+	owner, ownerErr := config.GetStringArg(args, "owner", "")
+	group, groupErr := config.GetStringArg(args, "group", "")
+	return executor.FileAttributes{Mode: mode, Owner: owner, Group: group}, errors.Join(modeErr, ownerErr, groupErr)
 }
 
 func updatePrivilegedFileWithOutcome(ctx context.Context, store *executor.PrivilegedFileStore, dest string,

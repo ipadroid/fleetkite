@@ -27,6 +27,7 @@ func (p *TransferPlugin) Name() string {
 }
 
 type transferOptions struct {
+	attrs      executor.FileAttributes
 	localPath  string
 	remotePath string
 	direction  string
@@ -54,6 +55,9 @@ func parseTransferOptions(args map[string]any, allowTemplates bool) (transferOpt
 		return transferOptions{}, fmt.Errorf("remote_path is required")
 	}
 
+	if opts.attrs, err = parseFileAttrs(args); err != nil {
+		return transferOptions{}, err
+	}
 	opts.direction, err = config.GetStringArg(args, "direction", "upload")
 	if err != nil {
 		return transferOptions{}, err
@@ -173,7 +177,7 @@ func (p *TransferPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugi
 			result, err := privilegedDownload(ctx, store, remotePath, localPath)
 			return localFileOutcome(ctx, result, err)
 		}
-		attrs := fileAttrs(args)
+		attrs := opts.attrs
 		prior, err := store.Snapshot(ctx, remotePath, attrs)
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, err
