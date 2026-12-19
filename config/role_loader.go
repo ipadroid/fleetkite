@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,86 +43,70 @@ func (c *Config) loadRole(roleName, configDir, roleWorkspace string) ([]Task, []
 	if _, err := os.Stat(roleDir); err != nil {
 		return nil, nil, fmt.Errorf("role %q not found: %w", roleName, err)
 	}
-	var loadedTasks []Task
-	var loadedHandlers []Task
-
-	// Load tasks
-	tasksPath := filepath.Join(roleDir, "tasks", "main.yml")
-	if _, err := os.Stat(tasksPath); os.IsNotExist(err) {
-		tasksPath = filepath.Join(roleDir, "tasks", "main.yaml")
+	tasks, err := loadRoleList(roleDir, "tasks", true)
+	if err != nil {
+		return nil, nil, err
 	}
-	if _, err := os.Stat(tasksPath); err != nil {
-		return nil, nil, fmt.Errorf("role %q tasks file: %w", roleName, err)
+	for i := range tasks {
+		if tasks[i].Name == "" {
+			tasks[i].Name = fmt.Sprintf("[%s] Task %d", roleName, i)
+		} else {
+			tasks[i].Name = fmt.Sprintf("[%s] %s", roleName, tasks[i].Name)
+		}
 	}
-	if _, err := os.Stat(tasksPath); err == nil {
-		data, err := os.ReadFile(tasksPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read role tasks: %w", err)
-		}
-		var roleTasks []Task
-		if err := yaml.Unmarshal(data, &roleTasks); err != nil {
-			return nil, nil, fmt.Errorf("failed to parse role tasks YAML: %w", err)
-		}
-		tasksDir := filepath.Dir(tasksPath)
-		// Add role prefix to task names if needed, or just append
-		for i := range roleTasks {
-			roleTasks[i].SourceDir = roleDir
-			roleTasks[i].RoleDir = roleDir
-			roleTasks[i].TaskFileDir = tasksDir
-			if roleTasks[i].Name == "" {
-				roleTasks[i].Name = fmt.Sprintf("[%s] Task %d", roleName, i)
-			} else {
-				roleTasks[i].Name = fmt.Sprintf("[%s] %s", roleName, roleTasks[i].Name)
-			}
-		}
-		loadedTasks = append(loadedTasks, roleTasks...)
+	// Handler names must continue to match notify references.
+	handlers, err := loadRoleList(roleDir, "handlers", false)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	// Load handlers (优先 main.yml，兼容 main.yaml)
-	handlersPath := filepath.Join(roleDir, "handlers", "main.yml")
-	if _, err := os.Stat(handlersPath); os.IsNotExist(err) {
-		handlersPath = filepath.Join(roleDir, "handlers", "main.yaml")
+	data, err := readRoleMain(roleDir, "vars", false)
+	if err != nil {
+		return nil, nil, err
 	}
-	if _, err := os.Stat(handlersPath); err == nil {
-		data, err := os.ReadFile(handlersPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read role handlers: %w", err)
-		}
-		var roleHandlers []Task
-		if err := yaml.Unmarshal(data, &roleHandlers); err != nil {
-			return nil, nil, fmt.Errorf("failed to parse role handlers YAML: %w", err)
-		}
-		handlersDir := filepath.Dir(handlersPath)
-		for i := range roleHandlers {
-			roleHandlers[i].SourceDir = roleDir
-			roleHandlers[i].RoleDir = roleDir
-			roleHandlers[i].TaskFileDir = handlersDir
-		}
-		// NOTE: Handlers keep their original names (no prefix) to match notify references
-		loadedHandlers = append(loadedHandlers, roleHandlers...)
-	}
-
-	// Load variables (优先 main.yml，兼容 main.yaml)
-	varsPath := filepath.Join(roleDir, "vars", "main.yml")
-	if _, err := os.Stat(varsPath); os.IsNotExist(err) {
-		varsPath = filepath.Join(roleDir, "vars", "main.yaml")
-	}
-	if _, err := os.Stat(varsPath); err == nil {
-		data, err := os.ReadFile(varsPath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to read role vars: %w", err)
-		}
-		var roleVars map[string]interface{}
+	if data != nil {
+		var roleVars map[string]any
 		if err := yaml.Unmarshal(data, &roleVars); err != nil {
 			return nil, nil, fmt.Errorf("failed to parse role vars YAML: %w", err)
 		}
 		if c.GlobalVars == nil {
-			c.GlobalVars = make(map[string]interface{})
+			c.GlobalVars = make(map[string]any)
 		}
-		for k, v := range roleVars {
-			c.GlobalVars[k] = v
-		}
+		maps.Copy(c.GlobalVars, roleVars)
 	}
+	return tasks, handlers, nil
+}
 
-	return loadedTasks, loadedHandlers, nil
+func loadRoleList(roleDir, kind string, required bool) ([]Task, error) {
+	data, err := readRoleMain(roleDir, kind, required)
+	if err != nil || data == nil {
+		return nil, err
+	}
+	tasks, err := ParseTaskList(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse role %s YAML: %w", kind, err)
+	}
+	dir := filepath.Join(roleDir, kind)
+	for i := range tasks {
+		tasks[i].SourceDir = roleDir
+		tasks[i].RoleDir = roleDir
+		tasks[i].TaskFileDir = dir
+	}
+	return tasks, nil
+}
+
+// Only a missing file permits fallback. Other errors must not silently
+// disable an optional handler or variable file.
+func readRoleMain(roleDir, kind string, required bool) ([]byte, error) {
+	dir := filepath.Join(roleDir, kind)
+	data, err := os.ReadFile(filepath.Join(dir, "main.yml"))
+	if os.IsNotExist(err) {
+		data, err = os.ReadFile(filepath.Join(dir, "main.yaml"))
+	}
+	if !required && os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read role %s: %w", kind, err)
+	}
+	return data, nil
 }

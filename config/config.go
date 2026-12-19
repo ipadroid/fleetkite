@@ -144,21 +144,20 @@ type LoopControl struct {
 
 // Task represents a task to be executed
 type Task struct {
-	Connection        string `yaml:"connection,omitempty" json:"connection,omitempty"`
-	Compensate        []Task `yaml:"compensate,omitempty" json:"compensate,omitempty"`
-	invalidCompensate bool
-	ignoreErrorsSet   bool
-	invalidTimeout    bool
-	invalidControl    string
-	Timeout           string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	SourceDir         string `yaml:"-" json:"-"`
-	RoleDir           string `yaml:"-" json:"-"`
-	TaskFileDir       string `yaml:"-" json:"-"`
-	ExecutionID       string `yaml:"-" json:"-"`
-	NoLog             bool   `yaml:"no_log,omitempty" json:"no_log,omitempty"`
-	Diff              *bool  `yaml:"diff,omitempty" json:"diff,omitempty"`
-	Name              string `yaml:"name" json:"name"`
-	Type              string `yaml:"type" json:"type"` // Plugin type (e.g., "shell", "file", "transfer_file", "set_fact")
+	Connection      string `yaml:"connection,omitempty" json:"connection,omitempty"`
+	Compensate      []Task `yaml:"compensate,omitempty" json:"compensate,omitempty"`
+	ignoreErrorsSet bool
+	invalidTimeout  bool
+	invalidControl  string
+	Timeout         string `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	SourceDir       string `yaml:"-" json:"-"`
+	RoleDir         string `yaml:"-" json:"-"`
+	TaskFileDir     string `yaml:"-" json:"-"`
+	ExecutionID     string `yaml:"-" json:"-"`
+	NoLog           bool   `yaml:"no_log,omitempty" json:"no_log,omitempty"`
+	Diff            *bool  `yaml:"diff,omitempty" json:"diff,omitempty"`
+	Name            string `yaml:"name" json:"name"`
+	Type            string `yaml:"type" json:"type"` // Plugin type (e.g., "shell", "file", "transfer_file", "set_fact")
 
 	// 高级特性（可选）
 	When         interface{}  `yaml:"when,omitempty" json:"when,omitempty"`                   // Condition to execute (string or []string for multiple conditions)
@@ -330,23 +329,8 @@ func parseConfigDocument(data []byte, isJSON bool) (*Config, error) {
 		}
 	}
 
-	// Handle Tasks
-	if tasksData, ok := rawData["tasks"].([]interface{}); ok {
-		cfg.Tasks = parseTasks(tasksData)
-	}
-
-	// Handle Handlers
-	if handlersData, ok := rawData["handlers"].([]interface{}); ok {
-		cfg.Handlers = parseTasks(handlersData)
-	}
-
-	// Handle Roles
-	if rolesData, ok := rawData["roles"].([]interface{}); ok {
-		for _, r := range rolesData {
-			if role, ok := r.(string); ok {
-				cfg.Roles = append(cfg.Roles, role)
-			}
-		}
+	if err := parseExecutionLists(rawData, &cfg.Tasks, &cfg.Handlers, &cfg.Roles); err != nil {
+		return nil, err
 	}
 
 	// Handle GlobalVars
@@ -354,14 +338,11 @@ func parseConfigDocument(data []byte, isJSON bool) (*Config, error) {
 		cfg.GlobalVars = varsData
 	}
 
-	// Handle Plays
-	if playsData, ok := rawData["plays"].([]interface{}); ok {
-		plays, err := parsePlays(playsData)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Plays = plays
+	plays, err := parseObjects("plays", rawData["plays"], parsePlay)
+	if err != nil {
+		return nil, err
 	}
+	cfg.Plays = plays
 
 	if err := parseTargetInventory(cfg, rawData); err != nil {
 		return nil, err
@@ -506,143 +487,6 @@ func parseServer(data map[string]interface{}) Server {
 	return server
 }
 
-func parseTask(data map[string]interface{}) Task {
-	task := Task{Connection: ReadConnection(data)}
-	task.readExecutionControls(data)
-	if v, ok := data["diff"].(bool); ok {
-		task.Diff = &v
-	}
-
-	if v, ok := data["name"].(string); ok {
-		task.Name = v
-	}
-	if v, ok := data["type"].(string); ok {
-		task.Type = v
-	}
-	if v, ok := data["when"]; ok {
-		task.When = v
-	}
-	if v, ok := data["tags"].([]interface{}); ok {
-		for _, t := range v {
-			if ts, ok := t.(string); ok {
-				task.Tags = append(task.Tags, ts)
-			}
-		}
-	}
-	if v, ok := data["notify"].([]interface{}); ok {
-		for _, n := range v {
-			if ns, ok := n.(string); ok {
-				task.Notify = append(task.Notify, ns)
-			}
-		}
-	}
-	if v, ok := data["loop"]; ok {
-		task.Loop = v
-	}
-	if v, ok := data["register"].(string); ok {
-		task.Register = v
-	}
-	if v, ok := data["failed_when"].(string); ok {
-		task.FailedWhen = v
-	}
-	if v, ok := data["failed_when"].(bool); ok {
-		task.FailedWhen = strconv.FormatBool(v)
-	}
-	if v, ok := data["changed_when"].(string); ok {
-		task.ChangedWhen = v
-	}
-	if v, ok := data["changed_when"].(bool); ok {
-		task.ChangedWhen = strconv.FormatBool(v)
-	}
-	if v, ok := data["until"].(string); ok {
-		task.Until = v
-	}
-	if v, ok := data["delegate_to"].(string); ok {
-		task.DelegateTo = v
-	}
-	if v, ok := data["args"].(map[string]interface{}); ok {
-		task.Args = v
-	}
-
-	// Handle become
-	if v, ok := data["become_method"].(string); ok {
-		task.BecomeMethod = v
-	}
-	if v, ok := data["become_user"].(string); ok {
-		task.BecomeUser = v
-	}
-	if v, ok := data["become_password"].(string); ok {
-		task.BecomePassword = v
-	}
-
-	// Handle loop_control
-	if lcData, ok := data["loop_control"].(map[string]interface{}); ok {
-		task.LoopControl = &LoopControl{}
-		if v, ok := lcData["indexed_items"].(bool); ok {
-			task.LoopControl.IndexedItems = v
-		}
-		if v, ok := lcData["label"].(string); ok {
-			task.LoopControl.Label = v
-		}
-	}
-
-	// Handle Block/Rescue/Always
-	if blockData, ok := data["block"].([]interface{}); ok {
-		for _, b := range blockData {
-			if bm, ok := b.(map[string]interface{}); ok {
-				task.Block = append(task.Block, parseTask(bm))
-			}
-		}
-	}
-	if rescueData, ok := data["rescue"].([]interface{}); ok {
-		for _, r := range rescueData {
-			if rm, ok := r.(map[string]interface{}); ok {
-				task.Rescue = append(task.Rescue, parseTask(rm))
-			}
-		}
-	}
-	if alwaysData, ok := data["always"].([]interface{}); ok {
-		for _, a := range alwaysData {
-			if am, ok := a.(map[string]interface{}); ok {
-				task.Always = append(task.Always, parseTask(am))
-			}
-		}
-	}
-
-	if raw, exists := data["compensate"]; exists {
-		items, ok := raw.([]interface{})
-		task.invalidCompensate = !ok
-		for _, entry := range items {
-			if value, ok := entry.(map[string]interface{}); ok {
-				task.Compensate = append(task.Compensate, parseTask(value))
-			} else {
-				task.invalidCompensate = true
-			}
-		}
-	}
-
-	return task
-}
-
-func parseTasks(data []interface{}) []Task {
-	var tasks []Task
-	for _, t := range data {
-		if tm, ok := t.(map[string]interface{}); ok {
-			tasks = append(tasks, parseTask(tm))
-		}
-	}
-	return tasks
-}
-
-// ParseTaskList loads an included task list with the same types as inline tasks.
-func ParseTaskList(data []byte) ([]Task, error) {
-	var tasks []interface{}
-	if err := yaml.Unmarshal(data, &tasks); err != nil {
-		return nil, err
-	}
-	return parseTasks(tasks), nil
-}
-
 func parsePlay(data map[string]interface{}) (Play, error) {
 	play := Play{Connection: ReadConnection(data)}
 	play.Serial = data["serial"]
@@ -663,35 +507,10 @@ func parsePlay(data map[string]interface{}) (Play, error) {
 	if v, ok := data["vars"].(map[string]interface{}); ok {
 		play.Vars = v
 	}
-	if v, ok := data["roles"].([]interface{}); ok {
-		for _, r := range v {
-			if rs, ok := r.(string); ok {
-				play.Roles = append(play.Roles, rs)
-			}
-		}
+	if err := parseExecutionLists(data, &play.Tasks, &play.Handlers, &play.Roles); err != nil {
+		return Play{}, err
 	}
-	if v, ok := data["tasks"].([]interface{}); ok {
-		play.Tasks = parseTasks(v)
-	}
-	if v, ok := data["handlers"].([]interface{}); ok {
-		play.Handlers = parseTasks(v)
-	}
-
 	return play, nil
-}
-
-func parsePlays(data []interface{}) ([]Play, error) {
-	var plays []Play
-	for i, p := range data {
-		if pm, ok := p.(map[string]interface{}); ok {
-			play, err := parsePlay(pm)
-			if err != nil {
-				return nil, fmt.Errorf("plays[%d]: %w", i, err)
-			}
-			plays = append(plays, play)
-		}
-	}
-	return plays, nil
 }
 
 func processConfig(cfg *Config, configDir, roleWorkspace string) (*Config, error) {
@@ -1088,90 +907,4 @@ func LoadConfigWithBase(text, baseDir string) (*Config, error) {
 // LoadConfigWithRoleWorkspace checks a private role workspace first while using baseDir for playbook files.
 func LoadConfigWithRoleWorkspace(text, baseDir, roleWorkspace string) (*Config, error) {
 	return parseConfigWithRoleWorkspace([]byte(text), false, baseDir, roleWorkspace)
-}
-
-func validateTasks(tasks []Task, plugins map[string]extension.Selected) error {
-	for i := range tasks {
-		task := &tasks[i]
-		if err := task.validateExecutionControls(); err != nil {
-			return err
-		}
-		if err := ValidateConnection(task.Connection); err != nil {
-			return fmt.Errorf("task %q: %w", task.Name, err)
-		}
-		if task.Name == "" {
-			task.Name = fmt.Sprintf("Task %d", i)
-		}
-		if task.invalidCompensate {
-			return fmt.Errorf("task %q: compensate must be a list of tasks", task.Name)
-		}
-		if len(task.Compensate) > 0 {
-			if task.Loop != nil || task.Async > 0 || task.DelegateTo != "" || len(task.Block) > 0 ||
-				task.Type == "include_tasks" || task.Type == "include_vars" || task.Type == "include_role" {
-				return fmt.Errorf("task %q: compensate requires a synchronous task on the current host", task.Name)
-			}
-			for _, action := range task.Compensate {
-				if len(action.Compensate) > 0 || action.Loop != nil || action.Async > 0 || action.DelegateTo != "" ||
-					action.RunOnce || action.IgnoreErrors || len(action.Block) > 0 || action.Type == "include_tasks" || action.Type == "include_vars" || action.Type == "include_role" {
-					return fmt.Errorf("task %q: compensation steps must be synchronous tasks on the current host", task.Name)
-				}
-			}
-			if err := validateTasks(task.Compensate, plugins); err != nil {
-				return fmt.Errorf("task %q compensation: %w", task.Name, err)
-			}
-		}
-
-		if len(task.Block) > 0 {
-			if err := validateTasks(task.Block, plugins); err != nil {
-				return err
-			}
-			if err := validateTasks(task.Rescue, plugins); err != nil {
-				return err
-			}
-			if err := validateTasks(task.Always, plugins); err != nil {
-				return err
-			}
-			continue
-		}
-		if task.Type == "include_tasks" || task.Type == "include_vars" {
-			if _, ok := task.Args["file"]; !ok {
-				return fmt.Errorf("%s requires file", task.Type)
-			}
-			continue
-		}
-		if task.Type == "include_role" {
-			rawName, ok := task.Args["name"]
-			if !ok {
-				return fmt.Errorf("task %q: include_role requires name", task.Name)
-			}
-			roleName, ok := rawName.(string)
-			if !ok || strings.TrimSpace(roleName) == "" {
-				return fmt.Errorf("task %q: include_role name must be a non-empty string", task.Name)
-			}
-			if !strings.Contains(roleName, "{{") && !ValidRoleName(roleName) {
-				return fmt.Errorf("task %q: invalid role name %q", task.Name, roleName)
-			}
-			continue
-		}
-		if task.Type == "" {
-			return fmt.Errorf("task %q: type is required", task.Name)
-		}
-		if extension.ValidID(task.Type) {
-			selected, ok := plugins[task.Type]
-			if !ok {
-				return fmt.Errorf("task %q: plugin %s has no pin in %s", task.Name, task.Type, extension.LockName)
-			}
-			if task.Async > 0 {
-				return fmt.Errorf("task %q: external plugins do not support async", task.Name)
-			}
-			if err := selected.Bundle.ValidateDraft(task.Args); err != nil {
-				return fmt.Errorf("task %q (%s): %w", task.Name, task.Type, err)
-			}
-			continue
-		}
-		if err := plugin.ValidateTask(task.Type, task.Args); err != nil {
-			return fmt.Errorf("task %q: %w", task.Name, err)
-		}
-	}
-	return nil
 }

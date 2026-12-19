@@ -181,3 +181,42 @@ plays:
 		t.Fatalf("outcomes=%+v events=%v", got, statuses)
 	}
 }
+
+func TestIncludePreflightPreservesHostState(t *testing.T) {
+	for _, tc := range []struct{ name, tasks, handlers string }{
+		{"malformed tasks", "- [", "- {name: restart, type: debug}"},
+		{"malformed handlers", "- {type: debug}", "- ["},
+		{"bad nested control", "- {type: set_fact, args: {started: true}}\n- {block: [{type: debug, timeout: 0}]}", "- {name: restart, type: debug}"},
+		{"bad handler control", "- {type: debug}", "- {name: restart, type: debug, no_log: 1}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			role := filepath.Join(base, "roles", "sample")
+			writeTestFile(t, filepath.Join(role, "vars", "main.yml"), "owner: replaced\n")
+			writeTestFile(t, filepath.Join(role, "handlers", "main.yml"), tc.handlers)
+			writeTestFile(t, filepath.Join(role, "tasks", "main.yml"), tc.tasks)
+			tr := NewTaskRunner(&config.Config{BaseDir: base}, time.Second, logger.NewDiscardLogger(), 1, nil)
+			reg := &runtimeHandlers{list: []config.Task{{Name: "restart", Type: "original"}}}
+			ctx := context.WithValue(t.Context(), runtimeHandlersKey{}, reg)
+			vs := plugin.NewVariableStore()
+			vs.Set("owner", "original")
+			task := config.Task{Type: "include_role", Args: map[string]any{"name": "sample"}}
+			_, err := tr.executeTaskContext(ctx, nil, config.Server{Connection: "local"}, task, vs, nil)
+			if err == nil || vs.Get("owner") != "original" || vs.GetAll()["started"] != nil || len(reg.list) != 1 || reg.list[0].Type != "original" {
+				t.Errorf("error=%v owner=%v started=%v handlers=%v", err, vs.Get("owner"), vs.Get("started"), reg.list)
+			}
+		})
+	}
+}
+
+func TestIncludeTasksValidatesBeforeFirstAction(t *testing.T) {
+	base := t.TempDir()
+	writeTestFile(t, filepath.Join(base, "tasks.yml"), "- {type: set_fact, args: {started: true}}\n- {type: debug, until: 1}\n")
+	tr := NewTaskRunner(&config.Config{BaseDir: base}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	vs := plugin.NewVariableStore()
+	task := config.Task{Type: "include_tasks", Args: map[string]any{"file": "tasks.yml"}}
+	_, err := tr.executeTaskContext(t.Context(), nil, config.Server{Connection: "local"}, task, vs, nil)
+	if err == nil || !strings.Contains(err.Error(), "until") || vs.GetAll()["started"] != nil {
+		t.Fatalf("started=%v, err=%v", vs.Get("started"), err)
+	}
+}

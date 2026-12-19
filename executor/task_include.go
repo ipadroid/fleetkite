@@ -115,9 +115,9 @@ func (tr *TaskRunner) executeIncludeTasksContext(ctx context.Context, sshClient 
 		return fmt.Errorf("task '%s': failed to read file '%s': %w", task.Name, resolvedPath, err)
 	}
 
-	tasks, err := config.ParseTaskList(data)
+	tasks, err := config.ParseIncludedTasks(data)
 	if err != nil {
-		return fmt.Errorf("task '%s': failed to parse YAML from '%s': %w", task.Name, resolvedPath, err)
+		return fmt.Errorf("task '%s': invalid included tasks in '%s': %w", task.Name, resolvedPath, err)
 	}
 
 	prefix := task.ExecutionID
@@ -354,17 +354,14 @@ func (tr *TaskRunner) executeIncludeRoleContext(ctx context.Context, sshClient *
 	if err != nil {
 		return fmt.Errorf("task '%s': %w", task.Name, err)
 	}
+	var roleVars map[string]any
 	if varsPath != "" {
 		data, err := os.ReadFile(varsPath)
 		if err != nil {
 			return fmt.Errorf("task '%s': failed to read role vars '%s': %w", task.Name, varsPath, err)
 		}
-		var roleVars map[string]interface{}
 		if err := yaml.Unmarshal(data, &roleVars); err != nil {
 			return fmt.Errorf("task '%s': failed to parse role vars '%s': %w", task.Name, varsPath, err)
-		}
-		if len(roleVars) > 0 {
-			vs.MergeVars(roleVars)
 		}
 	}
 
@@ -372,12 +369,13 @@ func (tr *TaskRunner) executeIncludeRoleContext(ctx context.Context, sshClient *
 	if err != nil {
 		return fmt.Errorf("task '%s': %w", task.Name, err)
 	}
+	var roleHandlers []config.Task
 	if handlersPath != "" {
 		data, err := os.ReadFile(handlersPath)
 		if err != nil {
 			return fmt.Errorf("task '%s': failed to read role handlers '%s': %w", task.Name, handlersPath, err)
 		}
-		roleHandlers, err := config.ParseTaskList(data)
+		roleHandlers, err = config.ParseIncludedTasks(data)
 		if err != nil {
 			return fmt.Errorf("task '%s': failed to parse role handlers '%s': %w", task.Name, handlersPath, err)
 		}
@@ -392,9 +390,6 @@ func (tr *TaskRunner) executeIncludeRoleContext(ctx context.Context, sshClient *
 			roleHandlers[i].RoleDir = roleDir
 			roleHandlers[i].TaskFileDir = handlersDir
 		}
-		if reg, ok := ctx.Value(runtimeHandlersKey{}).(*runtimeHandlers); ok {
-			reg.add(roleHandlers)
-		}
 	}
 
 	// 读取并执行角色任务列表
@@ -402,9 +397,20 @@ func (tr *TaskRunner) executeIncludeRoleContext(ctx context.Context, sshClient *
 	if err != nil {
 		return fmt.Errorf("task '%s': failed to read role tasks '%s': %w", task.Name, tasksPath, err)
 	}
-	roleTasks, err := config.ParseTaskList(data)
+	roleTasks, err := config.ParseIncludedTasks(data)
 	if err != nil {
 		return fmt.Errorf("task '%s': failed to parse role tasks '%s': %w", task.Name, tasksPath, err)
+	}
+
+	// Publish only after all three files have been read and validated.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(roleVars) > 0 {
+		vs.MergeVars(roleVars)
+	}
+	if reg, ok := ctx.Value(runtimeHandlersKey{}).(*runtimeHandlers); ok {
+		reg.add(roleHandlers)
 	}
 
 	idPrefix := fmt.Sprintf("%s/role/%x", task.ExecutionID, sha256.Sum256([]byte(tasksPath)))

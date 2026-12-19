@@ -3,43 +3,28 @@ package config
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/ipadroid/fleetkite/pkg/extension"
 	"gopkg.in/yaml.v3"
 )
 
-var strictTaskControls = [...]string{
-	"no_log", "become", "run_once", "async", "poll",
-	"ignore_errors", "timeout", "retries", "delay",
-}
-
-// UnmarshalYAML preserves typed task decoding for static roles while checking
-// controls that YAML would otherwise coerce or silently treat as absent.
+// UnmarshalYAML uses the same scalar and collection rules as playbooks.
 func (task *Task) UnmarshalYAML(node *yaml.Node) error {
-	type plainTask Task
-	decodeErr := node.Decode((*plainTask)(task))
-	var fields map[string]yaml.Node
+	var fields map[string]any
 	if err := node.Decode(&fields); err != nil {
 		return err
 	}
-	controls := make(map[string]any, len(strictTaskControls))
-	for _, key := range strictTaskControls {
-		if field, ok := fields[key]; ok {
-			var value any
-			if err := field.Decode(&value); err != nil {
-				return err
-			}
-			controls[key] = value
-		}
+	parsed, err := parseTask(fields)
+	if err != nil {
+		return err
 	}
-	task.readExecutionControls(controls)
-	// Typed YAML errors omit the field name. Prefer the same task-specific
-	// diagnostic as inline tasks, retaining unrelated decoding errors.
-	if decodeErr != nil && (task.invalidControl != "" || task.invalidTimeout) {
-		return task.validateExecutionControls()
+	if parsed.invalidControl != "" || parsed.invalidTimeout {
+		return parsed.validateExecutionControls()
 	}
-	return decodeErr
+	*task = parsed
+	return nil
 }
 
 func (task *Task) readExecutionControls(data map[string]any) {
@@ -53,9 +38,44 @@ func (task *Task) readExecutionControls(data map[string]any) {
 	task.IgnoreErrors, task.ignoreErrorsSet = readTaskControl[bool](task, data, "ignore_errors")
 	task.Retries, _ = readTaskControl[int](task, data, "retries")
 	task.Delay, _ = readTaskControl[int](task, data, "delay")
+	if raw, exists := data["when"]; exists && !validWhen(raw) && task.invalidControl == "" {
+		task.invalidControl = "when must be a string, boolean or list of conditions"
+	}
+	task.FailedWhen = task.condition(data, "failed_when")
+	task.ChangedWhen = task.condition(data, "changed_when")
+	task.Until = task.condition(data, "until")
 	if raw, ok := data["timeout"]; ok {
 		task.Timeout, task.invalidTimeout = parseTaskTimeout(raw)
 	}
+}
+
+func validWhen(raw any) bool {
+	switch value := raw.(type) {
+	case bool, string:
+		return true
+	case []any:
+		for _, item := range value {
+			if !validWhen(item) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func (task *Task) condition(data map[string]any, key string) string {
+	raw, exists := data[key]
+	switch value := raw.(type) {
+	case string:
+		return value
+	case bool:
+		return strconv.FormatBool(value)
+	}
+	if exists && task.invalidControl == "" {
+		task.invalidControl = key + " must be a string or boolean"
+	}
+	return ""
 }
 
 func readTaskControl[T bool | int](task *Task, data map[string]any, key string) (T, bool) {
