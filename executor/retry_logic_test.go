@@ -95,3 +95,31 @@ func TestRetryStopsDuringDelay(t *testing.T) {
 		}
 	})
 }
+
+func TestRetryRestoresRegisterOnInterruption(t *testing.T) {
+	for _, cancelDuringWait := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			vs := plugin.NewVariableStore()
+			vs.Set("res", "previous")
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if !cancelDuringWait {
+				ctx = t.Context()
+			}
+			calls := 0
+			capture := vs.CaptureWrites()
+			_, err := runAttempts(ctx, config.Task{Register: "res", Until: "false", Delay: 2, Retries: 2}, vs, logger.NewDiscardLogger(), func() (*plugin.Result, error) {
+				calls++
+				if calls == 2 {
+					return nil, errors.New("transport failure")
+				}
+				r := &plugin.Result{Status: plugin.StatusChanged}
+				vs.Set("res", resultVariables(*r))
+				return r, nil
+			})
+			if err == nil || errors.Is(err, context.DeadlineExceeded) != cancelDuringWait || vs.Get("res") != "previous" || len(capture()) != 0 {
+				t.Fatalf("interrupted retry leaked a temporary register: %v %v", err, vs.Get("res"))
+			}
+		})
+	}
+}

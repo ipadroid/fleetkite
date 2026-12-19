@@ -147,6 +147,9 @@ func cloneRunValue(value any) any {
 		return maps.Clone(v)
 	case []string:
 		return slices.Clone(v)
+	case plugin.Result:
+		v.Data = cloneRunValues(v.Data)
+		return v
 	case []byte:
 		return slices.Clone(v)
 	default:

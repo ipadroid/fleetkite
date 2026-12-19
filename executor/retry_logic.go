@@ -14,12 +14,23 @@ import (
 
 // runAttempts owns retry timing and until evaluation. The callback must release
 // all attempt-scoped resources before returning, including on a retryable error.
-func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore, log *logger.Logger, attempt func() (*plugin.Result, error)) (*plugin.Result, error) {
+func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore, log *logger.Logger, attempt func() (*plugin.Result, error)) (final *plugin.Result, failure error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if task.Until == "" {
 		return attempt()
+	}
+	// Attempts publish a temporary register for condition evaluation. If
+	// cancellation interrupts the delay or a later attempt has no result,
+	// restore the original binding instead of exposing a prior success.
+	if task.Register != "" {
+		restore := vs.Preserve(task.Register)
+		defer func() {
+			if failure != nil && (ctx.Err() != nil || final == nil) {
+				restore()
+			}
+		}()
 	}
 	retries, delay := task.Retries, task.Delay
 	if retries <= 0 {

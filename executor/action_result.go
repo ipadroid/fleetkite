@@ -108,6 +108,11 @@ func resultVariables(result plugin.Result) map[string]any {
 	for key, value := range result.Data {
 		values[key] = value
 	}
+	// A plugin may also include its original message in Data (e.g. debug).
+	// Do not let that hide a later condition failure in the register.
+	if result.Status == plugin.StatusFailed && result.Msg != "" {
+		values["msg"] = result.Msg
+	}
 	values["status"] = result.Status
 	if result.Status == plugin.StatusSkipped {
 		values["skipped"] = true

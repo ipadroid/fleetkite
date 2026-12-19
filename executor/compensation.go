@@ -41,8 +41,8 @@ func (stack *compensationStack) add(ctx context.Context, task config.Task, vs *p
 			actions[i].TaskFileDir = task.TaskFileDir
 		}
 	}
-	snapshot := plugin.NewVariableStore()
-	snapshot.MergeVars(vs.GetAll())
+	snapshot := plugin.NewVariableStoreWithPolicy(vs.SensitivePolicy())
+	snapshot.MergeVars(cloneRunValues(vs.GetAll()))
 	*stack = append(*stack, compensationEntry{actions: actions, vars: snapshot})
 }
 
