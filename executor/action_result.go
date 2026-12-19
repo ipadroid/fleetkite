@@ -170,7 +170,6 @@ func resultVariables(result plugin.Result) map[string]any {
 
 func (tr *TaskRunner) applyResultConditions(task config.Task, vs *plugin.VariableStore, action *actionExecution) error {
 	result := &action.result
-	hasWrites := action.writes.Applied || action.writes.Unconfirmed
 	// Apply failed_when logic
 	if task.FailedWhen != "" {
 		failed, conditionErr := tr.evaluateResultCondition("failed_when", task.FailedWhen, *result, vs)
