@@ -116,44 +116,49 @@ func localTemplate(ctx context.Context, args map[string]any, name string, render
 	return localFileChange(ctx, name, args, old, []byte(rendered), info, false)
 }
 
-func localFile(ctx context.Context, args map[string]any, name, state string) (plugin.Result, error) {
+func localFile(ctx context.Context, args map[string]any, name, state string) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
 	name, err := localTaskPath(ctx, name)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	info, err := localFileInfo(name)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	if state == "absent" {
 		if info == nil {
-			return plugin.Result{Status: plugin.StatusOk}, nil
+			return plugin.Result{Status: plugin.StatusOk}, writes, nil
 		}
 		real, err := filepath.EvalSymlinks(name)
 		if err != nil {
-			return failed, err
+			return failed, writes, err
 		}
 		volumeRoot := filepath.VolumeName(real) + string(filepath.Separator)
 		if real == volumeRoot || isDangerousPath(filepath.ToSlash(real)) {
-			return failed, fmt.Errorf("refusing to remove protected local path: %s", name)
+			return failed, writes, fmt.Errorf("refusing to remove protected local path: %s", name)
 		}
 		if !plugin.IsCheckMode(ctx) {
+			if err := ctx.Err(); err != nil {
+				return failed, writes, err
+			}
 			// Directory removal is deliberately restricted to empty directories.
 			if err := os.Remove(name); err != nil {
-				return failed, err
+				return failed, writes, err
 			}
+			writes.Applied = true
 		}
-		return plugin.Result{Status: plugin.StatusChanged, Msg: "Local path removal needed"}, nil
+		return plugin.Result{Status: plugin.StatusChanged, Msg: "Local path removal needed"}, writes, nil
 	}
 	if state != "file" && state != "touch" && state != "directory" {
-		return failed, fmt.Errorf("unsupported local file state %q", state)
+		return failed, writes, fmt.Errorf("unsupported local file state %q", state)
 	}
 	if state == "file" && info == nil {
-		return failed, fmt.Errorf("local file does not exist")
+		return failed, writes, fmt.Errorf("local file does not exist")
 	}
 	if info != nil && ((state == "directory" && !info.IsDir()) || (state != "directory" && !info.Mode().IsRegular())) {
-		return failed, fmt.Errorf("local path does not match the requested type")
+		return failed, writes, fmt.Errorf("local path does not match the requested type")
 	}
 	mode := os.FileMode(0600)
 	if state == "directory" {
@@ -164,21 +169,27 @@ func localFile(ctx context.Context, args map[string]any, name, state string) (pl
 	}
 	mode, err = localPermissions(args, mode)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	if info != nil && info.Mode().Perm() == mode {
-		return plugin.Result{Status: plugin.StatusOk, Msg: "Local path is already in the requested state"}, nil
+		return plugin.Result{Status: plugin.StatusOk, Msg: "Local path is already in the requested state"}, writes, nil
 	}
 	if plugin.IsCheckMode(ctx) {
-		return plugin.Result{Status: plugin.StatusChanged, Msg: "[check mode] would update local path"}, nil
+		return plugin.Result{Status: plugin.StatusChanged, Msg: "[check mode] would update local path"}, writes, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return failed, writes, err
 	}
 	if info == nil {
 		if state == "directory" {
 			err = os.MkdirAll(name, mode)
+			// MkdirAll may already have created intermediate directories.
+			writes.Unconfirmed = err != nil
 		} else {
 			var file *os.File
 			file, err = os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err == nil {
+				writes.Applied = true
 				err = file.Close()
 			}
 		}
@@ -186,9 +197,10 @@ func localFile(ctx context.Context, args map[string]any, name, state string) (pl
 		err = os.Chmod(name, mode)
 	}
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
-	return plugin.Result{Status: plugin.StatusChanged, Msg: "Updated local path"}, nil
+	writes.Applied = true
+	return plugin.Result{Status: plugin.StatusChanged, Msg: "Updated local path"}, writes, nil
 }
 
 func localStat(ctx context.Context, name string, follow, checksum, md5sum bool) (plugin.Result, error) {

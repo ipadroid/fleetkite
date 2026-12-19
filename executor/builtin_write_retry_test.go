@@ -119,7 +119,7 @@ func TestBuiltinWriteRetryPolling(t *testing.T) {
 func TestPrivilegedWriteBeforeDispatch(t *testing.T) {
 	store := testPrivilegedStore(&stubDirectoryConn{})
 	const dest = "/opt/app/output"
-	if _, writes, err := store.manage(t.Context(), dest, "directory", FileAttributes{}); err == nil || writes != (plugin.WriteOutcome{}) {
+	if _, writes, err := store.ManageWithOutcome(t.Context(), dest, "directory", FileAttributes{}); err == nil || writes != (plugin.WriteOutcome{}) {
 		t.Fatalf("manage: %+v %v", writes, err)
 	}
 	if writes, err := store.WriteWithOutcome(t.Context(), dest, FileSnapshot{}, FileAttributes{}, nil); err == nil || writes != (plugin.WriteOutcome{}) {
@@ -153,7 +153,7 @@ func TestTemplateWriteRejectedAfterCommit(t *testing.T) {
 
 func TestPrivilegedDirectoryInvalidReceipt(t *testing.T) {
 	conn, _ := newStubDirectorySSH(t, func(string, []byte) stubDirectoryExecResult { return stubDirectoryExecResult{stdout: "truncated"} })
-	if _, writes, err := testPrivilegedStore(conn).manage(t.Context(), "/opt/app/dir", "directory", FileAttributes{}); err == nil || writes != (plugin.WriteOutcome{Unconfirmed: true}) {
+	if _, writes, err := testPrivilegedStore(conn).ManageWithOutcome(t.Context(), "/opt/app/dir", "directory", FileAttributes{}); err == nil || writes != (plugin.WriteOutcome{Unconfirmed: true}) {
 		t.Fatalf("invalid receipt: %+v %v", writes, err)
 	}
 }

@@ -3,12 +3,13 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"github.com/ipadroid/fleetkite/pkg/util"
 	"path"
 	"strings"
 
 	"github.com/ipadroid/fleetkite/config"
+	"github.com/ipadroid/fleetkite/executor"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
+	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
 // dangerousPaths 包含不允许删除的系统关键路径
@@ -67,138 +68,141 @@ func (p *FilePlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *FilePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	path, _ := config.GetStringArg(args, "path", "")
-	state, _ := config.GetStringArg(args, "state", "file")
-	mode, _ := config.GetStringArg(args, "mode", "")
-	owner, _ := config.GetStringArg(args, "owner", "")
-	group, _ := config.GetStringArg(args, "group", "")
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
 
+func (p *FilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
+	failed := plugin.Result{Status: plugin.StatusFailed}
+	if err := p.Validate(args); err != nil {
+		return failed, writes, err
+	}
+	path, _ := config.GetStringArg(args, "path", "")
+	state, err := config.GetStringArg(args, "state", "file")
+	if err != nil {
+		return failed, writes, err
+	}
 	if _, local := plugin.LocalFromContext(ctx); local {
 		return localFile(ctx, args, path, state)
 	}
+	attrs := fileAttrs(args)
 	store, err := privilegedStore(ctx, conn, args)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return failed, writes, err
 	}
 	if store != nil {
-		changed, err := store.Manage(ctx, path, state, fileAttrs(args))
+		changed, writes, err := store.ManageWithOutcome(ctx, path, state, attrs)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return failed, writes, err
 		}
 		if !changed {
-			return plugin.Result{Status: plugin.StatusOk, Msg: "Privileged path is already in the requested state"}, nil
+			return plugin.Result{Status: plugin.StatusOk, Msg: "Privileged path is already in the requested state"}, writes, nil
 		}
 		msg := "Updated privileged path"
 		if plugin.IsCheckMode(ctx) {
 			msg = "[check mode] would update privileged path"
 		}
-		return plugin.Result{Status: plugin.StatusChanged, Msg: msg}, nil
+		return plugin.Result{Status: plugin.StatusChanged, Msg: msg}, writes, nil
 	}
 
-	needsStateChange := false
-
-	// Pre-check for idempotency
-	checkSession, err := conn.NewSession()
-	if err == nil {
-		switch state {
-		case "directory":
-			err := checkSession.Run(fmt.Sprintf("[ -d %s ]", util.ShellEscape(path)))
-			if err != nil {
-				needsStateChange = true
-			}
-		case "touch":
-			err := checkSession.Run(fmt.Sprintf("[ -f %s ]", util.ShellEscape(path)))
-			if err != nil {
-				needsStateChange = true
-			}
-		case "absent":
-			err := checkSession.Run(fmt.Sprintf("[ -e %s ]", util.ShellEscape(path)))
-			if err == nil {
-				needsStateChange = true // 存在则需要删除
-			}
-		case "file":
-			err := checkSession.Run(fmt.Sprintf("[ -f %s ]", util.ShellEscape(path)))
-			if err != nil {
-				checkSession.Close()
-				return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("file %s does not exist", path)
-			}
-		}
-		checkSession.Close()
-	} else {
-		needsStateChange = true
-	}
-
-	needsAttrChange := (mode != "" || owner != "" || group != "")
-	if needsAttrChange && !needsStateChange {
-		session, err := conn.NewSession()
-		if err == nil {
-			out, statErr := session.CombinedOutput(fmt.Sprintf("stat -c '%%a:%%U:%%G' -- %s", util.ShellEscape(path)))
-			session.Close()
-			fields := strings.Split(strings.TrimSpace(string(out)), ":")
-			if statErr == nil && len(fields) == 3 {
-				needsAttrChange = (mode != "" && strings.TrimLeft(mode, "0") != fields[0]) || (owner != "" && owner != fields[1]) || (group != "" && group != fields[2])
-			}
-		}
-	}
-
-	if !needsStateChange && !needsAttrChange {
-		return plugin.Result{
-			Status: plugin.StatusOk,
-			Msg:    fmt.Sprintf("File/Directory %s is already in target state", path),
-		}, nil
-	}
-
-	var cmds []string
-	if needsStateChange {
-		switch state {
-		case "directory":
-			cmds = append(cmds, fmt.Sprintf("mkdir -p %s", util.ShellEscape(path)))
-		case "touch":
-			cmds = append(cmds, fmt.Sprintf("touch %s", util.ShellEscape(path)))
-		case "absent":
-			// 安全检查：防止删除系统关键目录
-			if isDangerousPath(path) {
-				return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("refusing to remove dangerous path: %s", path)
-			}
-			if plugin.IsCheckMode(ctx) {
-				return plugin.Result{
-					Status: plugin.StatusChanged,
-					Msg:    fmt.Sprintf("[check mode] would remove %s", path),
-				}, nil
-			}
-			cmds = append(cmds, fmt.Sprintf("rm -rf %s", util.ShellEscape(path)))
-			return p.runCommands(conn, cmds)
-		}
-	}
-
-	// 处理属性
-	if mode != "" {
-		cmds = append(cmds, fmt.Sprintf("chmod %s %s", util.ShellEscape(mode), util.ShellEscape(path)))
-	}
-	if owner != "" {
-		cmds = append(cmds, fmt.Sprintf("chown %s %s", util.ShellEscape(owner), util.ShellEscape(path)))
-	}
-	if group != "" {
-		cmds = append(cmds, fmt.Sprintf("chgrp %s %s", util.ShellEscape(group), util.ShellEscape(path)))
-	}
-
-	if plugin.IsCheckMode(ctx) {
-		return plugin.Result{
-			Status: plugin.StatusChanged,
-			Msg:    fmt.Sprintf("[check mode] would modify file/directory %s (state: %s)", path, state),
-		}, nil
-	}
-
-	return p.runCommands(conn, cmds)
+	return manageRemotePath(ctx, conn, path, state, attrs)
 }
 
-func (p *FilePlugin) runCommands(conn plugin.ServerConnection, cmds []string) (plugin.Result, error) {
-	if len(cmds) == 0 {
-		return plugin.Result{Status: plugin.StatusOk}, nil
+func manageRemotePath(ctx context.Context, conn plugin.ServerConnection, path, state string, attrs executor.FileAttributes) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
+	failed := plugin.Result{Status: plugin.StatusFailed}
+	mode, owner, group := attrs.Mode, attrs.Owner, attrs.Group
+	escaped := util.ShellEscape(path)
+	test := "-f"
+	switch state {
+	case "file", "touch":
+	case "directory":
+		test = "-d"
+	case "absent":
+		test = "-e"
+	default:
+		return failed, writes, fmt.Errorf("unsupported file state %q", state)
 	}
+	out, err := runRemoteCommand(ctx, conn, "[ "+test+" "+escaped+" ]", nil)
+	if err != nil && !hasRemoteExitStatus(err, 1) {
+		return failed, writes, fmt.Errorf("file probe failed: %w", err)
+	}
+	if out != "" {
+		return failed, writes, fmt.Errorf("unexpected file probe output")
+	}
+	exists := err == nil
+	unchanged := plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("File/Directory %s is already in target state", path)}
+	var cmds []string
+	if state == "absent" {
+		if !exists {
+			return unchanged, writes, nil
+		}
+		if isDangerousPath(path) {
+			return failed, writes, fmt.Errorf("refusing to remove dangerous path: %s", path)
+		}
+		if plugin.IsCheckMode(ctx) {
+			return plugin.Result{Status: plugin.StatusChanged, Msg: fmt.Sprintf("[check mode] would remove %s", path)}, writes, nil
+		}
+		return applyFileCommands(ctx, conn, []string{"rm -rf -- " + escaped})
+	}
+	if !exists {
+		switch state {
+		case "file":
+			return failed, writes, fmt.Errorf("file %s does not exist", path)
+		case "directory":
+			cmds = append(cmds, "mkdir -p -- "+escaped)
+		case "touch":
+			cmds = append(cmds, "touch -- "+escaped)
+		}
+	} else if mode != "" || owner != "" || group != "" {
+		matches, err := remoteAttributesMatch(ctx, conn, escaped, attrs)
+		if err != nil {
+			return failed, writes, err
+		}
+		if matches {
+			return unchanged, writes, nil
+		}
+	}
+	if mode != "" {
+		cmds = append(cmds, "chmod -- "+util.ShellEscape(mode)+" "+escaped)
+	}
+	if owner != "" {
+		cmds = append(cmds, "chown -- "+util.ShellEscape(owner)+" "+escaped)
+	}
+	if group != "" {
+		cmds = append(cmds, "chgrp -- "+util.ShellEscape(group)+" "+escaped)
+	}
+	if len(cmds) == 0 {
+		return unchanged, writes, nil
+	}
+	if plugin.IsCheckMode(ctx) {
+		return plugin.Result{Status: plugin.StatusChanged, Msg: fmt.Sprintf("[check mode] would modify file/directory %s (state: %s)", path, state)}, writes, nil
+	}
+	return applyFileCommands(ctx, conn, cmds)
+}
 
+func remoteAttributesMatch(ctx context.Context, conn plugin.ServerConnection, escaped string, attrs executor.FileAttributes) (bool, error) {
+	out, err := runRemoteCommand(ctx, conn, "stat -c '%a:%U:%G' -- "+escaped, nil)
+	if err != nil {
+		return false, fmt.Errorf("file stat failed: %w", err)
+	}
+	out = strings.TrimSpace(out)
+	fields := strings.Split(out, ":")
+	if len(fields) != 3 || fields[1] == "" || fields[2] == "" || strings.ContainsAny(out, "\r\n") {
+		return false, fmt.Errorf("invalid file stat output")
+	}
+	mode := fields[0]
+	if mode == "" || len(mode) > 4 || strings.Trim(mode, "01234567") != "" {
+		return false, fmt.Errorf("invalid file stat mode")
+	}
+	return (attrs.Mode == "" || strings.TrimLeft(attrs.Mode, "0") == strings.TrimLeft(mode, "0")) &&
+		(attrs.Owner == "" || attrs.Owner == fields[1]) && (attrs.Group == "" || attrs.Group == fields[2]), nil
+}
+
+func applyFileCommands(ctx context.Context, conn plugin.ServerConnection, cmds []string) (plugin.Result, plugin.WriteOutcome, error) {
 	fullCmd := strings.Join(cmds, " && ")
-	return applyRemoteChange(conn, "file", fullCmd, "File/Directory modified: "+fullCmd)
+	return applyRemoteChangeWithOutcome(ctx, conn, "file", fullCmd, "File/Directory modified: "+fullCmd)
 }
 
 func (p *FilePlugin) SupportsCheckMode() bool { return true }

@@ -150,11 +150,13 @@ func (s *PrivilegedFileStore) write(ctx context.Context, dest string, prior File
 }
 
 func (s *PrivilegedFileStore) Manage(ctx context.Context, dest, state string, attrs FileAttributes) (bool, error) {
-	changed, _, err := s.manage(ctx, dest, state, attrs)
+	changed, _, err := s.ManageWithOutcome(ctx, dest, state, attrs)
 	return changed, err
 }
 
-func (s *PrivilegedFileStore) manage(ctx context.Context, dest, state string, attrs FileAttributes) (bool, plugin.WriteOutcome, error) {
+// ManageWithOutcome distinguishes a preview or an unchanged path from a
+// mutation whose receipt was lost after dispatch.
+func (s *PrivilegedFileStore) ManageWithOutcome(ctx context.Context, dest, state string, attrs FileAttributes) (bool, plugin.WriteOutcome, error) {
 	if err := s.validate(dest, attrs); err != nil {
 		return false, plugin.WriteOutcome{}, err
 	}

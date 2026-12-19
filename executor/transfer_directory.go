@@ -222,7 +222,7 @@ func transferPrivilegedDirectory(ctx context.Context, store *PrivilegedFileStore
 		var member plugin.WriteOutcome
 		var err error
 		if entry.dir {
-			_, member, err = store.manage(ctx, entry.remote, "directory", FileAttributes{})
+			_, member, err = store.ManageWithOutcome(ctx, entry.remote, "directory", FileAttributes{})
 		} else {
 			member, err = store.WriteWithOutcome(ctx, entry.remote, entry.prior, FileAttributes{}, entry.data)
 		}

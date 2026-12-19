@@ -47,11 +47,6 @@ func hasRemoteExitStatus(err error, status int) bool {
 	return errors.As(err, &exitErr) && exitErr.Signal() == "" && exitErr.ExitStatus() == status
 }
 
-func applyRemoteChange(conn plugin.ServerConnection, operation, command, message string) (plugin.Result, error) {
-	r, _, err := applyRemoteChangeWithOutcome(context.Background(), conn, operation, command, message)
-	return r, err
-}
-
 func applyRemoteChangeWithOutcome(ctx context.Context, conn plugin.ServerConnection, operation, command, message string) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
 	output, err := runRemoteCommand(ctx, conn, command, &writes)
