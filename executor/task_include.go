@@ -320,7 +320,7 @@ func resolveRoleOptionFile(task config.Task, roleDir, subdir string, vars map[st
 
 // executeIncludeRoleContext 运行期动态加载并执行角色的任务、变量与 handlers
 func (tr *TaskRunner) executeIncludeRoleContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, notifiedHandlers map[string]bool, loopIdx int) error {
-	vars, _ := vs.ActionVariables(referencesHostVars(task.Args), false)
+	vars, _, _ := vs.ActionVariablesForArgs(false, task.Args)
 	rawName, ok := task.Args["name"].(string)
 	if !ok || strings.TrimSpace(rawName) == "" {
 		return fmt.Errorf("task '%s': include_role requires 'name' argument", task.Name)

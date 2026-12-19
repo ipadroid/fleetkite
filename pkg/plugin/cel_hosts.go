@@ -57,29 +57,7 @@ func celHosts(expr string) (includeHostVars bool, hosts []string) {
 	return true, collector.hosts
 }
 
-type celHostCollector struct {
-	hosts []string
-	seen  map[string]struct{}
-}
-
-func (c *celHostCollector) add(host string) {
-	if len(c.hosts) == 0 {
-		c.hosts = []string{host}
-		return
-	}
-	if len(c.hosts) == 1 && c.hosts[0] == host {
-		return
-	}
-	if c.seen == nil {
-		c.seen = make(map[string]struct{}, 4)
-		c.seen[c.hosts[0]] = struct{}{}
-	}
-	if _, ok := c.seen[host]; ok {
-		return
-	}
-	c.seen[host] = struct{}{}
-	c.hosts = append(c.hosts, host)
-}
+type celHostCollector struct{ hostNames }
 
 func isHostVarsIdent(expr ast.Expr) bool {
 	return expr != nil && expr.Kind() == ast.IdentKind && expr.AsIdent() == hostVarsIdent

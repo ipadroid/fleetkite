@@ -65,7 +65,7 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 	ctx = context.WithValue(ctx, plugin.ContextKeyTransferSecurity, tr.config.Global.TransferSecurity)
 
 	// Render Args before execution
-	variables, logging := tr.actionVariables(task, vs, task.Type == "debug")
+	variables, logging, subset := tr.actionVariables(task, vs, task.Type == "debug")
 	binding, _ := ctx.Value(dictionaryLoopSourceKey{}).(*dictionaryBinding)
 	renderVars := variables
 	if task.Type == "debug" {
@@ -82,14 +82,14 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 		msg, _ := renderedArgs["msg"].(string)
 		name, _ := renderedArgs["var"].(string)
 		if (msg == "" && name == "") || strings.Contains(msg, "hostvars") || strings.Contains(name, "hostvars") {
-			if _, included := logging["hostvars"]; !included || vs.HostVarsPlanIsSubset(tr.actionHostVarsInputs(task)...) {
+			if _, included := logging["hostvars"]; !included || subset {
 				logging = vs.GetAllForLogging()
 				if binding != nil {
 					binding.maskDebugItem(logging, tr.policy)
 				}
 			}
 		}
-		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, plugin.LoggingVariables(logging))
+		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, logging)
 	}
 	tr.logger.AddSecrets(tr.policy.SensitiveValues(renderedArgs)...)
 	if binding != nil {
@@ -103,41 +103,6 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 	tr.logger.AddSecrets(tr.policy.SensitiveValues(variables)...)
 
 	return ctx, renderedArgs
-}
-
-// This only controls argument preparation. A plugin reading its store
-// directly still gets the complete inventory, as do conditions and templates.
-func (tr *TaskRunner) needsHostVars(task config.Task) bool {
-	if referencesHostVars(task.Args) {
-		return true
-	}
-	global := tr.config.Global
-	for _, value := range []string{task.BecomeMethod, task.BecomeUser, task.BecomePassword, global.BecomeMethod, global.BecomeUser, global.BecomePassword} {
-		if strings.Contains(value, "hostvars") {
-			return true
-		}
-	}
-	return false
-}
-
-func referencesHostVars(value any) bool {
-	switch v := value.(type) {
-	case string:
-		return strings.Contains(v, "hostvars")
-	case map[string]any:
-		for _, item := range v {
-			if referencesHostVars(item) {
-				return true
-			}
-		}
-	case []any:
-		for _, item := range v {
-			if referencesHostVars(item) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func resolveBuiltinSource(name string, renderedArgs map[string]any, base string) error {

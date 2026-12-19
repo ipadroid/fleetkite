@@ -532,6 +532,10 @@ func (vs *VariableStore) ActionVariables(includeHostVars, debug bool) (map[strin
 func (vs *VariableStore) actionVariables(includeHostVars, debug bool, hosts []string) (map[string]any, LoggingVariables) {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
+	return vs.actionVariablesLocked(includeHostVars, debug, hosts)
+}
+
+func (vs *VariableStore) actionVariablesLocked(includeHostVars, debug bool, hosts []string) (map[string]any, LoggingVariables) {
 	values := make(map[string]any, len(vs.vars))
 	var masked LoggingVariables
 	if debug {

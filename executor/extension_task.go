@@ -24,7 +24,7 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 		tr.logger.Error(failure.Error())
 		return actionExecution{engineError: failure}
 	}
-	variables, _ := vs.ActionVariables(tr.needsHostVars(task), false)
+	variables, _, _ := tr.actionVariables(task, vs, false)
 	args, err := renderExtensionValue(task.Args, variables)
 	if err != nil {
 		return actionExecution{engineError: err}

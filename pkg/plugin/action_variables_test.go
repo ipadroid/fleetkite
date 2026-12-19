@@ -24,14 +24,14 @@ func TestActionVariablesForArgsFastPath(t *testing.T) {
 	vs.SetHostVarsSnapshot(snap, false)
 
 	// 无 hostvars 引用时不触发 Lookup 也不触发 All。
-	raw, masked := vs.ActionVariablesForArgs(true, map[string]any{"msg": "plain"}, "sudo", "root", "")
+	raw, masked, subset := vs.ActionVariablesForArgs(true, map[string]any{"msg": "plain"}, "sudo", "root", "")
 	if raw["hostvars"] != nil || masked["hostvars"] != nil {
 		t.Fatalf("unexpected hostvars for plain args: raw=%#v masked=%#v", raw["hostvars"], masked["hostvars"])
 	}
 	if snap.allCalls.Load() != 0 || snap.lookupCalls.Load() != 0 {
 		t.Fatalf("plain args touched snapshot: all=%d lookup=%d", snap.allCalls.Load(), snap.lookupCalls.Load())
 	}
-	if vs.HostVarsPlanIsSubset(map[string]any{"msg": "plain"}) {
+	if subset {
 		t.Fatal("expected plain args not to be a subset plan")
 	}
 
@@ -48,11 +48,10 @@ func TestActionVariablesForArgsFastPath(t *testing.T) {
 		},
 		"{{ hostvars.missing.role }}",
 	}
-	if !vs.HostVarsPlanIsSubset(inputs...) {
+	raw, masked, subset = vs.ActionVariablesForArgs(true, inputs...)
+	if !subset {
 		t.Fatal("expected literal multi-host snapshot args to be a subset plan")
 	}
-
-	raw, masked = vs.ActionVariablesForArgs(true, inputs...)
 	hv := raw["hostvars"].(map[string]any)
 	if len(hv) != 2 || hv["worker"] == nil || hv["db"] == nil {
 		t.Fatalf("unexpected hostvars subset: %#v", hv)
@@ -80,7 +79,7 @@ func TestActionVariablesForArgsFastPath(t *testing.T) {
 	}
 
 	// 非 eager 快照在按需读取后仍未被激活。
-	if after, _ := vs.ActionVariablesForArgs(false, map[string]any{"msg": "plain"}); after["hostvars"] != nil {
+	if after, _, _ := vs.ActionVariablesForArgs(false, map[string]any{"msg": "plain"}); after["hostvars"] != nil {
 		t.Fatal("non-eager snapshot unexpectedly activated after subset read")
 	}
 }
@@ -111,10 +110,10 @@ func TestActionVariablesForArgsFallbacks(t *testing.T) {
 			vs := NewVariableStore()
 			vs.SetHostVarsSnapshot(snap, false)
 
-			if vs.HostVarsPlanIsSubset(tc.inputs...) {
+			raw, _, subset := vs.ActionVariablesForArgs(false, tc.inputs...)
+			if subset {
 				t.Fatalf("case %q unexpectedly reported subset plan", tc.name)
 			}
-			raw, _ := vs.ActionVariablesForArgs(false, tc.inputs...)
 			if len(raw["hostvars"].(map[string]any)) != 2 {
 				t.Fatalf("case %q did not return full hostvars: %#v", tc.name, raw["hostvars"])
 			}
@@ -137,10 +136,10 @@ func TestActionVariablesForArgsOverrideAndEager(t *testing.T) {
 	vs.SetHostVarsSnapshot(snap, false)
 	restore := vs.Preserve("hostvars")
 	vs.Set("hostvars", "explicit-override")
-	if vs.HostVarsPlanIsSubset("{{ hostvars.worker.role }}") {
+	raw, masked, subset := vs.ActionVariablesForArgs(true, "{{ hostvars.worker.role }}")
+	if subset {
 		t.Fatal("explicit override must not be reported as subset plan")
 	}
-	raw, masked := vs.ActionVariablesForArgs(true, "{{ hostvars.worker.role }}")
 	if raw["hostvars"] != "explicit-override" || masked["hostvars"] != "explicit-override" {
 		t.Fatalf("lost explicit override: raw=%#v masked=%#v", raw["hostvars"], masked["hostvars"])
 	}
@@ -153,10 +152,10 @@ func TestActionVariablesForArgsOverrideAndEager(t *testing.T) {
 	eagerSnap := &countingSnapshot{data: data}
 	eagerStore := NewVariableStore()
 	eagerStore.SetHostVarsSnapshot(eagerSnap, true)
-	if eagerStore.HostVarsPlanIsSubset("{{ hostvars.worker.role }}") {
+	raw, masked, subset = eagerStore.ActionVariablesForArgs(true, "{{ hostvars.worker.role }}")
+	if subset {
 		t.Fatal("eager snapshot must not be reported as subset plan")
 	}
-	raw, masked = eagerStore.ActionVariablesForArgs(true, "{{ hostvars.worker.role }}")
 	hv := raw["hostvars"].(map[string]any)
 	if len(hv) != 2 || hv["db"] == nil {
 		t.Fatalf("eager snapshot lost full inventory: %#v", hv)
@@ -171,10 +170,10 @@ func TestActionVariablesForArgsOverrideAndEager(t *testing.T) {
 	// legacy loader 不走子集，且返回完整 map。
 	legacy := NewVariableStore()
 	legacy.SetHostVarsLoader(func() map[string]any { return data })
-	if legacy.HostVarsPlanIsSubset("{{ hostvars.worker.role }}") {
+	raw, _, subset = legacy.ActionVariablesForArgs(false, "{{ hostvars.worker.role }}")
+	if subset {
 		t.Fatal("legacy loader must not be reported as subset plan")
 	}
-	raw, _ = legacy.ActionVariablesForArgs(false, "{{ hostvars.worker.role }}")
 	if len(raw["hostvars"].(map[string]any)) != 2 {
 		t.Fatalf("legacy loader did not return full hostvars: %#v", raw["hostvars"])
 	}

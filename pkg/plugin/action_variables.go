@@ -6,44 +6,51 @@ import "strings"
 // 当所有 hostvars 引用均为字面量主机路径模板时，仅通过快照 Lookup 读取去重后的主机子集；
 // 动态引用、混合表达式、不确定类型或已激活（eager / 已加载）快照会回退到完整 hostvars。
 // 显式覆盖的 hostvars 绑定始终保留并参与敏感值扫描。
-func (vs *VariableStore) ActionVariablesForArgs(debug bool, inputs ...any) (map[string]any, LoggingVariables) {
+// 第三个返回值表示此次读取只包含主机子集，供 debug 二次取值时判断。
+func (vs *VariableStore) ActionVariablesForArgs(debug bool, inputs ...any) (map[string]any, LoggingVariables, bool) {
 	includeHostVars, hosts := collectHostVarsPlan(inputs...)
-	if len(hosts) > 0 && vs.hostVarsLoaded() {
-		// 已激活快照（eager 或历史 loader 已触发）须保留完整 hostvars，以维持敏感值扫描语义。
-		hosts = nil
-	}
-	return vs.actionVariables(includeHostVars, debug, hosts)
-}
-
-// HostVarsPlanIsSubset 判断给定参数在当前 VariableStore 上是否会按子集加载 hostvars。
-// 未引用 hostvars、需要回退完整快照、显式覆盖、legacy loader 或快照已激活时均返回 false。
-func (vs *VariableStore) HostVarsPlanIsSubset(inputs ...any) bool {
-	includeHostVars, hosts := collectHostVarsPlan(inputs...)
-	if !includeHostVars || len(hosts) == 0 {
-		return false
-	}
-	return vs.hasDeferredUnloadedHostVars()
-}
-
-func (vs *VariableStore) hostVarsLoaded() bool {
+	// Use the same binding for the plan and read. An eager replacement
+	// must never lose the full scan, even during a concurrent override.
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	binding, ok := vs.vars["hostvars"].(*deferredHostVars)
-	return ok && binding.loaded.Load()
+	if len(hosts) > 0 {
+		binding, ok := vs.vars["hostvars"].(*deferredHostVars)
+		if !ok || binding.snapshot == nil || binding.loaded.Load() {
+			hosts = nil
+		}
+	}
+	values, logging := vs.actionVariablesLocked(includeHostVars, debug, hosts)
+	return values, logging, len(hosts) > 0
 }
 
-func (vs *VariableStore) hasDeferredUnloadedHostVars() bool {
-	vs.mu.RLock()
-	defer vs.mu.RUnlock()
-	binding, ok := vs.vars["hostvars"].(*deferredHostVars)
-	return ok && binding.snapshot != nil && !binding.loaded.Load()
+type hostNames struct {
+	hosts []string
+	seen  map[string]struct{}
+}
+
+func (c *hostNames) add(host string) {
+	if len(c.hosts) == 0 {
+		c.hosts = []string{host}
+		return
+	}
+	if len(c.hosts) == 1 && c.hosts[0] == host {
+		return
+	}
+	if c.seen == nil {
+		c.seen = make(map[string]struct{}, 4)
+		c.seen[c.hosts[0]] = struct{}{}
+	}
+	if _, ok := c.seen[host]; ok {
+		return
+	}
+	c.seen[host] = struct{}{}
+	c.hosts = append(c.hosts, host)
 }
 
 type hostVarsCollector struct {
+	hostNames
 	include     bool
 	fallbackAll bool
-	hosts       []string
-	seen        map[string]struct{}
 }
 
 func collectHostVarsPlan(inputs ...any) (bool, []string) {
@@ -125,17 +132,6 @@ func (c *hostVarsCollector) scanString(s string) {
 		return
 	}
 	for _, host := range hosts {
-		c.addHost(host)
+		c.add(host)
 	}
-}
-
-func (c *hostVarsCollector) addHost(host string) {
-	if c.seen == nil {
-		c.seen = make(map[string]struct{}, 4)
-	}
-	if _, exists := c.seen[host]; exists {
-		return
-	}
-	c.seen[host] = struct{}{}
-	c.hosts = append(c.hosts, host)
 }

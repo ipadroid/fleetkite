@@ -256,3 +256,32 @@ func TestPrepareBuiltinArgsHostVarsLazyLoading(t *testing.T) {
 		}
 	})
 }
+
+func TestHostVarsConditionReadPaths(t *testing.T) {
+	tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	vs := plugin.NewVariableStore()
+	snapshot := &countingHostVarsSnapshot{data: map[string]any{
+		"api.prod": map[string]any{"ready": true},
+		"db":       map[string]any{"ready": false},
+	}}
+	vs.SetHostVarsSnapshot(snapshot, false)
+	const expr = `hostvars["api.prod"].ready`
+	ok, err := tr.evaluateWhenConditions([]string{expr}, vs)
+	if err != nil || !ok {
+		t.Fatalf("when: %v %v", ok, err)
+	}
+	task := config.Task{Register: "probe", FailedWhen: "!" + expr, ChangedWhen: expr, Until: expr + " && probe.status == 'changed'"}
+	result, err := tr.evaluateAttempt(task, vs, actionExecution{result: plugin.Result{Status: plugin.StatusOk}}, false)
+	if err != nil || result == nil || result.Status != plugin.StatusChanged {
+		t.Fatalf("result: %+v %v", result, err)
+	}
+	ok, err = evaluateUntil(task, vs, *result)
+	if err != nil || !ok || snapshot.allCalls.Load() != 0 || snapshot.lookupCalls.Load() != 4 {
+		t.Fatalf("until: %v %v all=%d lookup=%d", ok, err, snapshot.allCalls.Load(), snapshot.lookupCalls.Load())
+	}
+	vs.Set("target", "db")
+	ok, err = tr.evaluateWhenConditions(expr+" && !hostvars[target].ready", vs)
+	if err != nil || !ok || snapshot.allCalls.Load() != 1 {
+		t.Fatalf("dynamic: %v %v all=%d", ok, err, snapshot.allCalls.Load())
+	}
+}
