@@ -16,6 +16,7 @@
 - [管理类插件写入与重试](requirements/CORE_PLUGIN_AUDIT.md#management-retry-boundaries)
 - [文件和定时任务重试保护](requirements/CORE_PLUGIN_AUDIT.md#file-cron-retry-boundaries)
 - [异步重试与插件参数校验](requirements/CORE_PLUGIN_AUDIT.md#async-argument-boundaries)
+- [插件参数校验与重试终止](requirements/CORE_PLUGIN_AUDIT.md#plugin-argument-retries)
 - [写入结果、按需读取与插件运行指标](requirements/CORE_PLUGIN_AUDIT.md#write-outcomes-and-hostvars)
 - [外置插件写入与重试、运行资源回收](requirements/CORE_PLUGIN_AUDIT.md#extension-write-retries)
 - [执行器脱敏隔离、异常终态与运行指标](requirements/CORE_PLUGIN_AUDIT.md#runner-policy-metrics)

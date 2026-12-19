@@ -531,3 +531,18 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 **迁移**　使用 `poll: 0` 启动一次，在只读的 `async_status` 任务上设置 `until`、`retries` 和 `delay`。查询成功后另行检查 `rc`。后台命令退出码非零并不代表查询失败。
 
 **验收**　macOS 下七组专项用例通过 10 轮竞态复测。在 Ubuntu 测试机 `fleetkite-test-noble` 的临时目录运行十组回环 SSH 和参数用例，全部通过。CLI 验证一份合法配置及五份错误配置，错误配置均返回退出码 2。未运行长稳测试。
+
+<a id="plugin-argument-retries"></a>
+
+## 插件参数校验与重试终止
+
+基线 `a9522e9`，开发版核心提交 `8ed6ba1`。此前带 `until` 的任务在参数校验失败后仍会等待和重试。现在执行器按错误来源决定能否重试。插件执行后返回的普通错误即使含有相同文字，也继续遵守原有的重试和写入规则。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D71 · 参数预检 | 可选接口 `plugin.RenderedValidator` 在调用前检查渲染结果，旧插件沿用 `Validate`。内置参数、本地源路径解析、外置模板或参数结构校验失败时立即返回，原注册变量保持不变，不通知处理器。 | `TestInvalidRenderedArgumentsStopBeforeInvocation`、`TestArgumentRetryClassification`、`TestExtensionInvocationLifecycle` |
+| D72 · 下载与检出 | `get_url` 和 `git` 校验 `force`。下载超时必须为正整数秒或相应十进制字符串。本地与远端都接受字符串映射或单行请求头。 | `TestGetUrlPlugin_OptionValidation`、`TestGetURLLocalHeaders`、`TestGitPluginArgumentValidation` |
+| D73 · 账户和文件 | `user` 保留省略附加组和清空附加组的区别。组名、排除模式和模板分隔符列表拒绝非字符串元素。传输方向、递归、压缩、文件属性和模板引擎在文件操作前检查。 | `TestUserDefaultsGroupsAndNoInputMutation`、`TestPluginStringListsRejectCoercion`、`TestTransferArgumentValidation`、`TestTemplateExecuteRejectsInvalidArgsBeforeIO` |
+| D74 · 离线校验 | 严格模式与内联模式接受经过静态校验且有执行前校验的布尔模板。未知参数和无效字面量仍会报错。 | `TestValidatePluginArgumentTypes` |
+
+**验收**　普通、严格、内联三种模式各验证 5 份合法输入与 8 份非法输入。macOS 竞态检测与静态检查通过，Ubuntu 测试机 `fleetkite-test-noble` 临时目录内通过 14 组专项测试。远端写入使用模拟连接，未运行长稳测试。
