@@ -402,6 +402,8 @@ Read file and directory metadata and checksums.
 
 Ensure a line is present in a file, or remove matching lines.
 
+In development builds, a failed file read stops the attempt. If replacement fails after backup or the remote change cannot be confirmed, `until` stops. Check the backup and destination contents.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -515,6 +517,8 @@ In development builds, `until` stops if `chmod` fails after replacement or the r
 ### `unarchive`
 
 Extract an archive into a remote directory.
+
+In development builds, an unexpected remote `creates` probe result stops the attempt. An error after dispatching extraction or after writing some local entries stops `until` retries. Extracted files remain in place.
 
 **Arguments**:
 
@@ -690,6 +694,8 @@ Development builds use `getent` to look up accounts. Lookup errors prevent chang
 ### `cron`
 
 Manage a named crontab entry.
+
+Development builds read the table and diagnostics separately. A failed read means an absent table only with exit code 1, empty stdout and a single `no crontab for USER` diagnostic for the target user. A failed submission or lost reply stops `until` retries.
 
 **Arguments**:
 

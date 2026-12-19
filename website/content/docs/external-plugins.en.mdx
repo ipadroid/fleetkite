@@ -177,6 +177,8 @@ On Linux, each Goja worker also sets both `RLIMIT_AS` limits to at most its star
 
 **Development build · Writes and retries.** For external plugins and the built-in `http` action with `until`, FleetKite stops and registers a failure if a write is followed by an error or its outcome is unknown and the condition remains false. Neither `ignore_errors: true` nor `failed_when: false` permits replay in these cases. Check the target before rerunning.
 
+Development builds distinguish a failure before dispatch from a lost commit reply. If `text.ensure` fails while staging an SFTP file, or a command such as `fs.write` or `archive.extract` cannot open a session, `until` can retry if the invocation has no earlier writes. Check the destination if a rename loses its reply or if `fs.mkdir`, `fs.absent` or `fs.symlink` returns an invalid response after dispatch. A later read failure in the same invocation preserves earlier write records.
+
 For example, a server may have processed a POST even if it returns 503. If the script handles the response or `status_code` accepts 503, a false `until` condition still cannot trigger another request. With no `until` or a satisfied condition, the plugin’s successful result stands. Read-only requests and confirmed successful writes can still repeat. For non-idempotent operations, write once and poll with a separate read-only task.
 
 ## Next steps

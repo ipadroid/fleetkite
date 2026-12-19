@@ -516,6 +516,18 @@ EN_PURPOSE = {
 
 # Keep development-only guarantees separate from the released CLI's behaviour.
 DEV_NOTES = {
+    "lineinfile": (
+        "开发版在读取文件失败时停止本次尝试。备份成功后替换失败，或无法确认远端变更结果时，`until` 不会重试。请检查备份和目标内容。",
+        "In development builds, a failed file read stops the attempt. If replacement fails after backup or the remote change cannot be confirmed, `until` stops. Check the backup and destination contents.",
+    ),
+    "cron": (
+        "开发版会分开读取任务表和诊断信息。只有退出码为 1、标准输出为空且诊断仅为目标用户的 `no crontab for USER` 时，才把读取失败视为没有任务表。提交失败或丢失回执时，`until` 停止重试。",
+        "Development builds read the table and diagnostics separately. A failed read means an absent table only with exit code 1, empty stdout and a single `no crontab for USER` diagnostic for the target user. A failed submission or lost reply stops `until` retries.",
+    ),
+    "unarchive": (
+        "开发版在远端 `creates` 探测异常时停止本次尝试。解压命令发出后报错，或本地已写入部分成员后失败，`until` 会停止重试。已解压的内容会保留。",
+        "In development builds, an unexpected remote `creates` probe result stops the attempt. An error after dispatching extraction or after writing some local entries stops `until` retries. Extracted files remain in place.",
+    ),
     "shell": (
         "开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。",
         "In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately.",
