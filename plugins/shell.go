@@ -84,6 +84,13 @@ func parseShellOptions(args map[string]any, allowTemplates bool) (shellOptions, 
 		return shellOptions{}, err
 	}
 
+	if len(expectPairs) > 0 {
+		become := plugin.GetBecomeConfigFromArgs(args)
+		if become.Enabled && become.Method == "su" && become.Password != "" {
+			return shellOptions{}, fmt.Errorf("expect_pairs cannot be used with su password authentication")
+		}
+	}
+
 	endPrompt, err := config.GetStringArg(args, "end_prompt", defaultShellEndPrompt)
 	if err != nil {
 		return shellOptions{}, err
@@ -102,40 +109,13 @@ func parseShellOptions(args map[string]any, allowTemplates bool) (shellOptions, 
 }
 
 func parseShellExpectPairs(args map[string]any, allowTemplates bool) ([]plugin.ExpectPair, error) {
-	raw, exists := args["expect_pairs"]
-	if !exists {
+	if _, exists := args["expect_pairs"]; !exists {
 		return nil, nil
 	}
-
-	var items []map[string]any
-	switch v := raw.(type) {
-	case []any:
-		if v == nil {
-			return nil, fmt.Errorf("argument 'expect_pairs' must be a slice of maps")
-		}
-		items = make([]map[string]any, len(v))
-		for i, elem := range v {
-			m, ok := elem.(map[string]any)
-			if !ok || m == nil {
-				return nil, fmt.Errorf("argument 'expect_pairs' contains non-map element at index %d", i)
-			}
-			items[i] = m
-		}
-	case []map[string]any:
-		if v == nil {
-			return nil, fmt.Errorf("argument 'expect_pairs' must be a slice of maps")
-		}
-		items = make([]map[string]any, len(v))
-		for i, m := range v {
-			if m == nil {
-				return nil, fmt.Errorf("argument 'expect_pairs' contains non-map element at index %d", i)
-			}
-			items[i] = m
-		}
-	default:
-		return nil, fmt.Errorf("argument 'expect_pairs' must be a slice of maps")
+	items, err := config.GetMapSliceArg(args, "expect_pairs")
+	if err != nil {
+		return nil, err
 	}
-
 	pairs := make([]plugin.ExpectPair, 0, len(items))
 	for i, m := range items {
 		rawPrompt, ok := m["prompt"]
@@ -174,7 +154,7 @@ func (p *ShellPlugin) Validate(args map[string]interface{}) error {
 	return err
 }
 
-// ValidateRendered 严格校验模板渲染后的 shell 参数，拒绝未渲染的正则模板占位与非法值。
+// ValidateRendered checks the actual prompt expressions before dispatch.
 func (p *ShellPlugin) ValidateRendered(args map[string]any) error {
 	_, err := parseShellOptions(args, false)
 	return err
@@ -225,9 +205,6 @@ func (p *ShellPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.S
 	defer session.Close()
 
 	if passwordSu {
-		if len(expectPairs) != 0 {
-			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("expect_pairs cannot be used with su password authentication")
-		}
 		out, suWrites, err := runPasswordSu(session, command, become)
 		res, err := shellOutput(out, err)
 		return res, suWrites, err

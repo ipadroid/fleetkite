@@ -103,7 +103,7 @@ var catalogue = map[string]PluginInfo{
 		choices("state", "present", "present", "absent"), optional("disabled", "boolean", false, "Keep the entry commented out.")),
 	"debug": info("Print a message or variable.", map[string]any{"msg": "Hello from FleetKite"},
 		arg("msg", "string", "Message."), arg("var", "string", "Variable name or dotted path."),
-		optional("verbosity", "integer", 0, "Skip the message when greater than zero.")),
+		optional("verbosity", "integer or string", 0, "Nonnegative integer. Positive values skip the message.")),
 	"docker": info("Start, stop, or remove a Docker container.", map[string]any{"name": "fleetkite-example", "image": "nginx:alpine"}, containerArgs...),
 	"expect": info("Respond to known prompts in an interactive command.", map[string]any{"command": "printf 'Ready\\n'", "responses": map[string]any{}},
 		required("command", "string", "Remote command."), required("responses", "object", "Map regular expressions to string responses."),
@@ -125,8 +125,8 @@ var catalogue = map[string]PluginInfo{
 		required("url", "string", "HTTP(S) endpoint. Do not put credentials in the URL."),
 		choices("method", "GET", "GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"),
 		choices("location", "control", "control", "target"), arg("headers", "object", "Map from header name to string value."),
-		optional("status_code", "integer or array of integers", 200, "Expected HTTP status code or list of codes."),
-		optional("timeout", "integer", 10, "Request timeout in seconds."),
+		optional("status_code", "integer or string or array of status codes", 200, "One to 100 HTTP codes from 100 to 599. Decimal strings are accepted."),
+		optional("timeout", "integer or string", 10, "Whole seconds from 1 to 600, also accepted as decimal text."),
 		choices("body_format", "text", "text", "json"), optional("return_content", "boolean", false, "Expose raw response content in the registered result."),
 		arg("json_body", "any", "JSON body for a write method.")),
 	"include_role": info("Load and run a role's tasks, variables, and handlers at execution time.", map[string]any{"name": "common", "tasks_from": "main"},
@@ -147,12 +147,12 @@ var catalogue = map[string]PluginInfo{
 	"podman":  info("Start, stop, or remove a Podman container.", map[string]any{"name": "fleetkite-example", "image": "docker.io/library/nginx:alpine"}, containerArgs...),
 	"service": info("Manage a service and its startup state.", map[string]any{"name": "nginx", "state": "started"}, serviceArgs...),
 	"set_fact": info("Store arbitrary named values for subsequent tasks on this host.", map[string]any{"maintenance": true},
-		arg("*", "any", "Each argument name becomes a variable and keeps its value type.")),
+		optional("cacheable", "boolean", false, "Allow the assigned facts to be cached."), arg("*", "any", "Supply at least one fact. Each name becomes a variable and keeps its value type.")),
 	"setup": info("Collect Linux system facts into fleetkite_* variables.", nil),
 	"shell": info("Run a command via SSH and return stdout and the exit code.", map[string]any{"command": "printf 'hello\\n'"},
 		required("command", "string", "Remote command."),
-		arg("expect_pairs", "array of objects", "Optional interactive prompt/answer pairs using prompt and answer keys."),
-		optional("end_prompt", "string", "[#$]\\s*$", "Completion pattern for interactive execution.")),
+		arg("expect_pairs", "array of objects", "Synchronous SSH only. Each entry needs a prompt regex and a string answer."),
+		optional("end_prompt", "string", "[#$]\\s*$", "Synchronous SSH completion pattern. Omit for detached jobs.")),
 	"stat": info("Read remote file metadata.", map[string]any{"path": "/etc/os-release"}, pathArg,
 		optional("get_checksum", "boolean", false, "Calculate SHA-256."), optional("get_md5", "boolean", false, "Calculate MD5."),
 		optional("follow", "boolean", false, "Follow symbolic links.")),
@@ -352,13 +352,16 @@ func argumentType(kind string, value any) bool {
 		switch value.(type) {
 		case string:
 			return kind == "string"
-		case int:
+		case int, uint64:
 			return kind == "integer"
+		case float64:
+			_, err := config.GetIntArg(map[string]any{"value": value}, "value", 0)
+			return kind == "integer" && err == nil
 		case map[string]any:
 			return kind == "object"
 		}
 		return false
-	case "array of strings", "array of objects", "array of integers":
+	case "array of strings", "array of objects", "array of status codes":
 		items, ok := value.([]any)
 		if !ok {
 			return false
@@ -367,8 +370,8 @@ func argumentType(kind string, value any) bool {
 		switch kind {
 		case "array of objects":
 			itemType = "object"
-		case "array of integers":
-			itemType = "integer"
+		case "array of status codes":
+			itemType = "integer or string"
 		}
 		for _, item := range items {
 			if !argumentType(itemType, item) {

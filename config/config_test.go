@@ -73,6 +73,8 @@ func TestTaskExecutionControlValidation(t *testing.T) {
 		{"type: shell, delay: '2'", "delay"},
 		{"type: shell, delay: 9223372037", "delay"},
 		{"type: shell, poll: 2", "poll"},
+		{"type: shell, async: 5, args: {command: echo, expect_pairs: [{prompt: ready, answer: ok}]}", "expect_pairs"},
+		{"type: shell, async: 5, args: {command: echo, end_prompt: ready}", "end_prompt"},
 		{"type: shell, async: 5, until: false", "async_status"},
 		{"type: shell, async: 5, poll: 1, retries: 2", "retries"},
 		{"type: shell, async: 5, delay: 1", "delay"},

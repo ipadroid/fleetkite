@@ -29,6 +29,19 @@ func (tr *TaskRunner) executeAsyncAction(ctx context.Context, client *util.SSHCl
 		}
 		return result, nil
 	}
+	variables, _, _ := tr.actionVariables(task, vs, false)
+	renderedArgs := tr.applyBecomeLogic(task, variables)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(renderedArgs)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(variables)...)
+
+	command, _ := renderedArgs["command"].(string)
+	if strings.TrimSpace(command) == "" {
+		return nil, tr.invalidArguments("shell", errors.New("async shell requires a nonblank command")).engineError
+	}
+	// Password-based su can add interactive prompts after static validation.
+	if _, interactive := renderedArgs["expect_pairs"]; interactive {
+		return nil, tr.invalidArguments("shell", errors.New("async shell does not support interactive prompts")).engineError
+	}
 	if client == nil || !client.IsAlive() {
 		var err error
 		client, err = tr.connPool.Acquire(ctx, server, tr.config.Global)
@@ -49,7 +62,7 @@ func (tr *TaskRunner) executeAsyncAction(ctx context.Context, client *util.SSHCl
 	}
 	// Keep launch and poll data private until the attempt has a final status.
 	// In particular, cancellation must not overwrite an earlier binding.
-	data, err := tr.executeAsyncTaskContext(actionCtx, client, server, task, vs)
+	data, err := tr.executeAsyncTaskContext(actionCtx, client, server, task, command)
 	if err == nil {
 		err = actionCtx.Err()
 	}
@@ -72,20 +85,9 @@ func (tr *TaskRunner) executeAsyncAction(ctx context.Context, client *util.SSHCl
 }
 
 // executeAsyncTaskContext launches a detached shell worker and tracks it by job ID.
-func (tr *TaskRunner) executeAsyncTaskContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) (map[string]any, error) {
+func (tr *TaskRunner) executeAsyncTaskContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, command string) (map[string]any, error) {
 	// Generate unique job ID
 	jid := fmt.Sprintf("fleetkite_async_%d", time.Now().UnixNano())
-
-	variables, _, _ := tr.actionVariables(task, vs, false)
-	renderedArgs := tr.applyBecomeLogic(task, variables)
-	tr.logger.AddSecrets(tr.policy.SensitiveValues(renderedArgs)...)
-	tr.logger.AddSecrets(tr.policy.SensitiveValues(variables)...)
-
-	// Get the command from args (for shell plugin it's "command", for others it varies)
-	command, ok := renderedArgs["command"].(string)
-	if !ok || command == "" {
-		return nil, fmt.Errorf("task '%s': async task requires 'command' argument", task.Name)
-	}
 
 	jobDir := "/tmp/" + jid
 	owner := rand.Text()

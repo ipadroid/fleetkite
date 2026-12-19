@@ -125,43 +125,30 @@ func httpStatusCodes(args map[string]any) ([]int, error) {
 	}
 	switch v := value.(type) {
 	case []int:
-		if len(v) < 1 || len(v) > 100 {
-			return nil, fmt.Errorf("http.status_code expects one to 100 status codes")
-		}
-		statuses := make([]int, len(v))
-		for i, status := range v {
-			if status < 100 || status > 599 {
-				return nil, fmt.Errorf("http.status_code must be in the range 100–599")
-			}
-			statuses[i] = status
-		}
-		return statuses, nil
+		return parseHTTPStatuses(v)
 	case []any:
-		if len(v) < 1 || len(v) > 100 {
-			return nil, fmt.Errorf("http.status_code expects one to 100 status codes")
-		}
-		statuses := make([]int, len(v))
-		for i, item := range v {
-			status, ok := unsignedDecimal(item)
-			if !ok {
-				return nil, fmt.Errorf("http.status_code expects integers")
-			}
-			if status < 100 || status > 599 {
-				return nil, fmt.Errorf("http.status_code must be in the range 100–599")
-			}
-			statuses[i] = int(status)
-		}
-		return statuses, nil
+		return parseHTTPStatuses(v)
 	default:
-		status, ok := unsignedDecimal(value)
+		return parseHTTPStatuses([]any{value})
+	}
+}
+
+func parseHTTPStatuses[T any](values []T) ([]int, error) {
+	if len(values) < 1 || len(values) > 100 {
+		return nil, fmt.Errorf("http.status_code expects one to 100 status codes")
+	}
+	statuses := make([]int, len(values))
+	for i, item := range values {
+		status, ok := unsignedDecimal(item)
 		if !ok {
 			return nil, fmt.Errorf("http.status_code expects integers")
 		}
 		if status < 100 || status > 599 {
 			return nil, fmt.Errorf("http.status_code must be in the range 100–599")
 		}
-		return []int{int(status)}, nil
+		statuses[i] = int(status)
 	}
+	return statuses, nil
 }
 
 func (opts httpOptions) readOnly() bool {

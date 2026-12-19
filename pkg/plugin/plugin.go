@@ -221,7 +221,22 @@ func RenderArgs(args map[string]interface{}, vars map[string]interface{}) map[st
 			result[k] = RenderString(val, vars)
 		case map[string]interface{}:
 			result[k] = RenderArgs(val, vars)
+		case []map[string]any:
+			if val == nil {
+				result[k] = val
+				continue
+			}
+			// Direct callers can supply a typed prompt list instead of YAML's []any.
+			rendered := make([]map[string]any, len(val))
+			for i, item := range val {
+				rendered[i] = RenderArgs(item, vars)
+			}
+			result[k] = rendered
 		case []interface{}:
+			if val == nil {
+				result[k] = val
+				continue
+			}
 			newSlice := make([]interface{}, len(val))
 			for i, item := range val {
 				if s, ok := item.(string); ok {

@@ -19,6 +19,13 @@ func TestInvalidRenderedArgumentsStopBeforeInvocation(t *testing.T) {
 		name string
 		args map[string]any
 	}{
+		{"shell", map[string]any{"command": "echo", "expect_pairs": []any{map[string]any{"prompt": "{{ pattern }}", "answer": "ok"}}}},
+		{"shell", map[string]any{"command": "echo", "expect_pairs": []map[string]any{{"prompt": "{{ pattern }}", "answer": "ok"}}}},
+		{"shell", map[string]any{"command": "echo", "end_prompt": "{{ pattern }}"}},
+		{"debug", map[string]any{"msg": "ok", "verbosity": "{{ missing }}"}},
+		{"async_status", map[string]any{"jid": "{{ missing }}"}},
+		{"set_fact", map[string]any{"x": 1, "cacheable": "{{ missing }}"}},
+		{"http", map[string]any{"url": "https://example.invalid", "timeout": "{{ missing }}"}},
 		{"get_url", map[string]any{"url": "https://example.invalid", "dest": "dest", "timeout": "{{ missing }}"}},
 		{"user", map[string]any{"name": "alice", "uid": "{{ missing }}"}},
 		{"git", map[string]any{"repo": "example", "dest": "dest", "force": "{{ missing }}"}},
@@ -111,4 +118,34 @@ func TestArgumentRetryClassification(t *testing.T) {
 			t.Fatalf("unredacted validation error: %v", err)
 		}
 	})
+}
+
+func TestAsyncShellPreflightBeforeDial(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, method string
+		args                  map[string]any
+	}{
+		{"empty after rendering", "{{ blank }}", "sudo", nil},
+		{"interactive privilege escalation", "echo", "su", nil},
+		{"interactive input", "echo", "", map[string]any{"expect_pairs": []any{map[string]any{"prompt": "ready", "answer": "ok"}}}},
+		{"completion prompt", "echo", "", map[string]any{"end_prompt": "ready"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+			tr.connPool = tr.newConnectionPool()
+			defer tr.connPool.CloseAll()
+			vs := plugin.NewVariableStore()
+			vs.Set("blank", "   ")
+			vs.Set("res", "previous")
+			enabled := tc.method != ""
+			task := config.Task{Type: "shell", Async: 5, Register: "res", IgnoreErrors: true, Args: map[string]any{"command": tc.command}, Become: &enabled, BecomeMethod: tc.method, BecomePassword: "private-canary"}
+			for k, v := range tc.args {
+				task.Args[k] = v
+			}
+			result, err := tr.executeTaskContext(t.Context(), nil, config.Server{IP: "127.0.0.1", Port: 1}, task, vs, nil)
+			if err == nil || strings.Contains(err.Error(), "private-canary") || tr.connPool.Metrics().Dials != 0 || result != nil || vs.Get("res") != "previous" {
+				t.Fatalf("unexpected preflight result=%v err=%v metrics=%+v", result, err, tr.connPool.Metrics())
+			}
+		})
+	}
 }

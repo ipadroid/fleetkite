@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -23,5 +24,21 @@ func TestStringSliceArgumentsRejectCoercion(t *testing.T) {
 		if err != nil || again[0] != "wheel" {
 			t.Fatal(again, err)
 		}
+	}
+}
+
+func TestIntegerArgumentsRejectTruncation(t *testing.T) {
+	for _, v := range []any{1.5, -0.5, math.Inf(1), math.Inf(-1), math.NaN(), -float64(math.MinInt), math.Nextafter(float64(math.MinInt), math.Inf(-1)), nil, "42"} {
+		if _, err := GetIntArg(map[string]any{"n": v}, "n", 3); err == nil {
+			t.Errorf("accepted %v", v)
+		}
+	}
+	for _, v := range []any{math.MaxInt, math.MinInt, float64(math.MinInt), 42.0, -1.0} {
+		if n, err := GetIntArg(map[string]any{"n": v}, "n", 3); err != nil || (v != n && v != float64(n)) {
+			t.Errorf("%v => %d, %v", v, n, err)
+		}
+	}
+	if n, err := GetIntArg(nil, "n", 3); err != nil || n != 3 {
+		t.Fatal(n, err)
 	}
 }

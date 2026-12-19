@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -12,10 +13,12 @@ func GetIntArg(args map[string]interface{}, key string, defaultValue int) (int, 
 		case int:
 			return v, nil
 		case float64:
-			return int(v), nil
-		default:
-			return 0, fmt.Errorf("argument '%s' must be an integer", key)
+			// The upper bound is exclusive because float64(MaxInt64) rounds up.
+			if v >= float64(math.MinInt) && v < -float64(math.MinInt) && math.Trunc(v) == v {
+				return int(v), nil
+			}
 		}
+		return 0, fmt.Errorf("argument '%s' must be an integer", key)
 	}
 	return defaultValue, nil
 }
@@ -31,23 +34,34 @@ func GetStringArg(args map[string]interface{}, key string, defaultValue string) 
 	return defaultValue, nil
 }
 
-// GetMapSliceArg safely extracts a slice of maps from action args
-func GetMapSliceArg(args map[string]interface{}, key string) ([]map[string]interface{}, error) {
-	if val, ok := args[key]; ok {
-		if slice, ok := val.([]interface{}); ok {
-			result := make([]map[string]interface{}, len(slice))
-			for i, item := range slice {
-				if m, ok := item.(map[string]interface{}); ok {
-					result[i] = m
-				} else {
-					return nil, fmt.Errorf("argument '%s' contains non-map element at index %d", key, i)
-				}
+// GetMapSliceArg accepts YAML lists and typed lists supplied by Go callers.
+// Missing or nil lists and nil entries are not valid argument lists.
+func GetMapSliceArg(args map[string]any, key string) ([]map[string]any, error) {
+	raw, present := args[key]
+	if !present {
+		return nil, fmt.Errorf("argument '%s' not found", key)
+	}
+	var result []map[string]any
+	switch items := raw.(type) {
+	case []any:
+		if items != nil {
+			result = make([]map[string]any, len(items))
+			for i, item := range items {
+				result[i], _ = item.(map[string]any)
 			}
-			return result, nil
 		}
+	case []map[string]any:
+		result = items
+	}
+	if result == nil {
 		return nil, fmt.Errorf("argument '%s' must be a slice of maps", key)
 	}
-	return nil, fmt.Errorf("argument '%s' not found", key)
+	for i, item := range result {
+		if item == nil {
+			return nil, fmt.Errorf("argument '%s' contains non-map element at index %d", key, i)
+		}
+	}
+	return result, nil
 }
 
 // ParseDuration 解析时间字符串 (如 "5m", "1h") 为秒

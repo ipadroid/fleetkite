@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -168,36 +169,15 @@ var builtinPluginContracts = map[string]builtinPluginContract{
 
 func TestBuiltinContractRegistryMatch(t *testing.T) {
 	registered := plugin.Names()
-	expected := make([]string, 0, len(builtinPluginContracts))
-	for name := range builtinPluginContracts {
-		expected = append(expected, name)
-	}
+	expected := slices.Sorted(maps.Keys(builtinPluginContracts))
 	slices.Sort(registered)
-	slices.Sort(expected)
-
-	for _, name := range registered {
-		if _, ok := builtinPluginContracts[name]; !ok {
-			t.Errorf("registered built-in plugin %q is missing from builtinPluginContracts", name)
-		}
-	}
-	for _, name := range expected {
-		if _, ok := plugin.GetPlugin(name); !ok {
-			t.Errorf("contract entry %q is missing from plugin registry", name)
-		}
-	}
 	if !slices.Equal(registered, expected) {
 		t.Fatalf("built-in plugin registry mismatch:\n got: %v\nwant: %v", registered, expected)
 	}
 }
 
 func TestBuiltinContractCapabilitiesAndValidation(t *testing.T) {
-	names := make([]string, 0, len(builtinPluginContracts))
-	for name := range builtinPluginContracts {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(builtinPluginContracts)) {
 		contract := builtinPluginContracts[name]
 		t.Run(name, func(t *testing.T) {
 			p, ok := plugin.GetPlugin(name)
@@ -215,23 +195,15 @@ func TestBuiltinContractCapabilitiesAndValidation(t *testing.T) {
 				t.Errorf("%s implements plugin.WriteAwarePlugin = %v, want %v", name, got, contract.writeAware)
 			}
 
-			rv, hasRendered := p.(plugin.RenderedValidator)
-			if !hasRendered {
-				t.Errorf("%s must implement plugin.RenderedValidator", name)
+			rv, ok := p.(plugin.RenderedValidator)
+			if !ok {
+				t.Fatalf("%s must implement plugin.RenderedValidator", name)
 			}
-
-			if !contract.renderedOnly {
-				if err := p.Validate(contract.invalidArgs); err == nil {
-					t.Errorf("%s Validate(%v) returned nil, want error", name, contract.invalidArgs)
-				}
+			if err := p.Validate(contract.invalidArgs); (err == nil) != contract.renderedOnly {
+				t.Errorf("%s static validation returned %v, expected template deferral=%v", name, err, contract.renderedOnly)
 			}
-
-			if hasRendered {
-				if err := rv.ValidateRendered(contract.invalidArgs); err == nil {
-					t.Errorf("%s ValidateRendered(%v) returned nil, want error", name, contract.invalidArgs)
-				}
-			} else if contract.renderedOnly {
-				t.Errorf("%s cannot verify rendered-only invalid args %v without plugin.RenderedValidator", name, contract.invalidArgs)
+			if err := rv.ValidateRendered(contract.invalidArgs); err == nil {
+				t.Errorf("%s accepted invalid rendered arguments", name)
 			}
 		})
 	}

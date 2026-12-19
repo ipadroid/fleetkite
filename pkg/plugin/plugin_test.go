@@ -217,3 +217,13 @@ func TestContextKeyConstants(t *testing.T) {
 		t.Errorf("Expected ContextKeyVars 'vars', got '%s'", ContextKeyVars)
 	}
 }
+
+func TestRenderArgsTypedPrompts(t *testing.T) {
+	pairs := []map[string]any{{"prompt": "{{ pattern }}", "answer": "{{ reply }}"}}
+	args := map[string]any{"expect_pairs": pairs, "nilAny": []any(nil), "nilTyped": []map[string]any(nil)}
+	got := RenderArgs(args, map[string]any{"pattern": "ready", "reply": "ok"})
+	item := got["expect_pairs"].([]map[string]any)[0]
+	if item["prompt"] != "ready" || item["answer"] != "ok" || pairs[0]["prompt"] != "{{ pattern }}" || got["nilAny"].([]any) != nil || got["nilTyped"].([]map[string]any) != nil {
+		t.Fatalf("rendered=%v, input=%v", got, args)
+	}
+}

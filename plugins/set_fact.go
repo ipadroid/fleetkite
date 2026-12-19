@@ -3,7 +3,6 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -31,7 +30,7 @@ func parseSetFactArgs(args map[string]any, allowTemplates bool) (bool, []string,
 		return false, nil, err
 	}
 	var keys []string
-	for _, key := range slices.Sorted(maps.Keys(args)) {
+	for key := range args {
 		if key == "cacheable" || strings.HasPrefix(key, "_become_") {
 			continue
 		}
@@ -69,21 +68,20 @@ func (p *SetFactPlugin) Execute(ctx context.Context, conn plugin.ServerConnectio
 		}, fmt.Errorf("variable store not available")
 	}
 
-	changes := make([]string, 0, len(keys))
+	slices.Sort(keys)
 	for _, key := range keys {
 		// Render the value using existing variables
 		renderedValue := p.renderValue(args[key], vs)
 
 		// Set the fact
 		vs.Set(key, renderedValue)
-		changes = append(changes, key)
 	}
 
 	return plugin.Result{
 		Status: plugin.StatusChanged,
-		Msg:    fmt.Sprintf("Set facts: %v", changes),
+		Msg:    fmt.Sprintf("Set facts: %v", keys),
 		Data: map[string]interface{}{
-			"set_facts": changes,
+			"set_facts": keys,
 			"cacheable": cacheable,
 		},
 	}, nil

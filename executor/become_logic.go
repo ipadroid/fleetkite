@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"strings"
+
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 )
@@ -67,7 +69,7 @@ func (tr *TaskRunner) applyBecomeLogic(task config.Task, vars map[string]any) ma
 	}
 
 	// For shell/command plugins, wrap the command with safe shell escaping
-	if cmd, ok := args["command"].(string); ok && cmd != "" {
+	if cmd, ok := args["command"].(string); ok && strings.TrimSpace(cmd) != "" {
 		if task.Type == "shell" && task.Async <= 0 && becomeMethod == "su" && becomePassword != "" {
 			tr.logger.Debugf("    Applied become: su - %s (with password)", becomeUser)
 			return args

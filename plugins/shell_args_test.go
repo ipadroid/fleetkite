@@ -237,6 +237,11 @@ func TestShellArgs_InvalidRejectedWithoutIO(t *testing.T) {
 			wantField: "index 1",
 		},
 		{
+			name:      "password su with interactive prompts",
+			args:      map[string]any{"command": "echo", "_become_enabled": true, "_become_method": "su", "_become_password": "private-canary", "expect_pairs": []any{map[string]any{"prompt": "ready", "answer": "ok"}}},
+			wantField: "expect_pairs", forbidden: "private-canary",
+		},
+		{
 			name:      "expect_pairs missing prompt",
 			args:      map[string]any{"command": "touch " + marker, "expect_pairs": []any{map[string]any{"answer": "secret_ans"}}},
 			wantField: "expect_pairs[0].prompt",

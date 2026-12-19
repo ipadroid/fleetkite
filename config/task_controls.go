@@ -157,6 +157,12 @@ func (task Task) validateExecutionControls() error {
 		}
 		// A launch is never retried. Conditions belong on the read-only status query.
 		if task.Type == "shell" {
+			// The detached worker has no terminal or prompt reader.
+			for _, key := range []string{"expect_pairs", "end_prompt"} {
+				if _, set := task.Args[key]; set {
+					return fmt.Errorf("task %q: async shell does not support %s", task.Name, key)
+				}
+			}
 			if task.Until != "" || task.Retries != 0 || task.Delay != 0 {
 				return fmt.Errorf("task %q: async shell does not support until, retries or delay; use poll: 0 and retry async_status", task.Name)
 			}

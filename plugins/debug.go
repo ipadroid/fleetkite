@@ -42,18 +42,15 @@ func parseDebugOptions(args map[string]any, allowTemplates bool) (debugOptions, 
 		return debugOptions{}, err
 	}
 
-	if raw, exists := args["verbosity"]; exists {
-		if text, ok := raw.(string); ok && allowTemplates && strings.Contains(text, "{{") {
-			// Validate 阶段允许未渲染的模板占位，执行与 ValidateRendered 阶段必须严格解析。
-		} else {
-			v, ok := unsignedDecimal(raw)
-			if !ok {
-				return debugOptions{}, fmt.Errorf("argument 'verbosity' must be a non-negative integer")
-			}
-			opts.verbosity = v
-		}
+	raw, exists := args["verbosity"]
+	if text, _ := raw.(string); !exists || (allowTemplates && strings.Contains(text, "{{")) {
+		return opts, nil
 	}
-
+	verbosity, ok := unsignedDecimal(raw)
+	if !ok {
+		return debugOptions{}, fmt.Errorf("argument 'verbosity' must be a non-negative integer")
+	}
+	opts.verbosity = verbosity
 	return opts, nil
 }
 
