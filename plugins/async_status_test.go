@@ -149,6 +149,10 @@ func TestAsyncStatusPlugin_MalformedOrUnresolvedJIDSkipsSSH(t *testing.T) {
 			t.Fatalf("expected pre-SSH failure for %v, got res=%+v err=%v", args, res, err)
 		}
 
+		if strings.Contains(err.Error(), "passwd") {
+			t.Fatalf("invalid jid echoed in diagnostic: %v", err)
+		}
+
 		// 再用 mock SSH 确认不会发起任何 SSH 命令。
 		conn, recorded := newMockSSHServer(t, func(cmd string) (string, string, int) {
 			return "", "", 0
@@ -354,6 +358,9 @@ func TestAsyncStatusPlugin_UnknownDirectoryAndReadErrors(t *testing.T) {
 			}
 			if res.Status != plugin.StatusFailed {
 				t.Fatalf("expected StatusFailed for %s, got %q", tc.name, res.Status)
+			}
+			if strings.Contains(err.Error(), "unexpected-token") || strings.Contains(err.Error(), "not-an-int") {
+				t.Fatalf("remote response echoed in diagnostic: %v", err)
 			}
 			if res.Data["finished"] == false {
 				t.Fatalf("error must never be disguised as finished=false: %+v", res.Data)

@@ -220,3 +220,17 @@ func TestIncludeTasksValidatesBeforeFirstAction(t *testing.T) {
 		t.Fatalf("started=%v, err=%v", vs.Get("started"), err)
 	}
 }
+
+func TestIncludedAsyncRetryFailsBeforeFirstTask(t *testing.T) {
+	base := t.TempDir()
+	writeTestFile(t, filepath.Join(base, "tasks.yml"), `- {type: set_fact, args: {ran: true}}
+- {type: shell, async: 5, until: false, args: {command: echo once}}
+`)
+	tr := NewTaskRunner(&config.Config{BaseDir: base}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	vs := plugin.NewVariableStore()
+	task := config.Task{Type: "include_tasks", Args: map[string]any{"file": "tasks.yml"}}
+	_, err := tr.executeTaskContext(t.Context(), nil, config.Server{Connection: "local"}, task, vs, nil)
+	if _, ran := vs.GetAll()["ran"]; err == nil || !strings.Contains(err.Error(), "async_status") || ran {
+		t.Fatalf("preflight got err=%v ran=%v", err, vs.Get("ran"))
+	}
+}

@@ -47,25 +47,32 @@ func (tr *TaskRunner) executeAsyncAction(ctx context.Context, client *util.SSHCl
 	if register == "" {
 		register = "async_result"
 	}
-	var finishCapture = vs.CaptureWrites()
-	err := tr.executeAsyncTaskContext(actionCtx, client, server, task, vs)
-	writes := finishCapture()
-	result := &plugin.Result{Status: plugin.StatusChanged, Msg: "async task executed"}
-	result.Data, _ = writes[register].(map[string]any)
+	// Keep launch and poll data private until the attempt has a final status.
+	// In particular, cancellation must not overwrite an earlier binding.
+	data, err := tr.executeAsyncTaskContext(actionCtx, client, server, task, vs)
+	if err == nil {
+		err = actionCtx.Err()
+	}
+	result := &plugin.Result{Status: plugin.StatusChanged, Msg: "async task executed", Data: data}
 	if err != nil {
 		result.Status = plugin.StatusFailed
 		result.Msg = tr.logger.Redact(err.Error())
-		if task.IgnoreErrors && ctx.Err() == nil && actionCtx.Err() == nil {
-			tr.logger.Warnf("  [warn] %s: %s (ignored)", task.Type, err.Error())
-			return result, nil
-		}
-		return result, fmt.Errorf("task %q: %w", task.Name, err)
 	}
-	return result, nil
+	if ctx.Err() == nil {
+		vs.Set(register, resultVariables(*result))
+	}
+	if err == nil {
+		return result, nil
+	}
+	if task.IgnoreErrors && ctx.Err() == nil && actionCtx.Err() == nil {
+		tr.logger.Warnf("  [warn] %s: %s (ignored)", task.Type, result.Msg)
+		return result, nil
+	}
+	return result, fmt.Errorf("task %q: %w", task.Name, err)
 }
 
 // executeAsyncTaskContext launches a detached shell worker and tracks it by job ID.
-func (tr *TaskRunner) executeAsyncTaskContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) error {
+func (tr *TaskRunner) executeAsyncTaskContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) (map[string]any, error) {
 	// Generate unique job ID
 	jid := fmt.Sprintf("fleetkite_async_%d", time.Now().UnixNano())
 
@@ -77,7 +84,7 @@ func (tr *TaskRunner) executeAsyncTaskContext(ctx context.Context, sshClient *ut
 	// Get the command from args (for shell plugin it's "command", for others it varies)
 	command, ok := renderedArgs["command"].(string)
 	if !ok || command == "" {
-		return fmt.Errorf("task '%s': async task requires 'command' argument", task.Name)
+		return nil, fmt.Errorf("task '%s': async task requires 'command' argument", task.Name)
 	}
 
 	jobDir := "/tmp/" + jid
@@ -151,11 +158,11 @@ exit 1
 			if task.Poll > 0 || ctx.Err() != nil {
 				cleanupErr = tr.cleanupAsyncJob(sshClient, server, quotedDir, ownsJob)
 			}
-			return fmt.Errorf("async launch unconfirmed (jid=%s, %s): %w", jid, observation, errors.Join(launchErr, ctx.Err(), cleanupErr))
+			return nil, fmt.Errorf("async launch unconfirmed (jid=%s, %s): %w", jid, observation, errors.Join(launchErr, ctx.Err(), cleanupErr))
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("async launch canceled (jid=%s): %w", jid, errors.Join(err, tr.cleanupAsyncJob(sshClient, server, quotedDir, ownsJob)))
+		return nil, fmt.Errorf("async launch canceled (jid=%s): %w", jid, errors.Join(err, tr.cleanupAsyncJob(sshClient, server, quotedDir, ownsJob)))
 	}
 	tr.logger.Debugf("  Task '%s': async task started with PID %s (jid=%s)", task.Name, pid, jid)
 
@@ -169,25 +176,16 @@ exit 1
 		"poll":             task.Poll,
 	}
 
-	// Store the async result
-	if task.Register != "" {
-		vs.Set(task.Register, asyncResult)
-	} else {
-		vs.Set("async_result", asyncResult)
-	}
-
-	// If poll > 0, we need to wait for the task to complete
 	if task.Poll > 0 {
 		tr.logger.Debugf("  Task '%s': polling async task every %d seconds (timeout=%d)", task.Name, task.Poll, task.Async)
-		err := tr.pollAsyncResultContext(ctx, sshClient, server, jid, pid, task.Async, task.Poll, vs, task.Register)
+		err := tr.pollAsyncResultContext(ctx, sshClient, server, jid, pid, task.Async, task.Poll, asyncResult)
 		cleanupErr := tr.cleanupAsyncJob(sshClient, server, quotedDir, ownsJob)
 		if err := errors.Join(err, cleanupErr); err != nil {
-			return fmt.Errorf("task '%s': async task failed (jid=%s): %w", task.Name, jid, err)
+			return asyncResult, fmt.Errorf("task '%s': async task failed (jid=%s): %w", task.Name, jid, err)
 		}
-
 	}
 
-	return nil
+	return asyncResult, nil
 }
 
 // asyncIdentity accepts only the worker's atomically published job token and PID.
@@ -281,7 +279,7 @@ func (tr *TaskRunner) runAsyncRecoveryCommand(ctx context.Context, client *util.
 }
 
 // pollAsyncResultContext checks once more at the deadline before reporting a timeout.
-func (tr *TaskRunner) pollAsyncResultContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, jid, pid string, timeoutSec, pollSec int, vs *plugin.VariableStore, registerName string) error {
+func (tr *TaskRunner) pollAsyncResultContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, jid, pid string, timeoutSec, pollSec int, job map[string]any) error {
 	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
 	interval := time.Duration(pollSec) * time.Second
 	checkCmd := fmt.Sprintf("test -f %s && echo done || echo running", util.ShellEscape("/tmp/"+jid+"/rc"))
@@ -296,7 +294,7 @@ func (tr *TaskRunner) pollAsyncResultContext(ctx context.Context, sshClient *uti
 		switch strings.TrimSpace(string(output)) {
 		case "done":
 			tr.logger.Debugf("  Async poll: process %s completed", pid)
-			return tr.collectAsyncOutputContext(ctx, sshClient, server, jid, vs, registerName)
+			return tr.collectAsyncOutputContext(ctx, sshClient, server, jid, job)
 		case "running":
 			if finalCheck {
 				return fmt.Errorf("async task timed out after %d seconds", timeoutSec)
@@ -312,42 +310,24 @@ func (tr *TaskRunner) pollAsyncResultContext(ctx context.Context, sshClient *uti
 	}
 }
 
-// collectAsyncOutput collects the output of a completed async task
-func (tr *TaskRunner) collectAsyncOutputContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, jid string, vs *plugin.VariableStore, registerName string) error {
+// Keep a confirmed exit status even if the subsequent stdout read fails.
+func (tr *TaskRunner) collectAsyncOutputContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, jid string, job map[string]any) error {
 	jobDir := "/tmp/" + jid
 	code, err := tr.runAsyncRecoveryCommand(ctx, sshClient, server, "cat "+util.ShellEscape(jobDir+"/rc"))
 	if err != nil {
 		return err
 	}
-	rc, err := strconv.Atoi(strings.TrimSpace(string(code)))
+	rc, err := plugin.ParseAsyncExitStatus(code)
 	if err != nil {
-		return fmt.Errorf("invalid async exit status")
+		return err
 	}
+	job["finished"] = true
+	job["rc"] = rc
 	output, err := tr.runAsyncRecoveryCommand(ctx, sshClient, server, "cat "+util.ShellEscape(jobDir+"/stdout"))
 	if err != nil {
 		return err
 	}
-
-	// Build the completed result
-	completedResult := map[string]interface{}{
-		"fleetkite_job_id": jid,
-		"finished":         true,
-		"rc":               rc,
-		"stdout":           strings.TrimSpace(string(output)),
-	}
-
-	// Update the registered variable
-	if registerName == "" {
-		registerName = "async_result"
-	}
-	if existingResult, ok := vs.Get(registerName).(map[string]interface{}); ok {
-		for k, v := range existingResult {
-			if _, exists := completedResult[k]; !exists {
-				completedResult[k] = v
-			}
-		}
-	}
-	vs.Set(registerName, completedResult)
+	job["stdout"] = strings.TrimSpace(string(output))
 
 	tr.logger.Debugf("  Async: collected output for jid=%s", jid)
 	if rc != 0 {

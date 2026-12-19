@@ -113,7 +113,11 @@ func resolveBuiltinSource(name string, renderedArgs map[string]any, base string)
 	case "transfer_file":
 		localKey = "local_path"
 	case "unarchive":
-		if remote, _ := config.GetBoolArg(renderedArgs, "remote_src", false); !remote {
+		remote, err := config.GetBoolArg(renderedArgs, "remote_src", false)
+		if err != nil {
+			return fmt.Errorf("unarchive: %w", err)
+		}
+		if !remote {
 			localKey = "src"
 		}
 	}

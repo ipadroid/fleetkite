@@ -480,6 +480,10 @@ func TestPlaybookAsyncStatusReadErrors(t *testing.T) {
 			job:  mockAsyncJob{rcRaw: "corrupt\n", stdout: "ok\n"},
 		},
 		{
+			name: "out of range",
+			job:  mockAsyncJob{rcRaw: "256\n"},
+		},
+		{
 			name: "rc read error",
 			job:  mockAsyncJob{failReadRC: true, stdout: "ok\n"},
 		},
@@ -555,6 +559,43 @@ plays:
 	}
 }
 
+func TestAsyncPollFailureRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		job       mockAsyncJob
+		condition string
+	}{
+		{"nonzero", mockAsyncJob{rcRaw: "4\n", stdout: "partial\n"}, `job.finished && job.rc == 4 && job.stdout == "partial"`},
+		{"stdout read error", mockAsyncJob{rcRaw: "0\n", failReadStdout: true}, "job.finished && job.rc == 0 && !has(job.stdout)"},
+		{"invalid rc", mockAsyncJob{rcRaw: "+0\n"}, "!has(job.rc) && !has(job.finished) && !has(job.stdout)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &mockAsyncFixture{jobs: make(map[string]*mockAsyncJob), nextJob: tc.job}
+			server, global := newAsyncFixtureSSH(t, fixture)
+			playbook := fmt.Sprintf(`plays:
+  - hosts: all
+    gather_facts: false
+    tasks:
+      - type: shell
+        args: {command: echo once}
+        async: 5
+        poll: 1
+        register: job
+        ignore_errors: true
+      - type: assert
+        args:
+          that:
+            - job.status == "failed" && job.started && job.pid == "42" && job.msg != ""
+            - '%s'
+`, tc.condition)
+			if summary, err := runPlaybookYAML(t, server, global, playbook, false); err != nil {
+				t.Fatalf("failed registration: %v\n%s", err, summary)
+			}
+			assertAsyncCleanupWithoutKill(t, fixture)
+		})
+	}
+}
+
 func TestPlaybookLegacyAsyncPollRegression(t *testing.T) {
 	t.Run("poll > 0 collects output and cleans up", func(t *testing.T) {
 		fixture := &mockAsyncFixture{
@@ -585,6 +626,7 @@ func TestPlaybookLegacyAsyncPollRegression(t *testing.T) {
           that:
             - job.finished == true
             - job.rc == 0
+            - job.status == "changed"
             - job.stdout == "legacy poll ok"
 `
 		if summary, err := runPlaybookYAML(t, server, global, playbook, false); err != nil {

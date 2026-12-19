@@ -154,7 +154,8 @@ func TestAsyncFleetKiteJobID(t *testing.T) {
 	defer client.Close()
 	vars := plugin.NewVariableStore()
 	task := config.Task{Name: "Async fixture", Args: map[string]interface{}{"command": "printf fixture"}, Async: 3, Register: "job"}
-	if err := runner.executeAsyncTaskContext(ctx, client, server, task, vars); err != nil {
+	result, err := runner.executeAsyncAction(ctx, client, server, task, vars)
+	if err != nil {
 		t.Fatal(err)
 	}
 	started := vars.Get("job").(map[string]interface{})
@@ -162,10 +163,10 @@ func TestAsyncFleetKiteJobID(t *testing.T) {
 	if !strings.HasPrefix(id, "fleetkite_async_") {
 		t.Fatal("async launch did not register both job ID keys")
 	}
-	if err := runner.collectAsyncOutputContext(ctx, client, server, id, vars, "job"); err != nil {
+	if err := runner.collectAsyncOutputContext(ctx, client, server, id, result.Data); err != nil {
 		t.Fatal(err)
 	}
-	finished := vars.Get("job").(map[string]interface{})
+	finished := result.Data
 	if _, mutated := started["finished"]; mutated {
 		t.Fatal("async completion modified the previously published result")
 	}
@@ -387,7 +388,13 @@ func TestAsyncPollingCancellationCleansUp(t *testing.T) {
 	}
 	defer runner.connPool.Release(client)
 	task := config.Task{Async: 30, Poll: 30, Args: map[string]any{"command": "sleep 30"}}
-	err = runner.executeAsyncTaskContext(ctx, client, server, task, plugin.NewVariableStore())
+	vars := plugin.NewVariableStore()
+	vars.Set("async_result", "before")
+	finish := vars.CaptureWrites()
+	_, err = runner.executeAsyncAction(ctx, client, server, task, vars)
+	if writes := finish(); len(writes) != 0 || vars.Get("async_result") != "before" {
+		t.Fatalf("canceled async poll committed a result: %v", writes)
+	}
 	if !errors.Is(err, context.Canceled) || !guardedCleanup.Load() {
 		t.Fatalf("expected cancellation and guarded cleanup, got %v, cleanup=%t", err, guardedCleanup.Load())
 	}
@@ -478,4 +485,12 @@ func TestRunnerSSHHandshakeUsesConnectionTimeout(t *testing.T) {
 func reviewAsyncIdentity(command string) string {
 	ownerLine := strings.Split(strings.Split(command, " > owner.tmp")[0], "\n")
 	return strings.Fields(ownerLine[len(ownerLine)-1])[2] + " 42\n"
+}
+
+func TestUnarchiveSourceRejectsInvalidRemoteFlag(t *testing.T) {
+	args := map[string]any{"src": "relative.tar", "remote_src": "invalid-secret"}
+	err := resolveBuiltinSource("unarchive", args, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "remote_src") || strings.Contains(err.Error(), "invalid-secret") || args["src"] != "relative.tar" {
+		t.Fatalf("unexpected source resolution: src=%v err=%v", args["src"], err)
+	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/ipadroid/fleetkite/config"
@@ -40,7 +39,7 @@ func (p *AsyncStatusPlugin) Validate(args map[string]interface{}) error {
 		return fmt.Errorf("async_status requires 'jid' parameter")
 	}
 	if !strings.Contains(jid, "{{") && !asyncJobIDPattern.MatchString(jid) {
-		return fmt.Errorf("invalid async jid %q: expected fleetkite_async_<nanoseconds>", jid)
+		return fmt.Errorf("invalid async jid: expected fleetkite_async_<nanoseconds>")
 	}
 	return nil
 }
@@ -61,7 +60,7 @@ func (p *AsyncStatusPlugin) Execute(ctx context.Context, conn plugin.ServerConne
 		}
 	}
 	if !asyncJobIDPattern.MatchString(jid) {
-		return failed, fmt.Errorf("invalid async jid %q: expected fleetkite_async_<nanoseconds>", jid)
+		return failed, fmt.Errorf("invalid async jid: expected fleetkite_async_<nanoseconds>")
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -106,17 +105,16 @@ func (p *AsyncStatusPlugin) Execute(ctx context.Context, conn plugin.ServerConne
 		}, nil
 	case "done":
 	default:
-		return failed, fmt.Errorf("unexpected async status probe output for %s: %q", jid, state)
+		return failed, fmt.Errorf("unexpected async status probe output for %s", jid)
 	}
 
 	rcOut, err := runAsyncStatusSSH(ctx, conn, asyncStatusReadCommand(jobDir, rcPath))
 	if err != nil {
 		return failed, fmt.Errorf("failed to read async exit status for %s: %w", jid, err)
 	}
-	rcText := strings.TrimSpace(string(rcOut))
-	rc, err := strconv.Atoi(rcText)
+	rc, err := plugin.ParseAsyncExitStatus(rcOut)
 	if err != nil {
-		return failed, fmt.Errorf("invalid async exit status %q for %s: %w", rcText, jid, err)
+		return failed, fmt.Errorf("%w for %s", err, jid)
 	}
 
 	stdoutOut, err := runAsyncStatusSSH(ctx, conn, asyncStatusReadCommand(jobDir, stdoutPath))

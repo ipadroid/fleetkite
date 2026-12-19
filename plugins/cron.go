@@ -27,9 +27,9 @@ func (p *CronPlugin) Name() string {
 }
 
 type cronArgs struct {
-	name, job, user, state             string
-	minute, hour, day, month, weekday  string
-	disabled                           bool
+	name, job, user, state            string
+	minute, hour, day, month, weekday string
+	disabled                          bool
 }
 
 func parseCronStringArg(args map[string]any, key, defaultValue string) (string, error) {

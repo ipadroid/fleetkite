@@ -148,11 +148,22 @@ func (task Task) validateExecutionControls() error {
 	if task.Poll < 0 || int64(task.Poll) > maxDurationSeconds {
 		return fmt.Errorf("task %q: poll must be non-negative seconds within the supported duration range", task.Name)
 	}
+	if task.Poll > 0 && task.Async == 0 {
+		return fmt.Errorf("task %q: positive poll requires positive async", task.Name)
+	}
 	if task.Async > 0 {
 		if len(task.Block) > 0 {
 			return fmt.Errorf("task %q: blocks do not support async", task.Name)
 		}
-		if task.Type != "shell" && !extension.ValidID(task.Type) {
+		// A launch is never retried. Conditions belong on the read-only status query.
+		if task.Type == "shell" {
+			if task.Until != "" || task.Retries != 0 || task.Delay != 0 {
+				return fmt.Errorf("task %q: async shell does not support until, retries or delay; use poll: 0 and retry async_status", task.Name)
+			}
+			if task.FailedWhen != "" || task.ChangedWhen != "" || len(task.Notify) > 0 {
+				return fmt.Errorf("task %q: async shell does not support failed_when, changed_when or notify; use a follow-up task", task.Name)
+			}
+		} else if !extension.ValidID(task.Type) {
 			return fmt.Errorf("task %q: %s does not support async (only shell supports async)", task.Name, task.Type)
 		}
 	}
