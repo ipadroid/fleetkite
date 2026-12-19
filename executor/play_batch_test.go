@@ -2,6 +2,8 @@ package executor
 
 import (
 	"context"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,5 +80,44 @@ plays:
 		case <-ctx.Done():
 			t.Fatal("fast host did not finish its segment while the slow host was blocked")
 		}
+	}
+}
+
+func TestBoundedHostWorkersAndDynamicHandlers(t *testing.T) {
+	const size, limit = 512, 4
+	tr := &TaskRunner{maxConcurrency: limit}
+	var active, peak atomic.Int64
+	visits := make([]int, size)
+	tr.forEachHost(size, func(i int) {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for prev := peak.Load(); n > prev; prev = peak.Load() {
+			if peak.CompareAndSwap(prev, n) {
+				break
+			}
+		}
+		visits[i]++
+		runtime.Gosched()
+	})
+	if peak.Load() > limit {
+		t.Fatalf("peak concurrent host work: %d", peak.Load())
+	}
+	for i, n := range visits {
+		if n != 1 {
+			t.Fatalf("host %d visited %d times", i, n)
+		}
+	}
+
+	handlers := &runtimeHandlers{list: []config.Task{{Name: "ordinary", Type: "debug"}}}
+	batch := coordinatedBatch{
+		hosts:    []*hostPlayRun{nil, {handlers: handlers}},
+		outcomes: []hostPlayOutcome{{err: context.Canceled}, {}},
+	}
+	if batch.handlersNeedCoordination() {
+		t.Fatal("ordinary handlers should use bounded workers")
+	}
+	handlers.add([]config.Task{{Name: "late handler", Block: []config.Task{{Type: "debug", RunOnce: true}}}})
+	if !batch.handlersNeedCoordination() {
+		t.Fatal("late nested handler must coordinate")
 	}
 }

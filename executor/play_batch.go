@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ipadroid/fleetkite/config"
 )
@@ -51,29 +52,33 @@ func (tr *TaskRunner) runBatch(ctx context.Context, playIndex int, batch []confi
 	}
 	// Independent hosts can keep their SSH lease across tasks.
 	outcomes := make([]hostPlayOutcome, len(batch))
+	tr.forEachHost(len(batch), func(index int) {
+		if err := ctx.Err(); err != nil {
+			outcomes[index] = tr.stoppedHost(batch[index], play.Name, err)
+			return
+		}
+		outcomes[index] = tr.runPlayOnServerWithContext(ctx, playIndex, batch[index], play)
+	})
+	return outcomes
+}
+
+// forEachHost bounds stages that cannot wait for another participant.
+// Even after cancellation each index must receive a terminal outcome.
+func (tr *TaskRunner) forEachHost(size int, visit func(int)) {
+	var next atomic.Int64
 	var workers sync.WaitGroup
-	next := 0
-	var queue sync.Mutex
-	for range min(len(batch), tr.maxConcurrency) {
+	for range min(size, tr.maxConcurrency) {
 		workers.Go(func() {
 			for {
-				queue.Lock()
-				index := next
-				next++
-				queue.Unlock()
-				if index >= len(batch) {
+				index := int(next.Add(1) - 1)
+				if index >= size {
 					return
 				}
-				if err := ctx.Err(); err != nil {
-					outcomes[index] = tr.stoppedHost(batch[index], play.Name, err)
-					continue
-				}
-				outcomes[index] = tr.runPlayOnServerWithContext(ctx, playIndex, batch[index], play)
+				visit(index)
 			}
 		})
 	}
 	workers.Wait()
-	return outcomes
 }
 
 func (tr *TaskRunner) stoppedHost(server config.Server, play string, err error) hostPlayOutcome {
@@ -100,10 +105,10 @@ const (
 
 func (b *coordinatedBatch) stage(ctx context.Context, kind batchStage, run func(context.Context, *hostPlayRun) error) {
 	var stage *onceStage
-	if kind != ordinaryStage {
+	if kind == coordinatedStage || (kind == handlerStage && b.handlersNeedCoordination()) {
 		stage = newOnceStage(len(b.hosts))
 	}
-	b.runner.parallelBatch(ctx, len(b.hosts), func(index int, slot *batchSlot, err error) {
+	visit := func(index int, slot *batchSlot, err error) {
 		if stage != nil {
 			defer close(stage.done[index])
 		}
@@ -122,7 +127,22 @@ func (b *coordinatedBatch) stage(ctx context.Context, kind batchStage, run func(
 		if err != nil || kind == handlerStage {
 			b.outcomes[index] = b.runner.finishHostPlay(host, b.playName, err)
 		}
-	})
+	}
+	if stage == nil {
+		b.runner.forEachHost(len(b.hosts), func(i int) { visit(i, nil, ctx.Err()) })
+		return
+	}
+	b.runner.parallelBatch(ctx, len(b.hosts), visit)
+}
+
+// Dynamic roles can register handlers after the batch starts.
+func (b *coordinatedBatch) handlersNeedCoordination() bool {
+	for i, host := range b.hosts {
+		if b.outcomes[i].err == nil && needsRunOnceCoordination(host.handlers.list) {
+			return true
+		}
+	}
+	return false
 }
 
 // All active hosts finish the preceding segment before a coordinated task
@@ -130,7 +150,8 @@ func (b *coordinatedBatch) stage(ctx context.Context, kind batchStage, run func(
 func (tr *TaskRunner) runCoordinatedBatch(ctx context.Context, playIndex int, batch []config.Server, play config.Play) []hostPlayOutcome {
 	outcomes := make([]hostPlayOutcome, len(batch))
 	runs := make([]*hostPlayRun, len(batch))
-	tr.parallelBatch(ctx, len(batch), func(index int, _ *batchSlot, err error) {
+	tr.forEachHost(len(batch), func(index int) {
+		err := ctx.Err()
 		if err != nil {
 			outcomes[index] = tr.stoppedHost(batch[index], play.Name, err)
 			return
