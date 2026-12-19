@@ -41,7 +41,16 @@ func (p *LineInFilePlugin) Validate(args map[string]interface{}) error {
 	return nil
 }
 
+var _ plugin.WriteAwarePlugin = (*LineInFilePlugin)(nil)
+
 func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (p *LineInFilePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
+	failed := plugin.Result{Status: plugin.StatusFailed}
 	path, _ := config.GetStringArg(args, "path", "")
 	line, _ := config.GetStringArg(args, "line", "")
 	regexpStr, _ := config.GetStringArg(args, "regexp", "")
@@ -58,97 +67,102 @@ func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnec
 	if _, local := plugin.LocalFromContext(ctx); local {
 		localPath, err := localTaskPath(ctx, path)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return failed, writes, err
 		}
 		old, info, err := localFileContent(ctx, localPath)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return failed, writes, err
 		}
 		if info == nil {
 			if !create {
-				return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("local file does not exist and create is not enabled")
+				return failed, writes, fmt.Errorf("local file does not exist and create is not enabled")
 			}
 			if state == "absent" {
-				return plugin.Result{Status: plugin.StatusOk, Msg: "Line already absent"}, nil
+				return plugin.Result{Status: plugin.StatusOk, Msg: "Line already absent"}, writes, nil
 			}
 		}
 		content, _, _, err := processLineInFile(string(old), line, regexpStr, insertafter, insertbefore, state)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return failed, writes, err
 		}
-		return localFileChange(ctx, localPath, args, old, []byte(content), info, backup)
+		return localFileChangeWithOutcome(ctx, localPath, args, old, []byte(content), info, backup)
 	}
 	store, err := privilegedStore(ctx, conn, args)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return failed, writes, err
 	}
 	if store != nil {
 		attrs := fileAttrs(args)
 		prior, err := store.Snapshot(ctx, path, attrs)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return failed, writes, err
 		}
 		if !prior.Exists {
 			if !create {
-				return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("file %s does not exist and create is not enabled", path)
+				return failed, writes, fmt.Errorf("file %s does not exist and create is not enabled", path)
 			}
 			if state == "absent" {
-				return plugin.Result{Status: plugin.StatusOk, Msg: "Line already absent"}, nil
+				return plugin.Result{Status: plugin.StatusOk, Msg: "Line already absent"}, writes, nil
 			}
 		}
 		content, _, _, err := processLineInFile(string(prior.Contents), line, regexpStr, insertafter, insertbefore, state)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return failed, writes, err
 		}
-		return updatePrivilegedFile(ctx, store, path, prior, attrs, []byte(content), backup)
+		return updatePrivilegedFileWithOutcome(ctx, store, path, prior, attrs, []byte(content), backup)
 	}
 
-	// 1. 检查目标文件是否存在
-	checkSession, err := conn.NewSession()
-	fileExists := false
-	if err == nil {
-		fileExists = (checkSession.Run(fmt.Sprintf("[ -f %s ]", util.ShellEscape(path))) == nil)
-		checkSession.Close()
+	// 1. 检查目标文件是否存在（仅接受明确退出码 0/1 且无多余输出）
+	out, err := runRemoteCommand(ctx, conn, fmt.Sprintf("[ -f %s ]", util.ShellEscape(path)), nil)
+	if err != nil && !hasRemoteExitStatus(err, 1) {
+		return failed, writes, fmt.Errorf("failed to check file %s: %w", path, err)
 	}
+	if out != "" {
+		return failed, writes, fmt.Errorf("unexpected file probe output for %s", path)
+	}
+	fileExists := err == nil
 
 	if !fileExists {
 		if !create {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("file %s does not exist and create is not enabled", path)
+			return failed, writes, fmt.Errorf("file %s does not exist and create is not enabled", path)
 		}
 		if state == "absent" {
 			return plugin.Result{
 				Status: plugin.StatusOk,
 				Msg:    fmt.Sprintf("File %s does not exist, line already absent", path),
-			}, nil
+			}, writes, nil
 		}
 	}
 
-	// 2. 读取目标文件当前内容
+	// 2. 读取目标文件当前内容（仅读取 stdout，避免 stderr 混入正文）
 	oldContent := ""
 	if fileExists {
+		if err := ctx.Err(); err != nil {
+			return failed, writes, err
+		}
 		readSession, err := conn.NewSession()
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create read session: %w", err)
+			return failed, writes, fmt.Errorf("failed to create read session: %w", err)
 		}
-		out, err := readSession.CombinedOutput(fmt.Sprintf("cat %s", util.ShellEscape(path)))
+		raw, err := readSession.Output(fmt.Sprintf("cat %s", util.ShellEscape(path)))
 		readSession.Close()
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to read file %s: %w", path, err)
+			return failed, writes, fmt.Errorf("failed to read file %s: %w", path, err)
 		}
-		oldContent = string(out)
+		oldContent = string(raw)
 	}
 
 	// 3. 处理行文本替换/追加/删除
 	newContent, changed, msg, err := processLineInFile(oldContent, line, regexpStr, insertafter, insertbefore, state)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return failed, writes, err
 	}
 
 	if !changed {
 		return plugin.Result{
 			Status: plugin.StatusOk,
 			Msg:    msg,
-		}, nil
+		}, writes, nil
 	}
 
 	// 4. 生成统一差异（若启用 diff 模式）
@@ -166,7 +180,7 @@ func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnec
 		if diffOutput != "" {
 			res.Data = map[string]interface{}{"diff": diffOutput}
 		}
-		return res, nil
+		return res, writes, nil
 	}
 
 	// 6. 备份与写回文件
@@ -179,40 +193,42 @@ func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnec
 	}
 
 	// 确保父目录存在
-	parentDir := util.ShellEscape(strings.TrimSuffix(path, "/"+path[strings.LastIndex(path, "/")+1:]))
-	if parentDir != "" && parentDir != "''" {
-		cmds = append(cmds, fmt.Sprintf("mkdir -p %s", util.ShellEscape(parentDir)))
+	if slash := strings.LastIndex(path, "/"); slash > 0 {
+		cmds = append(cmds, fmt.Sprintf("mkdir -p %s", util.ShellEscape(path[:slash])))
 	}
 
 	// 使用安全临时脚本/文件原子覆盖
 	tempRemotePath := fmt.Sprintf("/tmp/fleetkite-lineinfile-%d", time.Now().UnixNano())
 	eTemp := util.ShellEscape(tempRemotePath)
 
+	if err := ctx.Err(); err != nil {
+		return failed, writes, err
+	}
 	writeSession, err := conn.NewSession()
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create write session: %w", err)
+		return failed, writes, fmt.Errorf("failed to create write session: %w", err)
 	}
 	defer writeSession.Close()
 
 	stdin, err := writeSession.StdinPipe()
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to get stdin pipe: %w", err)
+		return failed, writes, fmt.Errorf("failed to get stdin pipe: %w", err)
 	}
 
 	startCmd := fmt.Sprintf("cat > %s", eTemp)
 	startCmd = plugin.WrapWithBecome(startCmd, plugin.GetBecomeConfigFromArgs(args))
 
 	if err := writeSession.Start(startCmd); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to start temp write: %w", err)
+		return failed, writes, fmt.Errorf("failed to start temp write: %w", err)
 	}
 
 	if _, err := stdin.Write([]byte(newContent)); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to stream content: %w", err)
+		return failed, writes, fmt.Errorf("failed to stream content: %w", err)
 	}
 	stdin.Close()
 
 	if err := writeSession.Wait(); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("temp write failed: %w", err)
+		return failed, writes, fmt.Errorf("temp write failed: %w", err)
 	}
 
 	// 原子替换与权限配置
@@ -231,14 +247,8 @@ func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnec
 	applyCmd := strings.Join(cmds, " && ")
 	applyCmd = plugin.WrapWithBecome(applyCmd, plugin.GetBecomeConfigFromArgs(args))
 
-	applySession, err := conn.NewSession()
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create apply session: %w", err)
-	}
-	defer applySession.Close()
-
-	if out, err := applySession.CombinedOutput(applyCmd); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to apply file changes: %w (output: %s)", err, strings.TrimSpace(string(out)))
+	if out, err := runRemoteCommand(ctx, conn, applyCmd, &writes); err != nil {
+		return failed, writes, fmt.Errorf("failed to apply file changes: %w (output: %s)", err, strings.TrimSpace(out))
 	}
 
 	res := plugin.Result{
@@ -248,7 +258,7 @@ func (p *LineInFilePlugin) Execute(ctx context.Context, conn plugin.ServerConnec
 	if diffOutput != "" {
 		res.Data = map[string]interface{}{"diff": diffOutput}
 	}
-	return res, nil
+	return res, writes, nil
 }
 
 func processLineInFile(content, line, regexpStr, insertafter, insertbefore, state string) (string, bool, string, error) {

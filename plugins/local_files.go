@@ -67,17 +67,23 @@ func localFileContent(ctx context.Context, name string) ([]byte, os.FileInfo, er
 }
 
 func localFileChange(ctx context.Context, name string, args map[string]any, old, next []byte, info os.FileInfo, backup bool) (plugin.Result, error) {
+	result, _, err := localFileChangeWithOutcome(ctx, name, args, old, next, info, backup)
+	return result, err
+}
+
+func localFileChangeWithOutcome(ctx context.Context, name string, args map[string]any, old, next []byte, info os.FileInfo, backup bool) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	mode := os.FileMode(0600)
 	if info != nil {
 		mode = info.Mode().Perm()
 	}
 	mode, err := localPermissions(args, mode)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	result := plugin.Result{Status: plugin.StatusOk, Msg: "Local file is already up to date"}
 	if info != nil && info.Mode().Perm() == mode && bytes.Equal(old, next) {
-		return result, nil
+		return result, writes, nil
 	}
 	result.Status, result.Msg = plugin.StatusChanged, "Updated local file"
 	if plugin.IsDiffMode(ctx) && isDiffText(old) && isDiffText(next) {
@@ -87,21 +93,23 @@ func localFileChange(ctx context.Context, name string, args map[string]any, old,
 	}
 	if plugin.IsCheckMode(ctx) {
 		result.Msg = "[check mode] would update local file"
-		return result, nil
+		return result, writes, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	if backup && info != nil && !bytes.Equal(old, next) {
 		backupName := name + "." + time.Now().UTC().Format("20060102-150405.000000000") + ".bak"
 		if err := atomicLocalWrite(ctx, backupName, old, 0600); err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
+		writes.Applied = true
 	}
 	if err := atomicLocalWrite(ctx, name, next, mode); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-	return result, nil
+	writes.Applied = true
+	return result, writes, nil
 }
 
 func localTemplate(ctx context.Context, args map[string]any, name string, rendered string) (plugin.Result, error) {
