@@ -25,6 +25,11 @@ func (p *AptPlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *AptPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (p *AptPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, plugin.WriteOutcome, error) {
 	return executePackage(ctx, conn, args, aptManager)
 }
 

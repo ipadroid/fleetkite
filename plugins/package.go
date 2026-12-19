@@ -37,30 +37,31 @@ type packageManager struct {
 	matches                  func(plugin.ServerConnection, string, string) (bool, error)
 }
 
-func executePackage(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}, manager packageManager) (plugin.Result, error) {
+func executePackage(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}, manager packageManager) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	name, state, updateCache, err := parsePackageArgs(args, manager.name, false)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	matches, err := manager.matches(conn, name, state)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	action, target := "install", "installed"
 	if state == "absent" {
 		action, target = "remove", "absent"
 	}
 	if matches {
-		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Package %s is already %s", name, target)}, nil
+		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Package %s is already %s", name, target)}, writes, nil
 	}
 	if plugin.IsCheckMode(ctx) {
 		return plugin.Result{Status: plugin.StatusChanged,
-			Msg: fmt.Sprintf("[check mode] would set %s package %s state to %s", manager.name, name, state)}, nil
+			Msg: fmt.Sprintf("[check mode] would set %s package %s state to %s", manager.name, name, state)}, writes, nil
 	}
 	cmd := manager.command + " " + action + " -y -- " + util.ShellEscape(name)
 	if updateCache {
 		cmd = manager.command + " " + manager.refresh + " && " + cmd
 	}
 	cmd = plugin.WrapWithBecome(manager.prefix+cmd, plugin.GetBecomeConfigFromArgs(args))
-	return applyRemoteChange(conn, manager.name, cmd, fmt.Sprintf("%s package %s state set to %s", manager.label, name, state))
+	return applyRemoteChangeWithOutcome(ctx, conn, manager.name, cmd, fmt.Sprintf("%s package %s state set to %s", manager.label, name, state))
 }

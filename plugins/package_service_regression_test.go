@@ -23,7 +23,7 @@ func assertQueryRegressionResult(t *testing.T, result plugin.Result, err error, 
 
 func TestPackageStateAndQueryRegression(t *testing.T) {
 	for _, manager := range []struct {
-		p                         plugin.Plugin
+		p                         plugin.WriteAwarePlugin
 		query, installed, missing string
 		install, remove           string
 	}{
@@ -58,8 +58,11 @@ func TestPackageStateAndQueryRegression(t *testing.T) {
 						return "", "", 0
 					})
 					args := map[string]interface{}{"name": "demo", "state": tc.state, "update_cache": true}
-					result, err := manager.p.Execute(context.Background(), conn, args)
+					result, writes, err := manager.p.ExecuteWithWriteOutcome(context.Background(), conn, args)
 					assertQueryRegressionResult(t, result, err, tc.status, tc.errorText)
+					if writes != (plugin.WriteOutcome{Applied: tc.mutation != ""}) {
+						t.Fatalf("writes = %+v", writes)
+					}
 					switch tc.label {
 					case "invalid state", "nonstring state":
 						if err := manager.p.Validate(args); err == nil || len(*commands) != 0 {
@@ -182,5 +185,42 @@ func TestQuerySessionFailureStopsPlugin(t *testing.T) {
 	}
 	if len(*commands) != 0 {
 		t.Fatalf("closed connection executed commands: %v", *commands)
+	}
+}
+
+func TestPackageMutationDispatch(t *testing.T) {
+	for _, p := range []plugin.WriteAwarePlugin{&AptPlugin{}, &DNFPlugin{}, &YumPlugin{}} {
+		t.Run(p.Name(), func(t *testing.T) {
+			for _, tc := range []struct {
+				name               string
+				check, failSession bool
+				exit               int
+			}{
+				{"preview", true, false, 0},
+				{"session-failed", false, true, 0},
+				{"nonzero-after-refresh", false, false, 1},
+				{"lost-reply", false, false, -1},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					conn, commands := newMockSSHServer(t, func(cmd string) (string, string, int) {
+						if strings.Contains(cmd, "dpkg -s") {
+							return "Status: install ok installed", "", 0
+						}
+						if strings.Contains(cmd, "rpm -q") {
+							return "demo-1.0", "", 0
+						}
+						return "", "", tc.exit
+					})
+					if tc.failSession {
+						conn = &failNthSessionConn{ServerConnection: conn, failAt: 2}
+					}
+					res, writes, err := p.ExecuteWithWriteOutcome(withCheckMode(t.Context(), tc.check), conn, map[string]any{"name": "demo", "state": "absent", "update_cache": true})
+					dispatched := !tc.check && !tc.failSession
+					if writes != (plugin.WriteOutcome{Unconfirmed: dispatched}) || (err == nil) != tc.check || (res.Status == plugin.StatusChanged) != tc.check || (len(*commands) == 2) != dispatched {
+						t.Fatalf("result=%+v writes=%+v err=%v commands=%v", res, writes, err, *commands)
+					}
+				})
+			}
+		})
 	}
 }

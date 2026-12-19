@@ -26,6 +26,11 @@ func (p *YumPlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *YumPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (p *YumPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, plugin.WriteOutcome, error) {
 	return executePackage(ctx, conn, args, rpmManager)
 }
 
