@@ -29,7 +29,7 @@ type SSHConnectionPool struct {
 	connections   map[string]*PooledConnection
 	dialing       map[string]context.CancelFunc
 	active        int
-	metrics       poolMetrics
+	metrics       PoolMetrics
 	timeout       time.Duration
 	maxIdleTime   time.Duration
 	maxPoolSize   int
@@ -120,7 +120,7 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 		return cached, nil
 	}
 	if len(p.connections)+len(p.dialing) >= p.maxPoolSize && !p.removeOldestLocked() {
-		p.metrics.exhausted++
+		p.metrics.Exhausted++
 		p.mu.Unlock()
 		return nil, fmt.Errorf("connection pool exhausted: all %d slots are active or dialing", p.maxPoolSize)
 	}
@@ -128,8 +128,8 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 	id := fmt.Sprint(p.sequence)
 	dialCtx, cancel := context.WithCancel(ctx)
 	p.dialing[id] = cancel
-	p.metrics.dials++
-	p.metrics.recordPeak(p.active + len(p.dialing))
+	p.metrics.Dials++
+	p.recordPeakLocked()
 	p.mu.Unlock()
 	defer cancel()
 
@@ -141,14 +141,14 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 
 	p.mu.Lock()
 	delete(p.dialing, id)
-	p.metrics.dialDuration += dialElapsed
+	p.metrics.DialDuration += dialElapsed
 	if p.closed {
 		err = fmt.Errorf("connection pool closed")
 	} else if ctx.Err() != nil {
 		err = ctx.Err()
 	}
 	if err != nil {
-		p.metrics.dialFailures++
+		p.metrics.DialFailures++
 		p.mu.Unlock()
 		if client != nil {
 			_ = client.Close()
@@ -160,7 +160,7 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 		identity: key, client: client, lastUsed: now, createdAt: now, useCount: 1, active: 1,
 	}
 	p.active++
-	p.metrics.recordPeak(p.active + len(p.dialing))
+	p.recordPeakLocked()
 	p.mu.Unlock()
 	return client, nil
 }
@@ -206,8 +206,8 @@ func (p *SSHConnectionPool) takeIdleLocked(key string) *util.SSHClient {
 		conn.lastUsed = time.Now()
 		conn.useCount++
 		p.active++
-		p.metrics.reuses++
-		p.metrics.recordPeak(p.active + len(p.dialing))
+		p.metrics.Reuses++
+		p.recordPeakLocked()
 		return conn.client
 	}
 	return nil

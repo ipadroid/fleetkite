@@ -120,6 +120,7 @@ FleetKite 内置多层凭据保护机制：
 1. **自动识别的敏感键**：
    - 精确键名：`password`、`root_password`、`secret`、`api_key`、`token`、`private_key`、`auth`（以及 `global.sensitive.keywords` 配置项）；
    - 模糊子串匹配：包含 `password`、`secret`、`token`、`key`、`auth`、`credential`、`passphrase`、`cookie` 的变量名（以及 `global.sensitive.patterns`）。
+   - 开发版在创建执行器时保存当前剧本的 `global.sensitive` 规则快照。加载其他剧本不会改变这些规则。补偿任务沿用原任务的脱敏规则，并读取登记补偿时保存的变量副本。
 2. **`***MASKED***` 与安全取值分流**：
    - 执行器运行期日志、错误消息以及 `debug` 打印普通模板视图时，敏感键会被替换为 `***MASKED***`；直接读取精确敏感键名返回空字符串。在开发版中，`debug` 会在插值前基于脱敏副本取值，避免嵌套凭据残留。
    - 而在 `template`、`expect`、`transfer_file`、`http` 等插件渲染目标文件或凭据头时，会通过安全解析器在内存中自动取出 **Vault 解密后的真实明文**，同时立即把真实明文值注册进日志脱敏器，防止日志与 Diff 意外回显。

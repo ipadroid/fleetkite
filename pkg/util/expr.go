@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
@@ -17,14 +18,31 @@ import (
 const maxCELCacheSize = 5000
 
 var (
-	celCacheMu      sync.RWMutex
-	celProgramCache = make(map[string]cel.Program)
+	celCacheMu         sync.RWMutex
+	celHits, celMisses atomic.Uint64
+	celProgramCache    = make(map[string]cel.Program)
 )
+
+// CELCacheMetrics describes the process-wide cache. Misses include failed
+// compilations and concurrent lookups before the first program is published.
+type CELCacheMetrics struct {
+	Entries, Capacity int
+	Hits, Misses      uint64
+}
+
+// CELCacheStats returns counters since the last ClearCELCache.
+func CELCacheStats() CELCacheMetrics {
+	celCacheMu.RLock()
+	defer celCacheMu.RUnlock()
+	return CELCacheMetrics{Entries: len(celProgramCache), Capacity: maxCELCacheSize, Hits: celHits.Load(), Misses: celMisses.Load()}
+}
 
 // ClearCELCache clears the compiled CEL program cache.
 func ClearCELCache() {
 	celCacheMu.Lock()
 	celProgramCache = make(map[string]cel.Program)
+	celHits.Store(0)
+	celMisses.Store(0)
 	celCacheMu.Unlock()
 }
 
@@ -118,6 +136,11 @@ func getOrCreateProgram(transformedCondition string, originalCondition string, f
 	cacheKey := buildCacheKey(transformedCondition, flatEnv)
 	celCacheMu.RLock()
 	cached, ok := celProgramCache[cacheKey]
+	if ok {
+		celHits.Add(1)
+	} else {
+		celMisses.Add(1)
+	}
 	celCacheMu.RUnlock()
 	if ok {
 		return cached, nil

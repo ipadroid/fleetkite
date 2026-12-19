@@ -290,7 +290,7 @@ func (r *ExecutionRunner) runTaskRunner(ctx context.Context, execID int64, cfg *
 	if ctx.Err() != nil || errors.Is(runErr, context.Canceled) {
 		status, runErr = "stopped", ErrExecutionStopped
 	} else if runErr != nil {
-		status, errMessage = "failed", runnerLogger.Redact(runErr.Error())
+		status, errMessage = "failed", taskRunner.Redact(runErr.Error())
 	}
 	summaryBytes, _ := json.Marshal(ExecutionSummary{
 		OK: result.Tasks.OK, Changed: result.Tasks.Changed, Failed: result.Tasks.Failed,

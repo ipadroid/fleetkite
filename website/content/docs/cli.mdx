@@ -39,6 +39,8 @@ CLI 对所有命令维持稳定的退出码约定（可通过 `fleetkite schema`
 
 ### 结构化报告字段
 
+**开发版运行指标**　使用 `fleetkite run --config playbook.yml --level debug`。结束时，`RUN_METRICS` 记录动作尝试数、重试数、峰值并发、累计尝试耗时、总耗时和 SSH 连接池活动。尝试数包含补偿动作，累计尝试耗时不含重试等待，并发时可超过总耗时。`CEL_CACHE` 统计整个进程自上次清空缓存以来的命中和未命中次数。这两条调试日志不改变 JSON 报告格式。
+
 `--format json` 与 `--json-summary` 的报告（`schema_version: 2`）：
 
 - **顶层状态**：`status`（`success` / `failed` / `stopped` / `no_targets`）、`check_mode`、`total_servers`、`success_servers`、`failed_servers`、`unreachable_servers`、`stopped_servers`；

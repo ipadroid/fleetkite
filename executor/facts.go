@@ -79,7 +79,7 @@ func (s *hostVarsSnapshot) Lookup(path []string) (any, bool) {
 		if !ok {
 			return nil, false
 		}
-		if plugin.IsSensitiveKey(part) || part == "hostvars" {
+		if s.runner.policy.IsSensitiveKey(part) || part == "hostvars" {
 			return nil, false
 		}
 		next, exists := m[part]
@@ -94,7 +94,7 @@ func (s *hostVarsSnapshot) Lookup(path []string) (any, bool) {
 func (tr *TaskRunner) safeFacts(values map[string]any) map[string]any {
 	safe := make(map[string]any, len(values))
 	for key, value := range values {
-		if plugin.IsSensitiveKey(key) || key == "hostvars" {
+		if tr.policy.IsSensitiveKey(key) || key == "hostvars" {
 			continue
 		}
 		if item, ok := tr.safeFactValue(value); ok {
@@ -217,7 +217,7 @@ func (tr *TaskRunner) snapshotFacts() playFacts {
 		// A sensitive inventory name or an "answer" field can make otherwise
 		// safe facts contribute to redaction. Preserve eager scanning in that case.
 		if !snapshot.eager {
-			snapshot.eager = len(plugin.SensitiveValues(map[string]any{"hostvars": map[string]any{label: host}})) > 0 || plugin.IsSensitiveKey(alias)
+			snapshot.eager = len(tr.policy.SensitiveValues(map[string]any{"hostvars": map[string]any{label: host}})) > 0 || tr.policy.IsSensitiveKey(alias)
 		}
 	}
 	return snapshot

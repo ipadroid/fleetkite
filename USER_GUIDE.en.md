@@ -494,6 +494,8 @@ Each entry in a task or handler list must be an object. Use a list of strings fo
 
 **Retry compatibility.** Inline tasks, roles and included files now interpret `until: false` as a condition that never succeeds. A successful action may run repeatedly until all attempts are exhausted. Omit `until` to run it once.
 
+**Development build.** If FleetKite cannot evaluate `failed_when`, `changed_when` or `until`, the task and its register report `failed`. The task stops even with `ignore_errors: true`. FleetKite does not replay the action for this error. Check for effects of the first attempt before rerunning. A valid `until` expression that evaluates to false still triggers normal retries.
+
 These fields sit at the root of the task object, **level with `name` / `type` / `args`, not inside `args`**:
 
 | Field | Type | Description |
@@ -680,6 +682,7 @@ FleetKite protects credentials in several layers:
 1. **Automatically recognised sensitive keys**:
    - exact key names: `password`, `root_password`, `secret`, `api_key`, `token`, `private_key`, `auth` (plus whatever `global.sensitive.keywords` adds);
    - fuzzy substring matches: any variable name containing `password`, `secret`, `token`, `key`, `auth`, `credential`, `passphrase` or `cookie` (plus `global.sensitive.patterns`).
+   - In development builds, each runner snapshots `global.sensitive` at creation. Loading another playbook leaves those rules unchanged. Compensation uses a detached copy of the variables and the same redaction rules as the completed task.
 2. **Masked output versus safe retrieval**:
    - the executor's runtime logs, error messages and the `debug` plugin's plain template view replace sensitive keys with `***MASKED***`; reading an exact sensitive key directly returns an empty string.
    - the `template`, `expect`, `transfer_file` and `http` plugins, when they render a target file or a credential header, take the **real plaintext out of the Vault** through a safe resolver in memory, and immediately register that plaintext with the log redactor so it cannot leak into a log or a diff.
@@ -1893,6 +1896,8 @@ The CLI keeps a stable exit code contract across all commands (`fleetkite schema
 | `130` | Cancelled | A `SIGINT` / `SIGTERM` (Ctrl+C) interrupted the run |
 
 #### The structured report
+
+**Development build metrics.** Run `fleetkite run --config playbook.yml --level debug`. At completion, `RUN_METRICS` lists action attempts, retries, peak concurrency, cumulative attempt time, elapsed time and SSH pool activity. Attempts include compensation. Their time excludes retry delays and can exceed elapsed time when actions overlap. `CEL_CACHE` counts hits and misses across the process since the last cache reset. These debug records leave the JSON report schema unchanged.
 
 The report written by `--format json` and `--json-summary` (`schema_version: 2`):
 

@@ -39,6 +39,8 @@ The CLI keeps a stable exit code contract across all commands (`fleetkite schema
 
 ### The structured report
 
+**Development build metrics.** Run `fleetkite run --config playbook.yml --level debug`. At completion, `RUN_METRICS` lists action attempts, retries, peak concurrency, cumulative attempt time, elapsed time and SSH pool activity. Attempts include compensation. Their time excludes retry delays and can exceed elapsed time when actions overlap. `CEL_CACHE` counts hits and misses across the process since the last cache reset. These debug records leave the JSON report schema unchanged.
+
 The report written by `--format json` and `--json-summary` (`schema_version: 2`):
 
 - **Top-level status**: `status` (`success` / `failed` / `stopped` / `no_targets`), `check_mode`, `total_servers`, `success_servers`, `failed_servers`, `unreachable_servers`, `stopped_servers`;

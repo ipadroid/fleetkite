@@ -14,10 +14,16 @@ import (
 // successful result can publish facts or schedule handlers.
 func (tr *TaskRunner) executeTaskAction(ctx context.Context, client *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, handlers map[string]bool) (*plugin.Result, error) {
 	if task.Async > 0 {
-		return tr.executeAsyncAction(ctx, client, server, task, vs)
+		return tr.monitor.attempt(false, func() (*plugin.Result, error) {
+			return tr.executeAsyncAction(ctx, client, server, task, vs)
+		})
 	}
+	retry := false
 	result, err := runAttempts(ctx, task, vs, tr.logger, func() (*plugin.Result, error) {
-		return tr.executeAttempt(ctx, client, server, task, vs)
+		return tr.monitor.attempt(retry, func() (*plugin.Result, error) {
+			retry = true
+			return tr.executeAttempt(ctx, client, server, task, vs)
+		})
 	})
 	if err == nil && result != nil && (result.Status == plugin.StatusOk || result.Status == plugin.StatusChanged) {
 		tr.commitAction(ctx, server, task, vs, handlers, *result)

@@ -30,7 +30,7 @@ func (tr *TaskRunner) executeExtension(ctx context.Context, client *util.SSHClie
 		return actionExecution{engineError: err}
 	}
 	rendered, _ := args.(map[string]any)
-	tr.logger.AddSecrets(plugin.SensitiveValues(rendered)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(rendered)...)
 	tr.logger.AddSecrets(selected.Bundle.SensitiveArgs(rendered)...)
 	input := extension.Invocation{Args: rendered, Check: tr.checkMode, Diff: tr.diffMode && (task.Diff == nil || *task.Diff)}
 	prepared, err := selected.Prepare(input)

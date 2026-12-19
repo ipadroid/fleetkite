@@ -33,7 +33,7 @@ func NewSensitivePolicy(keywords, patterns []string) *SensitivePolicy {
 
 // IsSensitiveKey 判断键名是否匹配当前策略（或 nil receiver 时的进程默认规则）。
 func (p *SensitivePolicy) IsSensitiveKey(key string) bool {
-	if p == nil {
+	if p == nil || p.keys == nil {
 		return isSensitiveKey(key)
 	}
 	lower := strings.ToLower(key)
@@ -51,7 +51,7 @@ func (p *SensitivePolicy) IsSensitiveKey(key string) bool {
 // isExactSensitiveKey 判断键名是否精确匹配当前策略的敏感键（不区分大小写）。
 // receiver 为 nil 时回退到进程默认规则。
 func (p *SensitivePolicy) isExactSensitiveKey(key string) bool {
-	if p == nil {
+	if p == nil || p.keys == nil {
 		return isExactSensitiveKey(key)
 	}
 	if p.keys[key] {
@@ -79,6 +79,20 @@ func sensitiveValues(value any, policy *SensitivePolicy) []string {
 		case map[string]any:
 			for k, item := range x {
 				visit(item, sensitive || policy.IsSensitiveKey(k) || k == "Authorization" || k == "answer")
+			}
+		case map[string]string:
+			for k, item := range x {
+				visit(item, sensitive || policy.IsSensitiveKey(k) || k == "Authorization" || k == "answer")
+			}
+		case []string:
+			if sensitive {
+				for _, item := range x {
+					visit(item, true)
+				}
+			}
+		case []map[string]any:
+			for _, item := range x {
+				visit(item, sensitive)
 			}
 		case []any:
 			for _, item := range x {

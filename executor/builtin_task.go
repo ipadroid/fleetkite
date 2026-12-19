@@ -68,7 +68,7 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 		// Redact before substitution, including values copied into register.
 		renderVars = logging
 		if binding != nil {
-			binding.maskDebugItem(renderVars)
+			binding.maskDebugItem(renderVars, tr.policy)
 		}
 	}
 	renderedArgs := tr.applyBecomeLogic(task, renderVars)
@@ -80,12 +80,12 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 		if _, included := logging["hostvars"]; !included && ((msg == "" && name == "") || strings.Contains(msg, "hostvars") || strings.Contains(name, "hostvars")) {
 			logging = vs.GetAllForLogging()
 			if binding != nil {
-				binding.maskDebugItem(logging)
+				binding.maskDebugItem(logging, tr.policy)
 			}
 		}
 		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, logging)
 	}
-	tr.logger.AddSecrets(plugin.SensitiveValues(renderedArgs)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(renderedArgs)...)
 	if binding != nil {
 		source := map[string]any{binding.key: binding.value}
 		// Scan the original dictionary entry instead of treating the generated item.key as a credential.
@@ -94,7 +94,7 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 			variables["value"] = source
 		}
 	}
-	tr.logger.AddSecrets(plugin.SensitiveValues(variables)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(variables)...)
 
 	return ctx, renderedArgs
 }
@@ -158,14 +158,14 @@ func resolveBuiltinSource(name string, renderedArgs map[string]any, base string)
 
 // A dictionary loop synthesizes a key/value pair. "key" names the source
 // field, while the sensitivity of "value" depends on that original name.
-func (binding *dictionaryBinding) maskDebugItem(values map[string]any) {
+func (binding *dictionaryBinding) maskDebugItem(values map[string]any, policy *plugin.SensitivePolicy) {
 	restore := func(entry any) {
 		pair, ok := entry.(map[string]any)
 		if !ok {
 			return
 		}
 		pair["key"] = binding.key
-		if plugin.IsSensitiveKey(binding.key) {
+		if policy.IsSensitiveKey(binding.key) {
 			pair["value"] = "***MASKED***"
 		}
 	}

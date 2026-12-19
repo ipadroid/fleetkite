@@ -230,6 +230,8 @@ roles/nginx_proxy/
 
 <Callout type="warn" title="Check retry conditions before switching to a development build">
 To run an action once, **omit the `until` field**. Inline tasks, static roles and dynamic includes all treat `until: false` as a condition that never succeeds. Even a successful action may run again until the attempt limit set by `retries` is reached.
+
+**Development build.** If FleetKite cannot evaluate `failed_when`, `changed_when` or `until`, the task and its register report `failed`. The task stops even with `ignore_errors: true`. FleetKite does not replay the action for this error. Check for effects of the first attempt before rerunning. A valid `until` expression that evaluates to false still triggers normal retries.
 </Callout>
 
 **Validation in development builds.** Run `fleetkite validate --config playbook.yml` to check the main playbook and visible static tasks. Errors identify the location, for example `plays[0].tasks[1].tags`.

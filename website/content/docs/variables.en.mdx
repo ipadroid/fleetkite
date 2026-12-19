@@ -119,6 +119,7 @@ FleetKite protects credentials in several layers:
 1. **Automatically recognised sensitive keys**:
    - exact key names: `password`, `root_password`, `secret`, `api_key`, `token`, `private_key`, `auth` (plus whatever `global.sensitive.keywords` adds);
    - fuzzy substring matches: any variable name containing `password`, `secret`, `token`, `key`, `auth`, `credential`, `passphrase` or `cookie` (plus `global.sensitive.patterns`).
+   - In development builds, each runner snapshots `global.sensitive` at creation. Loading another playbook leaves those rules unchanged. Compensation uses a detached copy of the variables and the same redaction rules as the completed task.
 2. **Masked output versus safe retrieval**:
    - the executor's runtime logs, error messages and the `debug` plugin's plain template view replace sensitive keys with `***MASKED***`; reading an exact sensitive key directly returns an empty string. In the development build, `debug` evaluates templates against a redacted copy to prevent nested credentials from leaking.
    - the `template`, `expect`, `transfer_file` and `http` plugins, when they render a target file or a credential header, take the **real plaintext out of the Vault** through a safe resolver in memory, and immediately register that plaintext with the log redactor so it cannot leak into a log or a diff.

@@ -150,3 +150,23 @@ func TestCELCacheCapacityLimitAndConcurrentClear(t *testing.T) {
 		}
 	}
 }
+
+func TestCELCacheStats(t *testing.T) {
+	ClearCELCache()
+	t.Cleanup(ClearCELCache)
+	for range 2 {
+		if _, err := getOrCreateProgram("true", "true", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := getOrCreateProgram("(", "(", nil); err == nil {
+		t.Fatal("invalid expression compiled")
+	}
+	if got := CELCacheStats(); got.Entries != 1 || got.Hits != 1 || got.Misses != 2 || got.Capacity != maxCELCacheSize {
+		t.Fatalf("unexpected counters %+v", got)
+	}
+	ClearCELCache()
+	if got := CELCacheStats(); got != (CELCacheMetrics{Capacity: maxCELCacheSize}) {
+		t.Fatalf("cache counters survived reset: %+v", got)
+	}
+}

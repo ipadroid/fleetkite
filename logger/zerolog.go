@@ -209,35 +209,46 @@ func (l *Logger) CreateSubLogger(fields map[string]string) *Logger {
 }
 
 type secretValues struct {
-	mu     sync.RWMutex
-	values []string
-	seen   map[string]struct{}
+	mu          sync.RWMutex
+	values      []string
+	inheritable map[string]bool // false for values reported by child scopes
+	parent      *secretValues
 }
 
 func (l *Logger) AddSecrets(values ...string) {
-	if l.secrets == nil {
+	if len(values) == 0 {
 		return
 	}
-	l.secrets.mu.Lock()
-	defer l.secrets.mu.Unlock()
-	if l.secrets.seen == nil {
-		l.secrets.seen = make(map[string]struct{})
+	for scope := l.secrets; scope != nil; scope = scope.parent {
+		scope.add(scope == l.secrets, values)
 	}
-	before := len(l.secrets.values)
+}
+
+func (s *secretValues) add(local bool, values []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inheritable == nil {
+		s.inheritable = make(map[string]bool)
+	}
+	before := len(s.values)
 	for _, value := range values {
 		if value == "" {
 			continue
 		}
-		if _, exists := l.secrets.seen[value]; exists {
+		if inherited, exists := s.inheritable[value]; exists {
+			if local && !inherited {
+				s.inheritable[value] = true
+			}
 			continue
 		}
-		l.secrets.seen[value] = struct{}{}
-		l.secrets.values = append(l.secrets.values, value)
+		s.inheritable[value] = local
+		s.values = append(s.values, value)
 	}
-	if len(l.secrets.values) != before {
-		sort.Slice(l.secrets.values, func(i, j int) bool { return len(l.secrets.values[i]) > len(l.secrets.values[j]) })
+	if len(s.values) != before {
+		sort.Slice(s.values, func(i, j int) bool { return len(s.values[i]) > len(s.values[j]) })
 	}
 }
+
 func (l *Logger) Redact(text string) string {
 	if l.secrets == nil {
 		return text
@@ -248,6 +259,25 @@ func (l *Logger) Redact(text string) string {
 		text = strings.ReplaceAll(text, value, "***MASKED***")
 	}
 	return text
+}
+
+// WithSecretScope borrows the parent's output and copies explicitly registered
+// secrets. The parent also masks values discovered by its children, but those
+// values never become defaults for another runner sharing the same logger.
+func (l *Logger) WithSecretScope() *Logger {
+	child := &Logger{logger: l.logger, secrets: &secretValues{parent: l.secrets}}
+	if l.secrets != nil {
+		l.secrets.mu.RLock()
+		defer l.secrets.mu.RUnlock()
+		child.secrets.inheritable = make(map[string]bool)
+		for _, v := range l.secrets.values {
+			if l.secrets.inheritable[v] {
+				child.secrets.inheritable[v] = true
+				child.secrets.values = append(child.secrets.values, v)
+			}
+		}
+	}
+	return child
 }
 
 // WithoutOutput preserves the redaction registry for values used by later tasks.

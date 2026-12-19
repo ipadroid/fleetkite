@@ -60,6 +60,8 @@ func (tr *TaskRunner) RunWithContext(ctx context.Context) (runErr error) {
 		connPool:  tr.newConnectionPool(),
 	}
 	defer func() { tr.runState = runState{} }()
+	tr.monitor.start(tr.counts, tr.connPool)
+	defer tr.finishMetrics()
 	defer tr.connPool.CloseAll()
 	tr.summary = ExecutionSummaryJSON{}
 
@@ -184,7 +186,7 @@ func (tr *TaskRunner) startHostPlay(ctx context.Context, server config.Server, p
 	}
 
 	// Initialize VariableStore for this server
-	vs := plugin.NewVariableStore()
+	vs := plugin.NewVariableStoreWithPolicy(tr.policy)
 	for k, v := range tr.config.GlobalVars {
 		vs.Set(k, v)
 	}
@@ -200,7 +202,7 @@ func (tr *TaskRunner) startHostPlay(ctx context.Context, server config.Server, p
 	}
 
 	vs.MergeVars(tr.config.ExtraVars)
-	tr.logger.AddSecrets(plugin.SensitiveValues(vs.GetAll())...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(vs.GetAll())...)
 
 	// Add server credentials as sensitive data
 	vs.Set("ip", server.IP)

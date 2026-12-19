@@ -244,7 +244,7 @@ func TestConfigAssemblyRelativeBaseDirAndRoleWorkspace(t *testing.T) {
 	}
 }
 
-func TestConfigAssemblySensitiveKeysTiming(t *testing.T) {
+func TestConfigAssemblyDoesNotRegisterSensitiveKeys(t *testing.T) {
 	// 当 loadGroupAndHostVars 失败时，global.sensitive 不应被提前注册到 plugin。
 	badDir := t.TempDir()
 	writeTestFile(t, filepath.Join(badDir, "group_vars", "all.yml"), ": [invalid yaml")
@@ -263,10 +263,13 @@ func TestConfigAssemblySensitiveKeysTiming(t *testing.T) {
 	if _, err := processConfig(cfg, badDir, ""); err == nil {
 		t.Fatal("expected processConfig error on bad group_vars")
 	}
+	if _, err := processConfig(cfg, t.TempDir(), ""); err != nil {
+		t.Fatal(err)
+	}
 	if plugin.GetSensitiveKeys()[unregisteredKey] {
-		t.Fatalf("sensitive keyword %q was registered before group_vars succeeded", unregisteredKey)
+		t.Fatalf("sensitive keyword %q leaked into process defaults", unregisteredKey)
 	}
 	if slices.Contains(plugin.GetSensitivePatterns(), unregisteredPattern) {
-		t.Fatalf("sensitive pattern %q was registered before group_vars succeeded", unregisteredPattern)
+		t.Fatalf("sensitive pattern %q leaked into process defaults", unregisteredPattern)
 	}
 }

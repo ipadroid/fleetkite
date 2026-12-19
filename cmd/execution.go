@@ -297,5 +297,5 @@ func (c cli) runPlaybook(ctx context.Context, cfg *config.Config, f *executionFl
 	case "success":
 		code = exitArtifact
 	}
-	return c.errorf(code, "Execution failed: %s", log.Redact(err.Error()))
+	return c.errorf(code, "Execution failed: %s", runner.Redact(err.Error()))
 }

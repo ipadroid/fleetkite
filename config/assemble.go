@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"github.com/ipadroid/fleetkite/pkg/plugin"
 )
 
 func processConfig(cfg *Config, configDir, roleWorkspace string) (*Config, error) {
@@ -16,10 +14,6 @@ func processConfig(cfg *Config, configDir, roleWorkspace string) (*Config, error
 	}
 
 	applyGlobalDefaults(cfg)
-
-	if cfg.Global.Sensitive != nil {
-		plugin.ConfigureSensitiveKeys(cfg.Global.Sensitive.Keywords, cfg.Global.Sensitive.Patterns)
-	}
 
 	if err := cfg.resolveTargets(); err != nil {
 		return nil, err

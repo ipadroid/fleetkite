@@ -27,39 +27,10 @@ type PoolMetrics struct {
 	DialDuration time.Duration
 }
 
-// poolMetrics 保存连接池的内部累积指标，由 SSHConnectionPool.mu 统一保护，
-// 避免热路径引入额外锁或 map 遍历，并保证快照各字段一致。
-type poolMetrics struct {
-	peakInUse    int
-	reuses       uint64
-	dials        uint64
-	dialFailures uint64
-	exhausted    uint64
-	dialDuration time.Duration
-}
-
-func (m *poolMetrics) recordPeak(inUse int) {
-	if inUse > m.peakInUse {
-		m.peakInUse = inUse
-	}
-}
-
-func (m *poolMetrics) snapshot(active, idle, dialing, capacity int) PoolMetrics {
-	if idle < 0 {
-		idle = 0
-	}
-	return PoolMetrics{
-		Active:       active,
-		Idle:         idle,
-		Dialing:      dialing,
-		Capacity:     capacity,
-		PeakInUse:    m.peakInUse,
-		Reuses:       m.reuses,
-		Dials:        m.dials,
-		DialFailures: m.dialFailures,
-		Exhausted:    m.exhausted,
-		DialDuration: m.dialDuration,
-	}
+// All counters share the pool lock. Only instantaneous values are derived
+// at read time, without scanning connections or retaining host identities.
+func (p *SSHConnectionPool) recordPeakLocked() {
+	p.metrics.PeakInUse = max(p.metrics.PeakInUse, p.active+len(p.dialing))
 }
 
 // Metrics 返回连接池当前的指标快照；对 nil 接收者安全并返回零值。
@@ -70,10 +41,10 @@ func (p *SSHConnectionPool) Metrics() PoolMetrics {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	return p.metrics.snapshot(
-		p.active,
-		len(p.connections)-p.active,
-		len(p.dialing),
-		p.maxPoolSize,
-	)
+	v := p.metrics
+	v.Active = p.active
+	v.Idle = len(p.connections) - p.active
+	v.Dialing = len(p.dialing)
+	v.Capacity = p.maxPoolSize
+	return v
 }

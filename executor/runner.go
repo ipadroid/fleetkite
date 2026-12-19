@@ -25,6 +25,8 @@ type runState struct {
 // TaskRunner executes tasks on servers. Configure it between runs.
 type TaskRunner struct {
 	runState
+	policy          *plugin.SensitivePolicy
+	monitor         *runMonitor
 	running         *atomic.Bool // shared by shallow copies, including no_log children
 	config          *config.Config
 	timeout         time.Duration
@@ -69,26 +71,35 @@ func NewTaskRunner(cfg *config.Config, timeout time.Duration, logger *logger.Log
 		timeout = 30 * time.Second
 	}
 
+	var sensitive config.SensitiveConfig
+	if cfg.Global.Sensitive != nil {
+		sensitive = *cfg.Global.Sensitive
+	}
 	tr := &TaskRunner{
+		policy:         plugin.NewSensitivePolicy(sensitive.Keywords, sensitive.Patterns),
+		monitor:        new(runMonitor),
 		running:        new(atomic.Bool),
 		config:         cfg,
 		timeout:        timeout,
-		logger:         logger,
+		logger:         logger.WithSecretScope(),
 		maxConcurrency: maxConcurrency,
 		taskTags:       config.TaskTags{Include: tags},
 	}
 	tr.logger.AddSecrets(cfg.Global.DefaultPassword, cfg.Global.DefaultRootPassword, cfg.Global.BecomePassword, cfg.Global.DefaultKeyPassphrase)
 	for _, server := range cfg.Servers {
 		tr.logger.AddSecrets(server.Password, server.RootPassword, server.KeyPassphrase)
-		tr.logger.AddSecrets(plugin.SensitiveValues(cfg.TargetVars(server))...)
+		tr.logger.AddSecrets(tr.policy.SensitiveValues(cfg.TargetVars(server))...)
 	}
 	raw, _ := json.Marshal(cfg)
 	var values interface{}
 	_ = json.Unmarshal(raw, &values)
-	tr.logger.AddSecrets(plugin.SensitiveValues(values)...)
-	tr.logger.AddSecrets(plugin.SensitiveValues(cfg.ExtraVars)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(values)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(cfg.ExtraVars)...)
 	return tr
 }
+
+// Redact applies this runner's private redaction registry to an error or message.
+func (tr *TaskRunner) Redact(text string) string { return tr.logger.Redact(text) }
 
 func (tr *TaskRunner) newConnectionPool() *SSHConnectionPool {
 	// Build pool config from global config

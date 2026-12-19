@@ -124,3 +124,30 @@ func TestCLIExecutionOutcomesMatchSharedBaseline(t *testing.T) {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 }
+
+func TestDebugMetricsStayOutOfJSON(t *testing.T) {
+	t.Setenv("FLEETKITE_DATA_DIR", t.TempDir())
+	const play = `global: {sensitive: {keywords: [badge]}}
+servers: [{ip: local, connection: local}]
+plays:
+  - hosts: all
+    gather_facts: false
+    vars: {badge: sensitive-marker}
+    tasks: [{type: debug, args: {msg: "{{ badge }}"}}]
+`
+	for _, level := range []string{"debug", "info"} {
+		code, out, logs := callCLI(t.Context(), play, "run", "--config", "-", "--base-dir", t.TempDir(), "--level", level, "--format", "json")
+		var summary executor.ExecutionSummaryJSON
+		if code != 0 || json.Unmarshal([]byte(out), &summary) != nil || summary.Version != 2 || summary.Tasks.OK != 1 {
+			t.Fatalf("unexpected report at %s, exit %d", level, code)
+		}
+		if strings.Contains(logs+out, "sensitive-marker") {
+			t.Fatal("custom secret in output")
+		}
+		for _, marker := range []string{"RUN_METRICS attempts=1 retries=0", "CEL_CACHE scope=process"} {
+			if strings.Contains(logs, marker) != (level == "debug") || strings.Contains(out, marker) {
+				t.Fatalf("wrong destination for %q at %s", marker, level)
+			}
+		}
+	}
+}

@@ -230,6 +230,8 @@ roles/nginx_proxy/
 
 <Callout type="warn" title="迁移到开发版前，请检查重试条件">
 如果只想执行一次，请**删除 `until` 字段**。内联任务、静态角色和动态包含都把 `until: false` 视为永不满足的条件。即使动作已经成功，仍可能重复执行，直到用完 `retries` 指定的尝试次数。
+
+**开发版**中，若 `failed_when`、`changed_when` 或 `until` 表达式无法求值，任务和注册变量均标记为 `failed`。即使任务设置了 `ignore_errors: true`，执行器也会返回错误，不会为此重复执行动作。首次执行可能已产生改动，重新运行前请先核实。合法的 `until` 表达式求值为假时，仍按原规则重试。
 </Callout>
 
 **开发版校验规则**　运行 `fleetkite validate --config playbook.yml` 检查主剧本和可见的静态任务。错误信息会指出位置，例如 `plays[0].tasks[1].tags`。

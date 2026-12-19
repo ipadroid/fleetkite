@@ -438,6 +438,8 @@ roles/nginx_proxy/
 
 **重试兼容性提醒**　内联任务、角色和包含文件都会把 `until: false` 解析为永不满足的条件。即使动作成功，也可能重复执行到次数耗尽。如需只执行一次，请省略 `until`。
 
+**开发版**中，若 `failed_when`、`changed_when` 或 `until` 表达式无法求值，任务和注册变量均标记为 `failed`。即使任务设置了 `ignore_errors: true`，执行器也会返回错误，不会为此重复执行动作。首次执行可能已产生改动，重新运行前请先核实。合法的 `until` 表达式求值为假时，仍按原规则重试。
+
 以下字段写在任务对象根层级（**与 `name`/`type`/`args` 平级，不要放进 `args` 内**）：
 
 | 字段 | 类型 | 说明 |
@@ -624,6 +626,7 @@ FleetKite 内置多层凭据保护机制：
 1. **自动识别的敏感键**：
    - 精确键名：`password`、`root_password`、`secret`、`api_key`、`token`、`private_key`、`auth`（以及 `global.sensitive.keywords` 配置项）；
    - 模糊子串匹配：包含 `password`、`secret`、`token`、`key`、`auth`、`credential`、`passphrase`、`cookie` 的变量名（以及 `global.sensitive.patterns`）。
+   - 开发版在创建执行器时保存当前剧本的 `global.sensitive` 规则快照。加载其他剧本不会改变这些规则。补偿任务沿用原任务的脱敏规则，并读取登记补偿时保存的变量副本。
 2. **`***MASKED***` 与 `GetSensitive` 分流**：
    - 执行器运行期日志、错误消息以及 `debug` 打印普通模板视图（`GetAllForTemplate()`）时，敏感键会被替换为 `***MASKED***`；直接用 `vs.Get()` 读取精确敏感键名返回空字符串。
    - 而在 `template`、`expect`、`transfer_file`、`http` 等插件渲染目标文件或凭据头时，会通过安全解析器（`GetSensitive()`）在内存中自动取出**Vault 解密后的真实明文**，同时立即把真实明文值注册进日志脱敏器（Redactor），防止日志与 Diff 意外回显。
@@ -1597,6 +1600,8 @@ CLI 对所有命令维持稳定的退出码约定（可通过 `fleetkite schema`
 | `3` | 无匹配目标 | `play.hosts` 与 `--limit` 过滤后没有任何主机需要执行 |
 | `4` | 产物写出失败 | 任务成功完成，但 `--json-summary`、`--history`、`--report-html` 写入文件或编码出错 |
 | `130` | 已中止 | 收到 `SIGINT` / `SIGTERM`（Ctrl+C）中断信号 |
+
+**开发版运行指标**　使用 `fleetkite run --config playbook.yml --level debug`。结束时，`RUN_METRICS` 记录动作尝试数、重试数、峰值并发、累计尝试耗时、总耗时和 SSH 连接池活动。尝试数包含补偿动作，累计尝试耗时不含重试等待，并发时可超过总耗时。`CEL_CACHE` 统计整个进程自上次清空缓存以来的命中和未命中次数。这两条调试日志不改变 JSON 报告格式。
 
 **结构化报告字段概览**（`--format json` / `--json-summary`，`schema_version: 2`）：
 - 顶层状态：`status`（`success` / `failed` / `stopped` / `no_targets`）、`check_mode`、`total_servers`、`success_servers`、`failed_servers`、`unreachable_servers`、`stopped_servers`；

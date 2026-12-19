@@ -71,8 +71,8 @@ func (tr *TaskRunner) executeAsyncTaskContext(ctx context.Context, sshClient *ut
 
 	variables, _ := vs.ActionVariables(tr.needsHostVars(task), false)
 	renderedArgs := tr.applyBecomeLogic(task, variables)
-	tr.logger.AddSecrets(plugin.SensitiveValues(renderedArgs)...)
-	tr.logger.AddSecrets(plugin.SensitiveValues(variables)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(renderedArgs)...)
+	tr.logger.AddSecrets(tr.policy.SensitiveValues(variables)...)
 
 	// Get the command from args (for shell plugin it's "command", for others it varies)
 	command, ok := renderedArgs["command"].(string)

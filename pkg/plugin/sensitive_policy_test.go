@@ -372,3 +372,15 @@ func TestSensitivePolicy_ConcurrentIsolation(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSensitivePolicyZeroAndTypedCollections(t *testing.T) {
+	var zero SensitivePolicy
+	if !zero.IsSensitiveKey("password") || !zero.isExactSensitiveKey("token") {
+		t.Fatal("zero policy bypassed defaults")
+	}
+	policy := NewSensitivePolicy([]string{"badge"}, nil)
+	got := policy.SensitiveValues([]map[string]any{{"badge": []string{"x", "y"}}, {"nested": map[string]string{"badge": "z", "other": "visible"}}})
+	if !slices.Equal(got, []string{"x", "y", "z"}) {
+		t.Fatal("typed collection was not scanned correctly")
+	}
+}

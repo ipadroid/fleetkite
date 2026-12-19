@@ -29,7 +29,7 @@ var defaultSensitivePatterns = []string{
 	"password", "secret", "token", "key", "auth", "credential", "passphrase", "cookie",
 }
 
-// Mutable sensitive keys and patterns (can be extended via config)
+// Process defaults for legacy callers and newly created policies.
 var (
 	sensitiveKeysMutex sync.RWMutex
 	sensitiveKeysMap   = make(map[string]bool)
@@ -45,7 +45,7 @@ func init() {
 	copy(sensitivePatterns, defaultSensitivePatterns)
 }
 
-// ConfigureSensitiveKeys sets additional sensitive keywords from config
+// ConfigureSensitiveKeys extends process defaults. For a playbook use NewSensitivePolicy.
 // This extends the default sensitive keys and patterns, it does not replace them
 func ConfigureSensitiveKeys(keywords, patterns []string) {
 	sensitiveKeysMutex.Lock()
@@ -755,43 +755,16 @@ func IsSensitiveKey(key string) bool { return isSensitiveKey(key) }
 // isSensitiveKey checks if a variable name indicates sensitive data
 // This is used for GetAllForTemplate, GetAllForLogging, and masking
 func isSensitiveKey(name string) bool {
-	name = strings.ToLower(name)
-
 	sensitiveKeysMutex.RLock()
 	defer sensitiveKeysMutex.RUnlock()
-
-	// Check sensitive keys (exact match)
-	if sensitiveKeysMap[name] {
-		return true
-	}
-
-	// Check for sensitive patterns (substring match)
-	for _, word := range sensitivePatterns {
-		if strings.Contains(name, word) {
-			return true
-		}
-	}
-
-	return false
+	policy := SensitivePolicy{keys: sensitiveKeysMap, patterns: sensitivePatterns}
+	return policy.IsSensitiveKey(name)
 }
 
-// isExactSensitiveKey checks if a variable name matches a sensitive key
-// Uses case-insensitive matching for predefined sensitive keys
-// This is used for Get() to block sensitive values
 func isExactSensitiveKey(name string) bool {
 	sensitiveKeysMutex.RLock()
 	defer sensitiveKeysMutex.RUnlock()
-
-	// Check exact match first (for performance)
-	if sensitiveKeysMap[name] {
-		return true
-	}
-	// Check lowercase match for predefined keys
-	lowerName := strings.ToLower(name)
-	if sensitiveKeysMap[lowerName] {
-		return true
-	}
-	return false
+	return sensitiveKeysMap[strings.ToLower(name)]
 }
 
 // MaskSensitiveData masks sensitive data based on key name
