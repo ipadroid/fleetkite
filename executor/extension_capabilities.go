@@ -95,7 +95,7 @@ func (h *extensionHost) RequestScopedHTTP(ctx context.Context, alias string, bod
 	response, err := client.Do(request)
 	if err != nil {
 		if writes {
-			h.writeUnconfirmed = true
+			h.writes.Unconfirmed = true
 		}
 		if ctx.Err() != nil {
 			return extension.HTTPOutcome{}, ctx.Err()
@@ -107,7 +107,7 @@ func (h *extensionHost) RequestScopedHTTP(ctx context.Context, alias string, bod
 		h.operation("http.request", extension.OperationApplied, "")
 	} else if writes {
 		// A non-2xx response alone cannot prove the server performed no work.
-		h.writeUnconfirmed = true
+		h.writes.Unconfirmed = true
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxPluginHTTPBody+1))
 	if err != nil || len(data) > maxPluginHTTPBody {

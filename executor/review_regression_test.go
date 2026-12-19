@@ -109,6 +109,9 @@ func reviewSSHFixture(t *testing.T, block bool, reply func(string) (string, int)
 							} else {
 								var payload struct{ Command string }
 								_ = ssh.Unmarshal(req.Payload, &payload)
+								// A file or crontab command consumes its input before
+								// sending an exit status. Closing early races the writer.
+								_, _ = io.Copy(io.Discard, ch)
 								out, status := reply(payload.Command)
 								ch.Write([]byte(out))
 								if status < 0 {

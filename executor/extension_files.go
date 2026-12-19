@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ipadroid/fleetkite/pkg/extension"
+	"github.com/ipadroid/fleetkite/pkg/plugin"
 )
 
 func (h *extensionHost) fileScope(ctx context.Context, rootAlias, relative string, limit int64) (*PrivilegedFileStore, string, error) {
@@ -172,7 +173,7 @@ func (h *extensionHost) ManageFile(ctx context.Context, method string, req exten
 	}
 	if err != nil {
 		if !h.check {
-			h.writeUnconfirmed = true
+			h.writes.Unconfirmed = true
 		}
 		return empty, err
 	}
@@ -248,9 +249,8 @@ func (h *extensionHost) writeExtensionText(ctx context.Context, store *Privilege
 	if int64(len(*req.Content)) > transferLimit(store.security) {
 		return extension.OperationOutcome{}, fmt.Errorf("file exceeds project size limit")
 	}
-	result, err := h.finishText("fs.write", remote, extension.TextRequest{Path: req.Path, Content: *req.Content}, string(prior.Contents), prior.Exists, func() error {
-		_, err := store.write(ctx, remote, prior, FileAttributes{}, []byte(*req.Content), validator)
-		return err
+	result, err := h.finishText("fs.write", remote, extension.TextRequest{Path: req.Path, Content: *req.Content}, string(prior.Contents), prior.Exists, func() (plugin.WriteOutcome, error) {
+		return store.write(ctx, remote, prior, FileAttributes{}, []byte(*req.Content), validator)
 	})
 	if err != nil {
 		return extension.OperationOutcome{}, err

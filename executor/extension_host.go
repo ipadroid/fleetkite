@@ -30,29 +30,28 @@ const maxPluginDiff = 64 << 10
 var systemdUnit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,247}\.service$`)
 
 type extensionHost struct {
-	conn             plugin.ServerConnection
-	become           plugin.BecomeConfig
-	roots            map[string]string
-	httpEndpoints    map[string]extension.HTTPEndpoint
-	commands         []string
-	security         *config.TransferSecurityConfig
-	check            bool
-	diff             bool
-	changed          bool
-	applied          bool
-	writeUnconfirmed bool // a mutating operation failed without a reliable outcome
-	skipped          bool
-	newCalls         int
-	diffs            strings.Builder
-	diffTruncated    bool
-	planned          map[string]string
-	operations       []extension.OperationOutcome
-	log              func(string, string)
-	redact           func(string) string
-	resources        extension.ResourceScopes
-	grants           []string
-	artifacts        map[string][]byte
-	plannedKinds     map[string]string
+	conn          plugin.ServerConnection
+	become        plugin.BecomeConfig
+	roots         map[string]string
+	httpEndpoints map[string]extension.HTTPEndpoint
+	commands      []string
+	security      *config.TransferSecurityConfig
+	check         bool
+	diff          bool
+	changed       bool
+	writes        plugin.WriteOutcome
+	skipped       bool
+	newCalls      int
+	diffs         strings.Builder
+	diffTruncated bool
+	planned       map[string]string
+	operations    []extension.OperationOutcome
+	log           func(string, string)
+	redact        func(string) string
+	resources     extension.ResourceScopes
+	grants        []string
+	artifacts     map[string][]byte
+	plannedKinds  map[string]string
 }
 
 func (h *extensionHost) PluginLog(_ context.Context, level, message string) {
@@ -68,7 +67,7 @@ func (h *extensionHost) operation(capability string, status extension.OperationS
 	case extension.OperationWouldChange:
 		h.changed = true
 	case extension.OperationApplied:
-		h.changed, h.applied = true, true
+		h.changed, h.writes.Applied = true, true
 	case extension.OperationSkipped:
 		h.skipped = true
 	}
@@ -173,7 +172,7 @@ func (h *extensionHost) runRemote(ctx context.Context, command string, mayBecome
 		err = canceled
 	}
 	if writes && (err != nil || output.truncated || stderr.truncated) {
-		h.writeUnconfirmed = true
+		h.writes.Unconfirmed = true
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return "", err
@@ -229,7 +228,7 @@ func (h *extensionHost) EnsureText(ctx context.Context, request extension.TextRe
 	if err != nil {
 		return extension.TextOutcome{}, err
 	}
-	return h.finishText("text.ensure", remote, request, old, info != nil, func() error {
+	return h.finishText("text.ensure", remote, request, old, info != nil, func() (plugin.WriteOutcome, error) {
 		return writeText(ctx, client, remote, request.Content, info)
 	})
 }
@@ -258,12 +257,12 @@ func (h *extensionHost) ensurePrivilegedText(ctx context.Context, root, remote s
 	if !utf8.Valid(prior.Contents) || bytes.IndexByte(prior.Contents, 0) >= 0 {
 		return extension.TextOutcome{}, fmt.Errorf("text.ensure requires an existing UTF-8 text file")
 	}
-	return h.finishText("text.ensure", remote, request, string(prior.Contents), prior.Exists, func() error {
-		return store.Write(ctx, remote, prior, FileAttributes{}, []byte(request.Content))
+	return h.finishText("text.ensure", remote, request, string(prior.Contents), prior.Exists, func() (plugin.WriteOutcome, error) {
+		return store.WriteWithOutcome(ctx, remote, prior, FileAttributes{}, []byte(request.Content))
 	})
 }
 
-func (h *extensionHost) finishText(capability, remote string, request extension.TextRequest, old string, exists bool, write func() error) (extension.TextOutcome, error) {
+func (h *extensionHost) finishText(capability, remote string, request extension.TextRequest, old string, exists bool, write func() (plugin.WriteOutcome, error)) (extension.TextOutcome, error) {
 	if prior, ok := h.planned[remote]; ok {
 		old, exists = prior, true
 	}
@@ -282,8 +281,9 @@ func (h *extensionHost) finishText(capability, remote string, request extension.
 		h.planned[remote] = request.Content
 		h.operation(capability, extension.OperationWouldChange, "")
 	} else {
-		if err := write(); err != nil {
-			h.writeUnconfirmed = true
+		writes, err := write()
+		h.writes.Merge(writes)
+		if err != nil {
 			return extension.TextOutcome{}, err
 		}
 		h.operation(capability, extension.OperationApplied, "")
@@ -355,14 +355,14 @@ func (h *extensionHost) readText(ctx context.Context, client *sftp.Client, remot
 	return string(data), info, nil
 }
 
-func writeText(ctx context.Context, client *sftp.Client, remote, content string, previous os.FileInfo) error {
+func writeText(ctx context.Context, client *sftp.Client, remote, content string, previous os.FileInfo) (plugin.WriteOutcome, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	temp := path.Join(path.Dir(remote), ".fleetkite-text-"+rand.Text())
 	file, err := client.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	defer client.Remove(temp)
 	mode := os.FileMode(0600)
@@ -392,19 +392,23 @@ func writeText(ctx context.Context, client *sftp.Client, remote, content string,
 		err = closeErr
 	}
 	if err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
+	// Only the final rename can change the destination. Never retry a
+	// failed replacement with a weaker operation when its reply is lost.
 	if previous == nil {
 		// SFTP rename without overwrite preserves a concurrently created target.
-		return client.Rename(temp, remote)
+		err = client.Rename(temp, remote)
+	} else {
+		if _, ok := client.HasExtension("posix-rename@openssh.com"); !ok {
+			return plugin.WriteOutcome{}, fmt.Errorf("text.ensure update requires atomic replacement via SFTP posix-rename")
+		}
+		err = client.PosixRename(temp, remote)
 	}
-	if _, ok := client.HasExtension("posix-rename@openssh.com"); !ok {
-		return fmt.Errorf("text.ensure update requires atomic replacement via SFTP posix-rename")
-	}
-	return client.PosixRename(temp, remote)
+	return fileWriteOutcome(true, err), err
 }
 
 func (h *extensionHost) appendDiff(name, old, content string, exists bool) {

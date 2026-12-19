@@ -151,7 +151,7 @@ func (tr *TaskRunner) extensionResult(name, apiVersion string, host *extensionHo
 	if host.diffs.Len() != 0 {
 		result.Data["diff"] = tr.logger.Redact(host.diffs.String())
 	}
-	out := actionExecution{result: result, writes: plugin.WriteOutcome{Applied: host.applied, Unconfirmed: host.writeUnconfirmed}}
+	out := actionExecution{result: result, writes: host.writes}
 	if err == nil {
 		return out
 	}

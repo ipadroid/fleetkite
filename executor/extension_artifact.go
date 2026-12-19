@@ -110,8 +110,9 @@ func (h *extensionHost) ExtractArtifact(ctx context.Context, req extension.Extra
 	}
 	changed := !prior.Exists || !prior.MatchesAttributes || !bytes.Equal(prior.Contents, data)
 	if changed && !h.check {
-		if err := store.Write(ctx, remote, prior, attrs, data); err != nil {
-			h.writeUnconfirmed = true
+		writes, err := store.WriteWithOutcome(ctx, remote, prior, attrs, data)
+		h.writes.Merge(writes)
+		if err != nil {
 			return empty, err
 		}
 	}

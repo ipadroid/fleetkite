@@ -42,7 +42,7 @@ func TestEvaluateAttemptPublishesFailedEngineResultAcrossRetry(t *testing.T) {
 				}, nil)
 				return tr.evaluateAttempt(task, vs, action, true)
 			}
-			host := &extensionHost{applied: true}
+			host := &extensionHost{writes: plugin.WriteOutcome{Applied: true}}
 			host.diffs.WriteString("diff contains " + secret)
 			action := tr.extensionResult("demo", extension.APIVersion, host, extension.Output{
 				Message: "second attempt",
@@ -170,7 +170,7 @@ func TestEvaluateAttemptEngineCancellationSemantics(t *testing.T) {
 					return tr.evaluateAttempt(task, vs, action, true)
 				}
 				cancel()
-				action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{applied: true}, extension.Output{
+				action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{writes: plugin.WriteOutcome{Applied: true}}, extension.Output{
 					Message: "canceled",
 					Data:    map[string]any{"step": 2},
 				}, context.Canceled)
@@ -205,7 +205,7 @@ func TestEvaluateAttemptEngineCancellationSemantics(t *testing.T) {
 					}, nil)
 					return tr.evaluateAttempt(task, vs, action, true)
 				}
-				action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{applied: true}, extension.Output{
+				action := tr.extensionResult("demo", extension.APIVersion, &extensionHost{writes: plugin.WriteOutcome{Applied: true}}, extension.Output{
 					Message: "timed out",
 					Data:    map[string]any{"step": 2},
 				}, context.DeadlineExceeded)

@@ -192,10 +192,10 @@ func TestExtensionWriteFailureBoundaries(t *testing.T) {
 	vs := plugin.NewVariableStore()
 	// A failed file write has no confirmable status. Do not report "applied".
 	host := &extensionHost{}
-	_, err := host.finishText("fs.write", "fixture", extension.TextRequest{Content: "new"}, "old", true, func() error {
-		return errors.New("unconfirmed transfer")
+	_, err := host.finishText("fs.write", "fixture", extension.TextRequest{Content: "new"}, "old", true, func() (plugin.WriteOutcome, error) {
+		return plugin.WriteOutcome{Unconfirmed: true}, errors.New("unconfirmed transfer")
 	})
-	if err == nil || host.applied || !host.writeUnconfirmed {
+	if err == nil || host.writes.Applied || !host.writes.Unconfirmed {
 		t.Fatal("missing uncertainty after failed write")
 	}
 	unknown := tr.extensionResult(task.Type, extension.APIVersion15, host, extension.Output{}, err)

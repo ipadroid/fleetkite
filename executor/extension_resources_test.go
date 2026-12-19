@@ -107,7 +107,7 @@ func TestExtensionFirewallChecksApprovedNormalizedPort(t *testing.T) {
 	}}
 	opts := extension.CommandOptions{Port: 8443, Protocol: "tcp"}
 	result, err := host.RunTypedCommand(t.Context(), extension.CommandChange, extension.UFWAllowPortProfile, opts)
-	if err != nil || !result.Skipped || host.applied {
+	if err != nil || !result.Skipped || host.writes.Applied {
 		t.Fatalf("typed firewall preview: %#v, %v", result, err)
 	}
 	opts.Port++

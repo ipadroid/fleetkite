@@ -86,7 +86,7 @@ func TestPluginInvocationCancellationIsTerminal(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("pre-canceled attempt executed: %d", calls)
 	}
-	out := tr.extensionResult("demo/probe", extension.APIVersion15, &extensionHost{applied: true, changed: true}, extension.Output{}, context.Canceled)
+	out := tr.extensionResult("demo/probe", extension.APIVersion15, &extensionHost{writes: plugin.WriteOutcome{Applied: true}, changed: true}, extension.Output{}, context.Canceled)
 	if !errors.Is(out.engineError, context.Canceled) || !strings.Contains(out.engineError.Error(), "changes were applied") || out.result.Status != plugin.StatusFailed {
 		t.Fatalf("lost applied-state warning: %+v", out)
 	}
