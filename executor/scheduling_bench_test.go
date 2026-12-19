@@ -135,7 +135,7 @@ func BenchmarkHostvarsPreparation(b *testing.B) {
 					tr.snapshotFacts()
 				}
 			})
-			for _, mode := range []string{"seed-all-hosts", "read-single-field", "read-single-template", "read-all-hosts"} {
+			for _, mode := range []string{"seed-all-hosts", "read-single-field", "read-single-template", "read-multi-template", "read-all-hosts"} {
 				b.Run(mode, func(b *testing.B) {
 					ctx := context.WithValue(b.Context(), playFactsKey{}, tr.snapshotFacts())
 					b.ReportAllocs()
@@ -154,6 +154,12 @@ func BenchmarkHostvarsPreparation(b *testing.B) {
 								vars := run.vars.VariablesFor("{{ hostvars.bench-host-00.service.name }}")
 								if got := vars["hostvars"].(map[string]any)["bench-host-00"].(map[string]any)["service"].(map[string]any)["name"]; got != "fixture" {
 									b.Fatalf("unexpected single template value: %v", got)
+								}
+							case "read-multi-template":
+								vars := run.vars.VariablesFor("{{ hostvars.bench-host-00.service.name }}-{{ hostvars.bench-host-01.service.name }}-{{ hostvars.bench-host-00.region }}")
+								hv := vars["hostvars"].(map[string]any)
+								if len(hv) != 2 || hv["bench-host-00"].(map[string]any)["service"].(map[string]any)["name"] != "fixture" || hv["bench-host-01"].(map[string]any)["service"].(map[string]any)["name"] != "fixture" {
+									b.Fatalf("unexpected multi template value: %#v", hv)
 								}
 							case "read-all-hosts":
 								if len(run.vars.Get("hostvars").(map[string]any)) != 2*size {

@@ -488,41 +488,48 @@ func (vs *VariableStore) GetAll() map[string]interface{} {
 // VariablesFor supplies a single template or CEL expression. Both syntaxes
 // require a literal root identifier to address the hostvars binding.
 func (vs *VariableStore) VariablesFor(expression string) map[string]any {
-	host := ""
-	if strings.Contains(expression, "hostvars") {
-		host = singleTemplateHost(expression)
+	includeHostVars := strings.Contains(expression, "hostvars")
+	var hosts []string
+	if includeHostVars {
+		hosts = templateHosts(expression)
 	}
-	values, _ := vs.actionVariables(strings.Contains(expression, "hostvars"), false, host)
+	values, _ := vs.actionVariables(includeHostVars, false, hosts)
 	return values
 }
 
-// Only restrict the inventory when every reference is a literal path to
-// the same host. Dynamic keys, CEL expressions and mixed references need All.
+// 仅当表达式中的每一处 hostvars 引用都是已知字面量主机路径模板时才裁剪快照。
+// 动态键、CEL 表达式、混合引用或无法证明安全的情况一律回退到 All。
 var hostTemplate = regexp.MustCompile(`\{\{\s*hostvars\.([a-zA-Z0-9_-]+)(?:\.[a-zA-Z0-9_-]+(?:\[[0-9]+\])?)*\s*(?:\|[^{}]*)?\}\}`)
 
-func singleTemplateHost(expr string) string {
+func templateHosts(expr string) []string {
 	matches := hostTemplate.FindAllStringSubmatch(expr, -1)
-	if len(matches) != strings.Count(expr, "hostvars") {
-		return ""
+	if len(matches) == 0 || len(matches) != strings.Count(expr, "hostvars") {
+		return nil
 	}
-	host := ""
+	if len(matches) == 1 {
+		return []string{matches[0][1]}
+	}
+	hosts := make([]string, 0, len(matches))
+	seen := make(map[string]struct{}, len(matches))
 	for _, match := range matches {
-		if host != "" && host != match[1] {
-			return ""
+		host := match[1]
+		if _, ok := seen[host]; ok {
+			continue
 		}
-		host = match[1]
+		seen[host] = struct{}{}
+		hosts = append(hosts, host)
 	}
-	return host
+	return hosts
 }
 
 // ActionVariables returns execution values and optionally a separately masked
 // debug view. Literal arguments can omit an untouched, deferred inventory.
 // Explicit hostvars overrides always remain visible, including to secret scans.
 func (vs *VariableStore) ActionVariables(includeHostVars, debug bool) (map[string]any, LoggingVariables) {
-	return vs.actionVariables(includeHostVars, debug, "")
+	return vs.actionVariables(includeHostVars, debug, nil)
 }
 
-func (vs *VariableStore) actionVariables(includeHostVars, debug bool, host string) (map[string]any, LoggingVariables) {
+func (vs *VariableStore) actionVariables(includeHostVars, debug bool, hosts []string) (map[string]any, LoggingVariables) {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
 	values := make(map[string]any, len(vs.vars))
@@ -536,10 +543,12 @@ func (vs *VariableStore) actionVariables(includeHostVars, debug bool, host strin
 			if !includeHostVars && !binding.loaded.Load() {
 				continue
 			}
-			if host != "" && binding.snapshot != nil {
-				subset := make(map[string]any, 1)
-				if item, ok := binding.snapshot.Lookup([]string{host}); ok {
-					subset[host] = item
+			if len(hosts) > 0 && binding.snapshot != nil {
+				subset := make(map[string]any, len(hosts))
+				for _, host := range hosts {
+					if item, ok := binding.snapshot.Lookup([]string{host}); ok {
+						subset[host] = item
+					}
 				}
 				value = subset
 			}
