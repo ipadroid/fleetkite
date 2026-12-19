@@ -108,11 +108,52 @@ const bridge = `(function () {
         }
         return pack(obj);
     }
-    return [function (raw) { return deepFreeze(parse(raw)); }, freeze, pack, packOutput];
+    const descriptor = Object.getOwnPropertyDescriptor;
+    const slice = Function.prototype.call.bind(String.prototype.slice);
+    function describe(value) {
+        // Never invoke a thrown object's toString, message getter or inherited properties.
+        if (typeof value === "string") return slice(value, 0, 4096);
+        if (value && typeof value === "object") {
+            const d = descriptor(value, "message");
+            if (d && own(d, "value") && typeof d.value === "string") return slice(d.value, 0, 4096);
+        }
+        return "";
+    }
+    return [function (raw) { return deepFreeze(parse(raw)); }, freeze, pack, packOutput, describe];
 })()`
 
 func (Goja) Execute(ctx context.Context, selected Selected, input Invocation, host HostAPI) (Output, error) {
 	return runInvocation(ctx, "goja", selected, input, host, runGoja)
+}
+
+// A goja.Exception retains the VM and may execute guest code in Error or
+// Unwrap. Resolve it while the invocation deadline still applies, before it
+// can be wrapped, logged, or passed to the caller.
+type guestErrors struct {
+	describe   goja.Callable
+	describing bool
+}
+
+func (g *guestErrors) snapshot(err error) error {
+	ex, ok := err.(*goja.Exception)
+	if !ok {
+		return err
+	}
+	g.describing = true
+	defer func() { g.describing = false }()
+	var b bytes.Buffer
+	b.WriteString("JavaScript exception")
+	if value, callErr := g.describe(goja.Undefined(), ex.Value()); callErr == nil {
+		if message, ok := value.(goja.String); ok && message.Length() != 0 {
+			b.WriteString(": ")
+			b.WriteString(message.String())
+		}
+	}
+	if stack := ex.Stack(); len(stack) > 0 {
+		b.WriteString(" at ")
+		stack[0].Write(&b)
+	}
+	return errors.New(b.String())
 }
 
 func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
@@ -135,6 +176,8 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 	freeze, _ := goja.AssertFunction(functions.Get("1"))
 	stringify, _ := goja.AssertFunction(functions.Get("2"))
 	packOutput, _ := goja.AssertFunction(functions.Get("3"))
+	describe, _ := goja.AssertFunction(functions.Get("4"))
+	failures := guestErrors{describe: describe}
 
 	asJS := func(value any) (goja.Value, error) {
 		data, err := json.Marshal(value)
@@ -175,6 +218,7 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 		return nil
 	}
 	raise := func(err error) {
+		err = failures.snapshot(err)
 		if hostErr == nil {
 			hostErr = err
 		}
@@ -182,6 +226,10 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 	}
 	call := func(fn func(goja.FunctionCall) (any, error)) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
+			// Proxy descriptor traps can execute during exception inspection.
+			if failures.describing {
+				panic(vm.NewTypeError("Host API unavailable during exception inspection"))
+			}
 			if hostErr != nil {
 				raise(hostErr)
 			}
@@ -355,7 +403,7 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 		return Output{}, err
 	}
 
-	output, err := runScript(ctx, vm, bundle, argsValue, api, packOutput)
+	output, err := failures.runScript(ctx, vm, bundle, argsValue, api, packOutput)
 	if ctx.Err() != nil {
 		return Output{}, ctx.Err()
 	}
@@ -369,7 +417,7 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 	return output, err
 }
 
-func runScript(ctx context.Context, vm *goja.Runtime, bundle VerifiedBundle, argsValue, api goja.Value, stringify goja.Callable) (Output, error) {
+func (g *guestErrors) runScript(ctx context.Context, vm *goja.Runtime, bundle VerifiedBundle, argsValue, api goja.Value, stringify goja.Callable) (Output, error) {
 	script := "(function (module) { 'use strict';\n" + string(bundle.files[bundle.Manifest.Runtime.Entry]) + "\n})"
 	ast, err := goja.Parse(bundle.Manifest.Runtime.Entry, script, parser.WithDisableSourceMaps)
 	if err != nil {
@@ -384,7 +432,7 @@ func runScript(ctx context.Context, vm *goja.Runtime, bundle VerifiedBundle, arg
 	}
 	wrapperValue, err := vm.RunProgram(compiled)
 	if err != nil {
-		return Output{}, &ScriptError{err}
+		return Output{}, &ScriptError{g.snapshot(err)}
 	}
 	wrapper, ok := goja.AssertFunction(wrapperValue)
 	if !ok {
@@ -395,7 +443,7 @@ func runScript(ctx context.Context, vm *goja.Runtime, bundle VerifiedBundle, arg
 		return Output{}, err
 	}
 	if _, err := wrapper(goja.Undefined(), module); err != nil {
-		return Output{}, &ScriptError{err}
+		return Output{}, &ScriptError{g.snapshot(err)}
 	}
 	entry, _ := goja.AssertFunction(module.Get("exports"))
 	if entry == nil {
@@ -403,11 +451,11 @@ func runScript(ctx context.Context, vm *goja.Runtime, bundle VerifiedBundle, arg
 	}
 	raw, err := entry(goja.Undefined(), api, argsValue)
 	if err != nil {
-		return Output{}, &ScriptError{err}
+		return Output{}, &ScriptError{g.snapshot(err)}
 	}
 	serialized, err := stringify(goja.Undefined(), raw)
 	if err != nil {
-		return Output{}, fmt.Errorf("invalid plugin output: %w", err)
+		return Output{}, fmt.Errorf("invalid plugin output: %w", g.snapshot(err))
 	}
 	value := serialized.String()
 	if len(value) == 0 || value[0] != '{' {

@@ -3,8 +3,11 @@ package extension
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/dop251/goja"
 )
 
 func TestInvocationValidationAndCancellation(t *testing.T) {
@@ -65,5 +68,58 @@ func TestInvocationDeadlineAndCleanup(t *testing.T) {
 				t.Fatalf("outer scope or guest failure lost: %v %v", ctx.Err(), err)
 			}
 		})
+	}
+}
+
+func TestGojaExceptionIsolation(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"export getter", `Object.defineProperty(module, "exports", {get() {throw new Error("bad export")}})`, "Cannot redefine property"},
+		{"custom exception", `module.exports = () => {throw {toString(){throw new Error("cannot format")}}}`, "JavaScript"},
+		{"string failure", `module.exports = () => { throw "string failure" }`, "string failure"},
+		{"throwing getter", `module.exports = () => {throw {get message() {throw "oops"}}}`, "JavaScript"},
+		{"ordinary failure", `module.exports = () => {throw new Error("business failure")}`, "business failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected := runtimeFixture(t, tc.script)
+			_, err := selected.Execute(t.Context(), Invocation{}, nil)
+			var scriptErr *ScriptError
+			if !errors.As(err, &scriptErr) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected script failure containing %q, got %v", tc.want, err)
+			}
+			var exception *goja.Exception
+			if errors.As(err, &exception) {
+				t.Fatal("error retained guest runtime")
+			}
+			good := runtimeFixture(t, `module.exports = () => ({message:"ok"})`)
+			if out, err := good.Execute(t.Context(), Invocation{}, nil); err != nil || out.Message != "ok" {
+				t.Fatalf("next invocation: %+v, %v", out, err)
+			}
+		})
+	}
+}
+
+func TestGojaExceptionInspectionHasNoHostAccess(t *testing.T) {
+	host := &testHost{}
+	selected := runtimeFixture(t, `module.exports = h => {
+  throw new Proxy({}, {getOwnPropertyDescriptor() {h.service.status("unit.service"); return undefined}})
+ }`, ServiceStatusPermission)
+	_, err := selected.Execute(t.Context(), Invocation{}, host)
+	var scriptErr *ScriptError
+	if !errors.As(err, &scriptErr) || host.services != 0 {
+		t.Fatalf("host calls=%d err=%v", host.services, err)
+	}
+}
+
+func TestGojaExceptionSnapshotBoundsAndOutput(t *testing.T) {
+	for _, script := range []string{
+		`module.exports = () => {throw "x".repeat(100000)}`,
+		`module.exports = () => ({get data(){throw {toString(){throw "bad"}}}})`,
+		`module.exports = () => {throw new Proxy({}, {getOwnPropertyDescriptor(){throw "bad"}})}`,
+	} {
+		_, err := runtimeFixture(t, script).Execute(t.Context(), Invocation{}, nil)
+		var ex *goja.Exception
+		if err == nil || errors.As(err, &ex) || len(err.Error()) > 5000 {
+			t.Fatal("expected a bounded error detached from the guest")
+		}
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -365,28 +364,6 @@ func writeExclusiveFile(path string, data []byte, perm os.FileMode) error {
 	if writeErr != nil {
 		_ = os.Remove(path)
 		return writeErr
-	}
-	return nil
-}
-
-func readJSONWithLimit(r io.Reader, target any, limit int) error {
-	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
-	if err != nil {
-		return err
-	}
-	if len(data) > limit {
-		return fmt.Errorf("plugin metadata exceeds size limit")
-	}
-	if err := checkJSONKeys(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
-		return err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return fmt.Errorf("unexpected JSON after plugin metadata")
 	}
 	return nil
 }

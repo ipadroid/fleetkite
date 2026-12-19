@@ -641,11 +641,15 @@ func atomicJSON(filename string, value any) error {
 }
 
 func readJSON(r io.Reader, target any) error {
-	data, err := io.ReadAll(io.LimitReader(r, maxMetadata+1))
+	return readJSONWithLimit(r, target, maxMetadata)
+}
+
+func readJSONWithLimit(r io.Reader, target any, limit int) error {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
 		return err
 	}
-	if len(data) > maxMetadata {
+	if len(data) > limit {
 		return fmt.Errorf("plugin metadata exceeds size limit")
 	}
 	if err := checkJSONKeys(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
