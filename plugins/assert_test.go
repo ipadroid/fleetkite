@@ -311,3 +311,176 @@ func TestAssertPlugin_Execute_NoVariableStore(t *testing.T) {
 		t.Errorf("Expected status ok, got %v", result.Status)
 	}
 }
+
+func TestAssertPlugin_StrictValidation(t *testing.T) {
+	p := &AssertPlugin{}
+	ctx := context.Background()
+
+	var nilStr *string
+	var nilAnySlice []any
+	var nilStringSlice []string
+
+	invalidCases := []struct {
+		name      string
+		args      map[string]any
+		wantField string
+		forbidden string
+	}{
+		{name: "nil args", args: nil, wantField: "that"},
+		{name: "missing that", args: map[string]any{}, wantField: "that"},
+		{name: "untyped nil that", args: map[string]any{"that": nil}, wantField: "that"},
+		{name: "typed nil string pointer", args: map[string]any{"that": nilStr}, wantField: "that"},
+		{name: "typed nil []any", args: map[string]any{"that": nilAnySlice}, wantField: "that"},
+		{name: "typed nil []string", args: map[string]any{"that": nilStringSlice}, wantField: "that"},
+		{name: "whitespace string that", args: map[string]any{"that": "   \t\n  "}, wantField: "that"},
+		{name: "empty []string that", args: map[string]any{"that": []string{}}, wantField: "that"},
+		{name: "[]any with whitespace element", args: map[string]any{"that": []any{"1 == 1", "  \t "}}, wantField: "that"},
+		{name: "[]any with nil element", args: map[string]any{"that": []any{"1 == 1", nil}}, wantField: "that"},
+		{name: "[]any with non-string element", args: map[string]any{"that": []any{"secret-val-1", 123}}, wantField: "that", forbidden: "secret-val-1"},
+		{name: "[]string with whitespace element", args: map[string]any{"that": []string{"1 == 1", " \n "}}, wantField: "that"},
+		{name: "[]int that", args: map[string]any{"that": []int{1}}, wantField: "that"},
+		{name: "map that", args: map[string]any{"that": map[string]any{"secret-key": "secret-map-val"}}, wantField: "that", forbidden: "secret-map-val"},
+		{name: "non-string success_msg", args: map[string]any{"that": "1 == 1", "success_msg": 987654}, wantField: "success_msg", forbidden: "987654"},
+		{name: "nil success_msg", args: map[string]any{"that": "1 == 1", "success_msg": nil}, wantField: "success_msg"},
+		{name: "non-string fail_msg", args: map[string]any{"that": "1 == 1", "fail_msg": 123456}, wantField: "fail_msg", forbidden: "123456"},
+		{name: "nil fail_msg", args: map[string]any{"that": "1 == 1", "fail_msg": nil}, wantField: "fail_msg"},
+		{name: "invalid string quiet", args: map[string]any{"that": "1 == 1", "quiet": "secret-bool-val"}, wantField: "quiet", forbidden: "secret-bool-val"},
+		{name: "non-bool quiet", args: map[string]any{"that": "1 == 1", "quiet": 424242}, wantField: "quiet", forbidden: "424242"},
+		{name: "nil quiet", args: map[string]any{"that": "1 == 1", "quiet": nil}, wantField: "quiet"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkErr := func(stage string, err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatalf("%s expected error for %s, got nil", stage, tc.name)
+				}
+				if !strings.Contains(err.Error(), tc.wantField) {
+					t.Fatalf("%s error %q should mention field %q", stage, err.Error(), tc.wantField)
+				}
+				if tc.forbidden != "" && strings.Contains(err.Error(), tc.forbidden) {
+					t.Fatalf("%s error %q leaked value %q", stage, err.Error(), tc.forbidden)
+				}
+			}
+
+			checkErr("Validate", p.Validate(tc.args))
+			checkErr("ValidateRendered", p.ValidateRendered(tc.args))
+
+			res, execErr := p.Execute(ctx, nil, tc.args)
+			if res.Status != plugin.StatusFailed {
+				t.Fatalf("Execute status=%v, want %v", res.Status, plugin.StatusFailed)
+			}
+			checkErr("Execute", execErr)
+		})
+	}
+}
+
+func TestAssertPlugin_QuietTemplate(t *testing.T) {
+	p := &AssertPlugin{}
+	args := map[string]any{
+		"that":  "1 == 1",
+		"quiet": "{{.secret_quiet_flag}}",
+	}
+
+	if err := p.Validate(args); err != nil {
+		t.Fatalf("Validate should allow templated quiet, got: %v", err)
+	}
+
+	if err := p.ValidateRendered(args); err == nil {
+		t.Fatal("ValidateRendered should reject unresolved quiet template")
+	} else if !strings.Contains(err.Error(), "quiet") || strings.Contains(err.Error(), "secret_quiet_flag") {
+		t.Fatalf("ValidateRendered unexpected error: %v", err)
+	}
+
+	res, err := p.Execute(context.Background(), nil, args)
+	if res.Status != plugin.StatusFailed {
+		t.Fatalf("Execute status=%v, want %v", res.Status, plugin.StatusFailed)
+	}
+	if err == nil || !strings.Contains(err.Error(), "quiet") || strings.Contains(err.Error(), "secret_quiet_flag") {
+		t.Fatalf("Execute unexpected error: %v", err)
+	}
+}
+
+func TestAssertPlugin_Execute_StringSliceAndStringBool(t *testing.T) {
+	p := &AssertPlugin{}
+	vs := plugin.NewVariableStore()
+	vs.Set("x", 10)
+	vs.Set("y", 20)
+	ctx := context.WithValue(context.Background(), plugin.ContextKeyVars, vs)
+
+	// 合法 []string 应真正求值所有条件。
+	passArgs := map[string]any{
+		"that": []string{
+			"{{.x}} == 10",
+			"{{.y}} > {{.x}}",
+		},
+		"quiet": "false",
+	}
+	if err := p.ValidateRendered(passArgs); err != nil {
+		t.Fatalf("ValidateRendered unexpected error: %v", err)
+	}
+	res, err := p.Execute(ctx, nil, passArgs)
+	if err != nil {
+		t.Fatalf("Execute unexpected error: %v", err)
+	}
+	if res.Status != plugin.StatusOk {
+		t.Fatalf("Execute status=%v, want %v", res.Status, plugin.StatusOk)
+	}
+	if res.Data["evaluated"] != 2 || res.Data["successful"] != 2 {
+		t.Fatalf("unexpected result data: %#v", res.Data)
+	}
+
+	// []string 中包含假条件时必须失败并记录失败项。
+	failArgs := map[string]any{
+		"that": []string{
+			"{{.x}} == 10",
+			"{{.y}} < {{.x}}",
+		},
+	}
+	res, err = p.Execute(ctx, nil, failArgs)
+	if err == nil || res.Status != plugin.StatusFailed {
+		t.Fatalf("Execute expected failure, got status=%v err=%v", res.Status, err)
+	}
+	if res.Data["evaluated"] != 2 || res.Data["successful"] != 1 {
+		t.Fatalf("unexpected failure data: %#v", res.Data)
+	}
+	failed, _ := res.Data["failed"].([]string)
+	if len(failed) != 1 || failed[0] != "{{.y}} < {{.x}}" {
+		t.Fatalf("unexpected failed conditions: %#v", failed)
+	}
+
+	// 字符串布尔 quiet: "yes" 应隐藏详细 Data。
+	quietArgs := map[string]any{
+		"that":  []string{"1 == 1"},
+		"quiet": "yes",
+	}
+	res, err = p.Execute(ctx, nil, quietArgs)
+	if err != nil || res.Status != plugin.StatusOk || res.Data != nil {
+		t.Fatalf("Execute with quiet='yes' got status=%v data=%#v err=%v", res.Status, res.Data, err)
+	}
+}
+
+func TestAssertPlugin_Execute_CheckModeAndHostvars(t *testing.T) {
+	p := &AssertPlugin{}
+	if !p.SupportsCheckMode() {
+		t.Fatal("SupportsCheckMode should be true")
+	}
+
+	vs := plugin.NewVariableStore()
+	vs.SetHostVarsLoader(func() map[string]any {
+		return map[string]any{
+			"web1": map[string]any{"role": "frontend"},
+		}
+	})
+	ctx := context.WithValue(context.Background(), plugin.ContextKeyVars, vs)
+	ctx = context.WithValue(ctx, plugin.ContextKeyCheckMode, true)
+
+	args := map[string]any{
+		"that": `hostvars["web1"]["role"] == "frontend"`,
+	}
+	res, err := p.Execute(ctx, nil, args)
+	if err != nil || res.Status != plugin.StatusOk {
+		t.Fatalf("Execute with hostvars in check mode got status=%v err=%v", res.Status, err)
+	}
+}

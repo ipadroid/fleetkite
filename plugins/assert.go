@@ -23,55 +23,100 @@ func (p *AssertPlugin) Name() string {
 	return "assert"
 }
 
-func (p *AssertPlugin) Validate(args map[string]interface{}) error {
-	// that is required
-	that, ok := args["that"]
-	if !ok {
-		return fmt.Errorf("assert requires 'that' parameter")
-	}
-
-	// that can be a string or a list of strings
-	switch v := that.(type) {
-	case string:
-		if v == "" {
-			return fmt.Errorf("'that' cannot be empty")
-		}
-	case []interface{}:
-		if len(v) == 0 {
-			return fmt.Errorf("'that' cannot be empty list")
-		}
-		for i, item := range v {
-			if str, ok := item.(string); !ok || str == "" {
-				return fmt.Errorf("'that' list item %d must be a non-empty string", i)
-			}
-		}
-	default:
-		return fmt.Errorf("'that' must be a string or list of strings")
-	}
-
-	return nil
+type assertOptions struct {
+	conditions []string
+	successMsg string
+	failMsg    string
+	quiet      bool
 }
 
-func (p *AssertPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
-	// Get VariableStore from context
-	vs, _ := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
+// parseAssertOptions 统一解析并校验 assert 插件参数；仅在 Validate 阶段允许未渲染的 quiet 模板。
+func parseAssertOptions(args map[string]any, allowTemplates bool) (assertOptions, error) {
+	that, ok := args["that"]
+	if !ok {
+		return assertOptions{}, fmt.Errorf("assert requires 'that' parameter")
+	}
 
-	// Extract parameters
-	that, _ := args["that"]
-	successMsg, _ := config.GetStringArg(args, "success_msg", "All assertions passed")
-	failMsg, _ := config.GetStringArg(args, "fail_msg", "")
-	quiet, _ := config.GetBoolArg(args, "quiet", false)
-
-	// Convert that to list of conditions
 	var conditions []string
 	switch v := that.(type) {
 	case string:
-		conditions = []string{v}
-	case []interface{}:
-		for _, item := range v {
-			conditions = append(conditions, item.(string))
+		if strings.TrimSpace(v) == "" {
+			return assertOptions{}, fmt.Errorf("'that' cannot be empty")
 		}
+		conditions = []string{v}
+	case []any:
+		// 包含 typed nil ([]any)(nil)，len(v) == 0 会直接拒绝，避免空跑成功。
+		if len(v) == 0 {
+			return assertOptions{}, fmt.Errorf("'that' cannot be empty list")
+		}
+		conditions = make([]string, 0, len(v))
+		for i, item := range v {
+			str, ok := item.(string)
+			if !ok || strings.TrimSpace(str) == "" {
+				return assertOptions{}, fmt.Errorf("'that' list item %d must be a non-empty string", i)
+			}
+			conditions = append(conditions, str)
+		}
+	case []string:
+		// 包含 typed nil ([]string)(nil)，len(v) == 0 会直接拒绝，避免空跑成功。
+		if len(v) == 0 {
+			return assertOptions{}, fmt.Errorf("'that' cannot be empty list")
+		}
+		for i, str := range v {
+			if strings.TrimSpace(str) == "" {
+				return assertOptions{}, fmt.Errorf("'that' list item %d must be a non-empty string", i)
+			}
+		}
+		conditions = append([]string(nil), v...)
+	default:
+		return assertOptions{}, fmt.Errorf("'that' must be a string or list of strings")
 	}
+
+	successMsg, err := config.GetStringArg(args, "success_msg", "All assertions passed")
+	if err != nil {
+		return assertOptions{}, err
+	}
+	failMsg, err := config.GetStringArg(args, "fail_msg", "")
+	if err != nil {
+		return assertOptions{}, err
+	}
+	quiet, err := parseBoolOption(args, "quiet", allowTemplates)
+	if err != nil {
+		return assertOptions{}, err
+	}
+
+	return assertOptions{
+		conditions: conditions,
+		successMsg: successMsg,
+		failMsg:    failMsg,
+		quiet:      quiet,
+	}, nil
+}
+
+func (p *AssertPlugin) Validate(args map[string]interface{}) error {
+	_, err := parseAssertOptions(args, true)
+	return err
+}
+
+// ValidateRendered 严格校验模板渲染后的 assert 插件参数，拒绝未解析的 quiet 模板。
+func (p *AssertPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseAssertOptions(args, false)
+	return err
+}
+
+func (p *AssertPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	opts, err := parseAssertOptions(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed, Msg: err.Error()}, err
+	}
+
+	// Get VariableStore from context
+	vs, _ := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
+
+	conditions := opts.conditions
+	successMsg := opts.successMsg
+	failMsg := opts.failMsg
+	quiet := opts.quiet
 
 	// Interpolation can introduce a second expression that uses hostvars.
 	allVars := make(map[string]any)
