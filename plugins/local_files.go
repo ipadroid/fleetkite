@@ -229,15 +229,16 @@ func localStat(ctx context.Context, name string, follow, checksum, md5sum bool) 
 	return plugin.Result{Status: plugin.StatusOk, Msg: "Read local file metadata", Data: data}, nil
 }
 
-func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum string, timeout int, force bool) (plugin.Result, error) {
+func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum string, timeout int, force bool) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
 	localPath, err := localTaskPath(ctx, dest)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	info, err := localFileInfo(localPath)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	if (info != nil && info.IsDir()) || strings.HasSuffix(dest, string(filepath.Separator)) {
 		parsed, _ := url.Parse(raw)
@@ -249,29 +250,33 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 	}
 	old, info, err := localFileContent(ctx, localPath)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	if info != nil && !force && (checksum == "" || matchesChecksum(old, checksum)) {
-		return localFileChange(ctx, localPath, args, old, old, info, false)
+		res, err := localFileChange(ctx, localPath, args, old, old, info, false)
+		if err == nil && res.Status == plugin.StatusChanged && !plugin.IsCheckMode(ctx) {
+			writes.Applied = true
+		}
+		return res, writes, err
 	}
 	if _, err := localPermissions(args, 0600); err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	if plugin.IsCheckMode(ctx) {
-		return plugin.Result{Status: plugin.StatusChanged, Msg: "[check mode] would download local file"}, nil
+		return plugin.Result{Status: plugin.StatusChanged, Msg: "[check mode] would download local file"}, writes, nil
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return failed, fmt.Errorf("invalid download URL")
+		return failed, writes, fmt.Errorf("invalid download URL")
 	}
 	headers, err := config.GetMapArg(args, "headers")
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	for key, value := range headers {
 		text, ok := value.(string)
 		if !ok {
-			return failed, fmt.Errorf("download headers require string values")
+			return failed, writes, fmt.Errorf("download headers require string values")
 		}
 		request.Header.Set(key, text)
 	}
@@ -279,11 +284,11 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
-		return failed, fmt.Errorf("local download failed")
+		return failed, writes, fmt.Errorf("local download failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return failed, fmt.Errorf("download returned HTTP %d", response.StatusCode)
+		return failed, writes, fmt.Errorf("download returned HTTP %d", response.StatusCode)
 	}
 	limit := int64(100 << 20)
 	if security := transferSecurity(ctx); security != nil && security.MaxFileSize > 0 {
@@ -291,12 +296,16 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit {
-		return failed, fmt.Errorf("download exceeds transfer limit or could not be read")
+		return failed, writes, fmt.Errorf("download exceeds transfer limit or could not be read")
 	}
 	if checksum != "" && !matchesChecksum(data, checksum) {
-		return failed, fmt.Errorf("download checksum mismatch")
+		return failed, writes, fmt.Errorf("download checksum mismatch")
 	}
-	return localFileChange(ctx, localPath, args, old, data, info, false)
+	res, err := localFileChange(ctx, localPath, args, old, data, info, false)
+	if err == nil && res.Status == plugin.StatusChanged && !plugin.IsCheckMode(ctx) {
+		writes.Applied = true
+	}
+	return res, writes, err
 }
 
 func matchesChecksum(data []byte, checksum string) bool {

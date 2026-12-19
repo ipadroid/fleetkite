@@ -3,6 +3,7 @@ package plugins
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -12,7 +13,17 @@ import (
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
+	"golang.org/x/crypto/ssh"
 )
+
+const (
+	// 保留退出码用于区分远端阶段，避免与 curl/wget/系统退出码冲突
+	getURLPreWriteExitCode = 113 // 写前阶段（mkdir/下载/校验）确定失败，未修改目标文件
+	getURLPostMoveExitCode = 114 // mv 已成功替换目标文件，后续 chown/chmod 失败
+	getURLMoveFailExitCode = 115 // mv 本身失败，状态无法确认
+)
+
+var _ plugin.WriteAwarePlugin = (*GetUrlPlugin)(nil)
 
 type GetUrlPlugin struct{}
 
@@ -40,6 +51,12 @@ func (p *GetUrlPlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	res, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return res, err
+}
+
+func (p *GetUrlPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	url, _ := config.GetStringArg(args, "url", "")
 	dest, _ := config.GetStringArg(args, "dest", "")
 	checksum, _ := config.GetStringArg(args, "checksum", "")
@@ -54,7 +71,7 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 	}
 
 	if err := validateDownloadURL(url); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	if checksum != "" {
 		algo, hash := parseChecksum(checksum)
@@ -62,7 +79,7 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 		size, ok := sizes[algo]
 		_, err := hex.DecodeString(hash)
 		if !ok || len(hash) != size || err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("invalid checksum")
+			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("invalid checksum")
 		}
 	}
 	force := getBoolFromArgs(args, "force", false)
@@ -110,7 +127,7 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 								return plugin.Result{
 									Status: plugin.StatusOk,
 									Msg:    fmt.Sprintf("File %s already exists with matching %s checksum", targetFile, algo),
-								}, nil
+								}, writes, nil
 							}
 						}
 					}
@@ -119,7 +136,7 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 					return plugin.Result{
 						Status: plugin.StatusOk,
 						Msg:    fmt.Sprintf("File %s already exists, skipping download", targetFile),
-					}, nil
+					}, writes, nil
 				}
 			}
 		}
@@ -130,7 +147,7 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 		return plugin.Result{
 			Status: plugin.StatusChanged,
 			Msg:    fmt.Sprintf("[check mode] would download %s to %s", url, targetFile),
-		}, nil
+		}, writes, nil
 	}
 
 	// 3. 构建下载命令链
@@ -138,9 +155,9 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 	tempFile := fmt.Sprintf("%s.tmp.%d", targetFile, time.Now().UnixNano())
 	eTemp := util.ShellEscape(tempFile)
 
-	var cmds []string
+	var preCmds []string
 	if parentDir != "" && parentDir != "." {
-		cmds = append(cmds, fmt.Sprintf("mkdir -p %s", util.ShellEscape(parentDir)))
+		preCmds = append(preCmds, fmt.Sprintf("mkdir -p %s", util.ShellEscape(parentDir)))
 	}
 
 	// 支持 HTTP Headers
@@ -169,49 +186,58 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 	wgetCmd := fmt.Sprintf("wget -q -T %d %s -O %s %s", timeout, strings.Join(wgetHeaders, " "), eTemp, util.ShellEscape(url))
 	downloadCmd := fmt.Sprintf("if command -v curl >/dev/null 2>&1; then %s; else %s; fi", curlCmd, wgetCmd)
 
-	cmds = append(cmds, downloadCmd)
+	preCmds = append(preCmds, downloadCmd)
 
 	// 若提供了 checksum，在临时文件下载后立即校验，校验失败则不替换
 	if checksum != "" {
 		algo, hashVal := parseChecksum(checksum)
 		if algo != "" && hashVal != "" {
 			checkCmd := fmt.Sprintf(`test "$(%ssum %s | cut -d ' ' -f1)" = %s`, algo, eTemp, util.ShellEscape(strings.ToLower(hashVal)))
-			cmds = append(cmds, checkCmd)
+			preCmds = append(preCmds, checkCmd)
 		}
 	}
 
-	// 原子替换
-	cmds = append(cmds, fmt.Sprintf("mv -f %s %s", eTemp, eTarget))
+	// 显式包裹预备、替换和属性设置阶段，避免外部命令返回相同退出码导致误判
+	moveCmd := fmt.Sprintf("mv -f %s %s", eTemp, eTarget)
+	cmdParts := []string{
+		fmt.Sprintf("{ %s; } || exit %d", strings.Join(preCmds, " && "), getURLPreWriteExitCode),
+		fmt.Sprintf("%s || exit %d", moveCmd, getURLMoveFailExitCode),
+	}
 
 	// 属性设置
+	var postMoveCmds []string
 	if owner != "" || group != "" {
 		ownership := owner
 		if group != "" {
 			ownership = fmt.Sprintf("%s:%s", owner, group)
 		}
-		cmds = append(cmds, fmt.Sprintf("chown %s %s", util.ShellEscape(ownership), eTarget))
+		postMoveCmds = append(postMoveCmds, fmt.Sprintf("chown %s %s", util.ShellEscape(ownership), eTarget))
 	}
 	if mode != "" {
-		cmds = append(cmds, fmt.Sprintf("chmod %s %s", util.ShellEscape(mode), eTarget))
+		postMoveCmds = append(postMoveCmds, fmt.Sprintf("chmod %s %s", util.ShellEscape(mode), eTarget))
+	}
+	if len(postMoveCmds) > 0 {
+		cmdParts = append(cmdParts, fmt.Sprintf("{ %s; } || exit %d", strings.Join(postMoveCmds, " && "), getURLPostMoveExitCode))
 	}
 
-	fullCmd := strings.Join(cmds, " && ")
+	fullCmd := strings.Join(cmdParts, "; ")
 	fullCmd = plugin.WrapWithBecome(fullCmd, plugin.GetBecomeConfigFromArgs(args))
 
 	execSession, err := conn.NewSession()
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create exec session: %w", err)
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to create exec session: %w", err)
 	}
 	defer execSession.Close()
 
 	out, err := execSession.CombinedOutput(fullCmd)
 	if err != nil {
+		writes = classifyGetURLWriteOutcome(err)
 		// 清理临时文件
 		_ = removeRemoteFile(conn, tempFile)
 		return plugin.Result{
 			Status: plugin.StatusFailed,
 			Msg:    strings.TrimSpace(string(out)),
-		}, fmt.Errorf("download or checksum failed: %w (output: %s)", err, strings.TrimSpace(string(out)))
+		}, writes, fmt.Errorf("download or checksum failed: %w (output: %s)", err, strings.TrimSpace(string(out)))
 	}
 
 	return plugin.Result{
@@ -221,7 +247,22 @@ func (p *GetUrlPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 			"url":  url,
 			"dest": targetFile,
 		},
-	}, nil
+	}, plugin.WriteOutcome{Applied: true}, nil
+}
+
+// classifyGetURLWriteOutcome 根据保留退出码判定远端执行失败时的写入状态。
+// 无法从退出码确认的失败一律视为 Unconfirmed，防止误重放。
+func classifyGetURLWriteOutcome(err error) plugin.WriteOutcome {
+	var exitErr *ssh.ExitError
+	if errors.As(err, &exitErr) {
+		switch exitErr.ExitStatus() {
+		case getURLPreWriteExitCode:
+			return plugin.WriteOutcome{}
+		case getURLPostMoveExitCode:
+			return plugin.WriteOutcome{Applied: true}
+		}
+	}
+	return plugin.WriteOutcome{Unconfirmed: true}
 }
 
 // parseChecksum 解析 "sha256:xxxx" 或 "md5:xxxx"，若无前缀默认 sha256
