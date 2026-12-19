@@ -89,6 +89,8 @@ plays:
 
 `connection_pool` 的字段：`max_idle_time`（默认 `"5m"`）、`max_pool_size`（默认 `100`）、`cleanup_interval`（默认 `"1m"`）。
 
+> **开发版说明**：`max_pool_size` 现在同时限制已建立的连接和正在拨号的名额。每个活动租约独占一个连接，归还后可复用；满池时会优先淘汰空闲连接，全部名额都在使用时立即返回错误。多来源并发 `delegate_to` 同一目标时，请按同时持有的租约数调大 `max_pool_size`。
+
 ## 主机清单
 
 ### `servers[]` 单机配置字段
@@ -203,6 +205,23 @@ roles/nginx_proxy/
 
 ## 任务（`tasks` / `handlers`）公共字段
 
+<Callout type="warn" title="迁移到开发版前，请检查重试条件">
+如果只想执行一次，请**删除 `until` 字段**。内联任务、静态角色和动态包含都把 `until: false` 视为永不满足的条件。即使动作已经成功，仍可能重复执行，直到用完 `retries` 指定的尝试次数。
+</Callout>
+
+**开发版校验规则**　运行 `fleetkite validate --config playbook.yml` 检查主剧本和可见的静态任务。错误信息会指出位置，例如 `plays[0].tasks[1].tags`。
+
+- `tasks` 和 `handlers` 的每一项都必须是对象。`roles`、`tags` 和 `notify` 即使只有一项也要写成字符串列表，例如 `tags: [deploy]`。
+- `no_log`、`become`、`run_once` 和 `ignore_errors` 使用布尔值。子任务显式设置 `ignore_errors: false` 可以覆盖父级设置。
+- `retries` 和 `delay` 使用整数。非正值分别回退到 3 次和 5 秒。`delay` 最大为 9,223,372,036 秒。
+- `async` 和 `poll` 使用非负整数秒。只有 `shell` 支持正值 `async`。`timeout` 接受正整数秒或正时长，例如 `500ms`、`2m`。
+
+**动态包含**　开发版在执行到 `include_tasks` 或 `include_role` 时才读取目标文件。首个动作开始前，会检查整个文件的结构、执行控制、连接设置、包含参数和补偿限制。两种包含在同一调用链中合计最多 64 层，遇到循环即停止。角色默认入口优先读取 `main.yml`，仅缺失时回退到 `main.yaml`。
+
+角色文件通过检查且任务未取消后，才会合入变量并注册处理器。插件绑定、参数渲染和嵌套文件加载仍可能在执行时失败。此前已完成的动作不会自动撤销。
+
+**重试和批次**　开发版仅在重试最终成功后写入跨 Play 事实缓存，最终状态为 `changed` 时才通知处理器。`run_once` 块内成功缓存的事实会同步给同批参与主机。后续未缓存的同名赋值只影响当前 Play。
+
 以下字段写在任务对象根层级（**与 `name` / `type` / `args` 平级，不要放进 `args` 内**）：
 
 | 字段 | 类型 | 说明 |
@@ -210,15 +229,15 @@ roles/nginx_proxy/
 | `name` | `string` | 任务描述名称（日志与报表展示名；handler 通过它匹配 `notify`） |
 | `type` | `string` | 插件名（如 `shell`、`file`、`publisher/tls-check`）或包含指令（`include_tasks` / `include_vars` / `include_role`）；使用 `block` 块时可省略 `type` |
 | `args` | `object` | 传递给插件或指令的参数字典 |
-| `when` | `string` / `array<string>` | CEL 条件表达式或条件列表（列表各项之间为逻辑与 `AND`） |
+| `when` | `string` / `boolean` / `array` | CEL 条件表达式、布尔值或条件列表（列表各项之间为逻辑与 `AND`） |
 | `tags` | `array<string>` | 任务标签；支持内置特殊标签 `always`（普通 `--tags` 下仍运行，除非 `--skip-tags always`）和 `never`（仅显式选中时才运行） |
 | `loop` | `array` / `object` / `string` | 循环列表、映射字典，或引用列表 / 字典变量的模板字符串（如 `"{{ sites }}"`） |
 | `loop_control` | `object` | `{ indexed_items: true, label: "..." }`。开启 `indexed_items` 后可获取索引 `index` 与元素 `value` |
 | `register` | `string` | 将任务执行结果注册到指定变量名 |
 | `ignore_errors` | `boolean` | 为 `true` 时，当前任务失败不会终止整个 Play（仅打印警告） |
-| `changed_when` | `string` | CEL 表达式字符串，覆盖任务 `changed` / `ok` 状态汇报（如 `changed_when: "false"`） |
-| `failed_when` | `string` | CEL 表达式字符串，自定义失败判定（可用 `result.*` 与 `result_<field>`） |
-| `until` | `string` | 轮询重试结束条件（CEL 表达式）；搭配 `retries`、`delay` 使用 |
+| `changed_when` | `string` / `boolean` | 用 CEL 表达式或布尔值覆盖任务 `changed` / `ok` 状态汇报（如 `changed_when: "false"`） |
+| `failed_when` | `string` / `boolean` | 用 CEL 表达式或布尔值自定义失败判定（可用 `result.*` 与 `result_<field>`） |
+| `until` | `string` / `boolean` | 轮询重试结束条件（CEL 表达式或布尔值）；搭配 `retries`、`delay` 使用，禁用重试请直接省略 |
 | `retries` | `integer` | `until` 最大尝试次数（默认 `3`） |
 | `delay` | `integer` | `until` 每次重试等待秒数（默认 `5`） |
 | `async` | `integer` | 远端后台异步超时秒数（`> 0` 时启用，目前配合含 `command` 的 `shell` 任务）；`--check` 模式下跳过 |

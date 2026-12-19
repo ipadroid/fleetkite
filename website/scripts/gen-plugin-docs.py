@@ -404,7 +404,7 @@ PROSE = {
 ```""",
     ),
     "service": (
-        "自动探测并调用目标机 `systemctl` 或 `service` / `chkconfig` 管理服务状态与自启设置。",
+        "管理服务的启停和开机自启设置。开发版使用 `systemctl`，需要目标主机支持 systemd。",
         "支持 `--check`；仅 SSH；支持 `become`。",
         "`status`、`msg`。",
         """```yaml
@@ -446,7 +446,7 @@ PROSE = {
 ```""",
     ),
     "docker": (
-        "封装 `docker` 命令行进行幂等容器启停与清理：通过 `inspect` 比对运行态与镜像名，若镜像不一致则自动销毁重建，已运行且镜像匹配时幂等返回 `ok`。",
+        "通过 `docker` 启停或删除容器。`state: started` 需要指定 `image`。容器已运行且镜像名匹配时返回 `ok`。更换镜像前，请核对下方的版本说明。",
         "`--check` 跳过；仅 SSH；需要当前连接用户有权调用目标机对应容器引擎。",
         "`status`、`msg`。",
         """```yaml
@@ -463,7 +463,7 @@ PROSE = {
 ```""",
     ),
     "podman": (
-        "封装 `podman` 命令行进行幂等容器启停与清理，行为与 `docker` 插件一致。",
+        "通过 `podman` 启停或删除容器。`state: started` 需要指定 `image`。开发版的镜像切换与恢复步骤见 [Docker](#docker)。",
         "`--check` 跳过；仅 SSH；需要当前连接用户有权调用目标机对应容器引擎。",
         "`status`、`msg`。",
         """```yaml
@@ -507,11 +507,47 @@ EN_PURPOSE = {
     "apt": "Install or remove a Debian-family package.",
     "yum": "Install or remove a Red Hat-family package using YUM.",
     "dnf": "Install or remove a Red Hat-family package using DNF.",
-    "service": "Manage a service and its startup state.",
+    "service": "Manage a service and its startup state. Development builds require systemd and use `systemctl`.",
     "systemd": "Manage a systemd unit and reload its definitions.",
     "git": "Clone or update a Git checkout on the target.",
-    "docker": "Start, stop, or remove a Docker container.",
-    "podman": "Start, stop, or remove a Podman container.",
+    "docker": "Start, stop, or remove a Docker container. Supply `image` for `state: started`. A running container with a matching image name returns `ok`.",
+    "podman": "Start, stop, or remove a Podman container. Supply `image` for `state: started`. For image changes in development builds, see [Docker](#docker).",
+}
+
+# Keep development-only guarantees separate from the released CLI's behaviour.
+DEV_NOTES = {
+    "apt": (
+        "开发版的 `apt`、`yum` 和 `dnf` 只接受 `present` 或 `absent`。如果软件包状态查询出错，任务会停止。请先排查查询错误，再重试安装或卸载。",
+        "In development builds, `apt`, `yum` and `dnf` accept only `present` or `absent`. If a package status query fails, the task stops. Resolve the query error before retrying the install or removal.",
+    ),
+    "systemd": (
+        "开发版的 `service` 和 `systemd` 会先完成所需的状态查询，再更改单元。查询出错时任务停止，已经执行的 `daemon-reload` 仍然生效。",
+        "In development builds, `service` and `systemd` complete the required status checks before changing a unit. A query error stops the task. Any completed `daemon-reload` remains in effect.",
+    ),
+    "git": (
+        "开发版在目录探测结果异常或无法读取已有仓库的 `origin` 时停止。请检查目标路径、仓库权限和远端配置。",
+        "Development builds stop on an unexpected directory probe result or an unreadable `origin` in an existing checkout. Check the path, repository permissions and remote configuration.",
+    ),
+    "docker": (
+        """**Docker 与 Podman 镜像切换**
+
+在 v0.1.0 中，镜像名不匹配时会先尝试删除原容器，再启动新容器。升级前请保存原配置，并准备好手动恢复。开发版按以下步骤切换。
+
+1. 引擎先创建候选容器，原容器保持原状。暂停或配置了 `--rm` 的容器无法自动替换。
+2. 切换时服务会短暂中断。候选容器以原名进入 `running` 状态后，引擎才删除旧容器。请另行检查应用是否就绪。
+3. 切换失败时，引擎尝试恢复原名和原有启停状态。即使恢复成功，任务也会报错。
+
+若连接中断或恢复失败，先运行 `docker ps -a --no-trunc` 或 `podman ps -a --no-trunc`，核对原名、以 `fk-old-` 和 `fk-new-` 开头的名称及报错中的容器 ID。若仅旧容器清理失败，确认新服务可用后再处理备份。""",
+        """**Docker and Podman image changes**
+
+When image names differ, v0.1.0 attempts to remove the original container before starting its replacement. Save the original configuration and plan for manual recovery. Development builds use the following procedure.
+
+1. FleetKite creates a candidate while leaving the original in place. It cannot replace paused containers or those configured with `--rm`.
+2. Expect a brief interruption during the switch. FleetKite removes the original only after the candidate is `running` under the requested name. Check application readiness separately.
+3. If the switch fails, FleetKite tries to restore the original name and running or stopped state. The task reports failure even if recovery succeeds.
+
+After a disconnect or failed recovery, run `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Match the original name and the `fk-old-` and `fk-new-` names against the IDs in the error. If only backup cleanup failed, verify the new service before removing the backup.""",
+    ),
 }
 
 # The overview table. Every cell carries both the Chinese and the English
@@ -662,6 +698,7 @@ def build_zh(schemas: dict) -> str:
             "",
             escape_angle(behaviour),
             "",
+            *([DEV_NOTES[name][0], ""] if name in DEV_NOTES else []),
             "**参数**：",
             "",
             arg_table(schemas[name], True),
@@ -706,6 +743,7 @@ def build_en(schemas: dict) -> str:
             "",
             escape_angle(EN_PURPOSE[name]),
             "",
+            *([DEV_NOTES[name][1], ""] if name in DEV_NOTES else []),
             "**Arguments**:",
             "",
             arg_table(schemas[name], False),

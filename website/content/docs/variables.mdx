@@ -119,7 +119,7 @@ FleetKite 内置多层凭据保护机制：
    - 精确键名：`password`、`root_password`、`secret`、`api_key`、`token`、`private_key`、`auth`（以及 `global.sensitive.keywords` 配置项）；
    - 模糊子串匹配：包含 `password`、`secret`、`token`、`key`、`auth`、`credential`、`passphrase`、`cookie` 的变量名（以及 `global.sensitive.patterns`）。
 2. **`***MASKED***` 与安全取值分流**：
-   - 执行器运行期日志、错误消息以及 `debug` 打印普通模板视图时，敏感键会被替换为 `***MASKED***`；直接读取精确敏感键名返回空字符串。
+   - 执行器运行期日志、错误消息以及 `debug` 打印普通模板视图时，敏感键会被替换为 `***MASKED***`；直接读取精确敏感键名返回空字符串。在开发版中，`debug` 会在插值前基于脱敏副本取值，避免嵌套凭据残留。
    - 而在 `template`、`expect`、`transfer_file`、`http` 等插件渲染目标文件或凭据头时，会通过安全解析器在内存中自动取出 **Vault 解密后的真实明文**，同时立即把真实明文值注册进日志脱敏器，防止日志与 Diff 意外回显。
 3. **Vault 加密**：通过 `fleetkite vault encrypt` 配合环境变量 `FLEETKITE_VAULT_PASS` 生成 `$FLEETKITEVAULT$...` 密文，可安全存放在剧本、清单或 `group_vars` 中。
 
@@ -157,11 +157,15 @@ FleetKite 在任务参数渲染及 `template` 插件（`engine: default`）中�
 `when`、`assert.that`、`failed_when`、`changed_when`、`until` 全部由 **CEL（Common Expression Language）** 引擎求值：
 
 - **直接引用打平属性**：嵌套字典会自动按点路径注入环境，如 `when: "fleetkite_os_family == 'Debian' && fleetkite_processor_vcpus >= 2"`、`assert.that: ["probe.status_code == 200", "file_stat.exists"]`。
-- **内置子串匹配语法糖**：除了 CEL 原生函数（`.contains(...)`、`.startsWith(...)`、`.endsWith(...)`、`size(...)`），求值器额外将 `'substr' in var` 和 `var contains 'substr'` 自动改写为安全子串查找。
+- **成员测试与子串匹配（开发版变更）**：
+  - 列表和字典使用 CEL 原生成员测试：`'worker' in group_names` 检查列表成员，`'owner' in labels` 检查字典键；
+  - 如果 `result.stdout` 是字符串，可以用 `'error' in result.stdout`、`result.stdout contains 'error'` 或 `result.stdout.contains('error')` 查找子串。
+  - 引号内的字面量与注释保持原样，不会被误改写。
+- **嵌套字段优先（开发版变更）**：当嵌套字段（如 `app.port`）与同名点路径变量同时存在时，优先采用嵌套字段；无冲突的点路径变量仍会保留。
 - **`failed_when` 与 `changed_when` 专有上下文**：求值时可直接使用当前任务尚未提交的返回对象，同时支持两种写法：
   1. 对象属性形式：`result.rc != 0`、`"'ERROR' in result.stdout"`、`result.status == 'failed'`；
   2. 下划线快捷变量形式：`result_rc != 0`、`result_msg`、`result_status`、`"'FATAL' in result_stdout"`。
-- **`until` 轮询变量规则**：当使用 `until` 时，若未写 `register`，执行器自动使用 `result` 作为默认注册变量名；表达式中既可写 `health.status_code == 200`，也可直接引用当轮返回数据的顶层键（如 `rc == 0`、`exists`）。
+- 求值 `until` 时，已设置 `register: health` 可写 `health.status_code == 200`，未设置时写 `result.status_code == 200`。也可以直接引用当次返回的顶层字段，例如 `rc` 或 `exists`。后续任务需要使用结果时，请显式设置 `register`。
 
 ## 下一步
 
