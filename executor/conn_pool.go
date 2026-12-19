@@ -27,6 +27,7 @@ type SSHConnectionPool struct {
 	sequence      uint64
 	mu            sync.RWMutex
 	connections   map[string]*PooledConnection
+	dialing       map[string]context.CancelFunc
 	timeout       time.Duration
 	maxIdleTime   time.Duration
 	maxPoolSize   int
@@ -68,6 +69,7 @@ func NewSSHConnectionPool(config PoolConfig) *SSHConnectionPool {
 	}
 	pool := &SSHConnectionPool{
 		connections:   make(map[string]*PooledConnection),
+		dialing:       make(map[string]context.CancelFunc),
 		timeout:       config.Timeout,
 		maxIdleTime:   config.MaxIdleTime,
 		maxPoolSize:   config.MaxPoolSize,
@@ -81,7 +83,9 @@ func NewSSHConnectionPool(config PoolConfig) *SSHConnectionPool {
 	return pool
 }
 
-// GetClient retrieves an existing connection or creates a new one
+// GetClient returns a client after releasing its lease.
+//
+// Deprecated: use Acquire and defer Release to keep exclusive ownership.
 func (p *SSHConnectionPool) GetClient(server config.Server, global config.GlobalConfig) (*util.SSHClient, error) {
 	client, err := p.Acquire(context.Background(), server, global)
 	if err == nil {
@@ -97,83 +101,99 @@ func (p *SSHConnectionPool) Acquire(ctx context.Context, server config.Server, g
 		return nil, err
 	}
 	server = global.EffectiveServer(server)
-	credentials, _ := json.Marshal(struct {
-		Password, KeyPath, Passphrase, KnownHosts string
-		Agent                                     *bool
-		Strict                                    *bool
-		Jumps                                     *[]config.SSHJump
-	}{server.Password, server.KeyPath, server.KeyPassphrase, global.KnownHostsPath, server.UseSSHAgent, global.StrictHostKeyCheck, server.ProxyJump})
-	key := fmt.Sprintf("%s/%x", serverKey(server), sha256.Sum256(credentials))
+	key := connectionIdentity(server, global)
+	// Reserve capacity before dialing. The handshake must not hold the pool
+	// lock, and CloseAll must be able to interrupt it.
 	p.mu.Lock()
-	cached, err := p.takeIdleLocked(ctx, key)
-	p.mu.Unlock()
-	if cached != nil || err != nil {
-		return cached, err
+	if p.closed {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("connection pool closed")
 	}
+	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
+		return nil, err
+	}
+	if cached := p.takeIdleLocked(key); cached != nil {
+		p.mu.Unlock()
+		return cached, nil
+	}
+	if len(p.connections)+len(p.dialing) >= p.maxPoolSize && !p.removeOldestLocked() {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("connection pool exhausted: all %d slots are active or dialing", p.maxPoolSize)
+	}
+	p.sequence++
+	id := fmt.Sprint(p.sequence)
+	dialCtx, cancel := context.WithCancel(ctx)
+	p.dialing[id] = cancel
+	p.mu.Unlock()
+	defer cancel()
 
 	sshConfig := global.SSHConfig(server)
 	sshConfig.Timeout = p.timeout
-	client, err := util.NewSSHClientWithContext(ctx, sshConfig)
-	if err != nil {
-		return nil, err
-	}
+	client, err := util.NewSSHClientWithContext(dialCtx, sshConfig)
 
 	p.mu.Lock()
-	// Another task may have released a matching connection during the dial.
-	cached, err = p.takeIdleLocked(ctx, key)
-	if cached != nil || err != nil {
-		p.mu.Unlock()
-		client.Close()
-		return cached, err
+	delete(p.dialing, id)
+	if p.closed {
+		err = fmt.Errorf("connection pool closed")
+	} else if ctx.Err() != nil {
+		err = ctx.Err()
 	}
-	if len(p.connections) >= p.maxPoolSize && !p.removeOldestLocked() {
+	if err != nil {
 		p.mu.Unlock()
-		client.Close()
-		return nil, fmt.Errorf("connection pool exhausted: all %d connections are active", p.maxPoolSize)
+		if client != nil {
+			_ = client.Close()
+		}
+		return nil, err
 	}
-	p.sequence++
 	now := time.Now()
-	p.connections[fmt.Sprint(p.sequence)] = &PooledConnection{
+	p.connections[id] = &PooledConnection{
 		identity: key, client: client, lastUsed: now, createdAt: now, useCount: 1, active: 1,
 	}
 	p.mu.Unlock()
 	return client, nil
 }
 
+func connectionIdentity(server config.Server, global config.GlobalConfig) string {
+	// serverKey can be an asset ID. The same asset may be reached at a
+	// different address, port or login during the lifetime of this pool.
+	credentials, _ := json.Marshal(struct {
+		Host, User                                string
+		Port                                      int
+		CustomDial, DefaultAgent                  bool
+		Password, KeyPath, Passphrase, KnownHosts string
+		Agent                                     *bool
+		Strict                                    *bool
+		Jumps                                     *[]config.SSHJump
+	}{
+		Host: server.IP, User: server.User, Port: server.Port,
+		CustomDial: server.SSHDialContext != nil, DefaultAgent: global.UseSSHAgent,
+		Password: server.Password, KeyPath: server.KeyPath, Passphrase: server.KeyPassphrase,
+		KnownHosts: global.KnownHostsPath, Agent: server.UseSSHAgent,
+		Strict: global.StrictHostKeyCheck, Jumps: server.ProxyJump,
+	})
+	return fmt.Sprintf("%s/%x", serverKey(server), sha256.Sum256(credentials))
+}
+
 // Multiple leases may target the same identity, but only idle clients are reusable.
-func (p *SSHConnectionPool) takeIdleLocked(ctx context.Context, key string) (*util.SSHClient, error) {
-	if p.closed {
-		return nil, fmt.Errorf("connection pool closed")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	available := len(p.connections) < p.maxPoolSize
+func (p *SSHConnectionPool) takeIdleLocked(key string) *util.SSHClient {
 	for id, conn := range p.connections {
 		if conn.client == nil || !conn.client.IsAlive() {
 			delete(p.connections, id)
-			available = true
 			if conn.client != nil {
 				conn.client.Close()
 			}
 			continue
 		}
-		if conn.active != 0 {
-			continue
-		}
-		available = true
-		if conn.identity != key {
+		if conn.active != 0 || conn.identity != key {
 			continue
 		}
 		conn.active = 1
 		conn.lastUsed = time.Now()
 		conn.useCount++
-		return conn.client, nil
+		return conn.client
 	}
-	if !available {
-		return nil, fmt.Errorf("connection pool exhausted: all %d connections are active", p.maxPoolSize)
-	}
-	return nil, nil
+	return nil
 }
 
 func (p *SSHConnectionPool) Release(client *util.SSHClient) {
@@ -257,6 +277,9 @@ func (p *SSHConnectionPool) CloseAll() {
 	defer p.mu.Unlock()
 
 	p.closed = true
+	for _, cancel := range p.dialing {
+		cancel()
+	}
 	for key, conn := range p.connections {
 		if conn.client != nil {
 			conn.client.Close()
@@ -271,9 +294,10 @@ func (p *SSHConnectionPool) GetStats() map[string]interface{} {
 	defer p.mu.RUnlock()
 
 	stats := map[string]interface{}{
-		"total_connections": len(p.connections),
-		"max_pool_size":     p.maxPoolSize,
-		"max_idle_time":     p.maxIdleTime.String(),
+		"total_connections":   len(p.connections),
+		"dialing_connections": len(p.dialing),
+		"max_pool_size":       p.maxPoolSize,
+		"max_idle_time":       p.maxIdleTime.String(),
 	}
 
 	// Calculate usage statistics
