@@ -354,11 +354,35 @@ plays:
 
 ### The inventory
 
+> [!WARNING]
+> **Development build host-configuration migration notes**
+>
+> - Set `global.default_port`, `servers[].port` and connection variables `port` or `default_port` in `inventory`, `group_vars` and `host_vars` to integers from 1 to 65535. Omit the port to inherit it, with 22 as the final default. Quoted ports and 0 are invalid.
+> - Use unquoted `true` or `false` for connection flags. Use a string for `plays[].hosts`, a string list for `servers[].groups` and a list for each inventory group's `hosts`.
+> - A `servers[].ip` pattern can contain up to 5 bracket ranges and expand to at most 1000 addresses. Each hyphenated IPv4 range in `inventory` can cover up to 65536 addresses. Use ascending ranges and omit leading zeros in IPv4 octets. Invalid or oversized ranges stop loading.
+>
+> After updating your configuration, run `fleetkite validate --config playbook.yml` to verify it offline.
+>
+> ```yaml
+> global:
+>   default_port: 2222
+>   strict_host_key_check: true
+> servers:
+>   - ip: "192.0.2.[1-3]"
+>     groups: [web]
+> plays:
+>   - hosts: web
+>     gather_facts: false
+>     tasks:
+>       - type: debug
+>         args: {msg: "{{ ip }}"}
+> ```
+
 #### `servers[]` fields
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `ip` | `string` | The target IP or hostname; bracket ranges such as `192.0.2.[1-5]` are expanded (5 levels of nesting at most, 1000 addresses per entry) |
+| `ip` | `string` | The target IP or hostname; bracket ranges such as `192.0.2.[1-5]` are expanded (up to 1000 addresses per pattern in development builds) |
 | `port` | `integer` | Overrides the global default port |
 | `user` | `string` | Overrides the global default user |
 | `password` | `string` | Overrides the login password (accepts Vault) |

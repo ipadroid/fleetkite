@@ -93,11 +93,34 @@ plays:
 
 ## 主机清单
 
+<Callout type="warn" title="开发版主机配置迁移说明">
+以下规则仅适用于开发版。修改配置后请运行 `fleetkite validate --config playbook.yml` 离线核对。
+
+- `global.default_port`、`servers[].port` 以及 `inventory`、`group_vars` 和 `host_vars` 中用作连接参数的 `port` 或 `default_port` 必须是 1 到 65535 的整数。省略端口即可继承，最终默认值为 22。带引号的端口和 0 都会报错。
+- 连接开关使用不带引号的 `true` 或 `false`。`plays[].hosts` 写字符串，`servers[].groups` 写字符串列表，清单组的 `hosts` 写列表。
+- 每个 `servers[].ip` 模式最多包含 5 层方括号区间，展开后最多有 1000 个地址。`inventory` 中每个用连字符连接的 IPv4 区间最多包含 65536 个地址。区间须按升序填写，IPv4 各段不能带前导零。无效或超限的区间会导致加载失败。
+</Callout>
+
+```yaml
+global:
+  default_port: 2222
+  strict_host_key_check: true
+servers:
+  - ip: "192.0.2.[1-3]"
+    groups: [web]
+plays:
+  - hosts: web
+    gather_facts: false
+    tasks:
+      - type: debug
+        args: {msg: "{{ ip }}"}
+```
+
 ### `servers[]` 单机配置字段
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `ip` | `string` | 目标 IP 或主机名；支持括号范围简写，例如 `192.0.2.[1-5]`（单条配置递归深度上限 5 层，最多展开 1000 个 IP） |
+| `ip` | `string` | 目标 IP 或主机名；支持括号范围简写，例如 `192.0.2.[1-5]`（开发版每个模式最多展开 1000 个地址） |
 | `port` | `integer` | 覆盖全局默认端口 |
 | `user` | `string` | 覆盖全局默认登录用户 |
 | `password` | `string` | 覆盖登录密码（支持 Vault） |
