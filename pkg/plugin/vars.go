@@ -82,6 +82,7 @@ type VariableStore struct {
 	mu     sync.RWMutex
 	vars   map[string]interface{}
 	writes *variableWrites
+	policy *SensitivePolicy
 
 	vaultMu     sync.Mutex
 	vaultKey    [sha256.Size]byte
@@ -94,9 +95,24 @@ type variableWrites struct {
 
 // NewVariableStore creates a new empty variable store
 func NewVariableStore() *VariableStore {
+	return NewVariableStoreWithPolicy(nil)
+}
+
+// NewVariableStoreWithPolicy 创建绑定指定不可变敏感规则的 VariableStore。
+// policy 为 nil 时回退到进程默认规则。
+func NewVariableStoreWithPolicy(policy *SensitivePolicy) *VariableStore {
 	return &VariableStore{
-		vars: make(map[string]interface{}),
+		vars:   make(map[string]interface{}),
+		policy: policy,
 	}
+}
+
+// SensitivePolicy 返回当前 VariableStore 绑定的敏感规则，未绑定时返回 nil。
+func (vs *VariableStore) SensitivePolicy() *SensitivePolicy {
+	if vs == nil {
+		return nil
+	}
+	return vs.policy
 }
 
 // decryptVault retains a bounded set of successful decryptions for this store's
@@ -290,7 +306,7 @@ func (vs *VariableStore) Get(name string) interface{} {
 	}
 
 	// Check if this is an exact match for a sensitive key (case-insensitive)
-	if isExactSensitiveKey(name) {
+	if vs.policy.isExactSensitiveKey(name) {
 		return ""
 	}
 
@@ -530,7 +546,7 @@ func (vs *VariableStore) actionVariables(includeHostVars, debug bool, host strin
 		}
 		value = resolveBinding(value)
 		if debug {
-			masked[key] = maskTemplateBinding(key, value)
+			masked[key] = maskTemplateBinding(key, value, vs.policy)
 		}
 		if str, ok := value.(string); ok && util.IsVaultValue(str) {
 			if decrypted, err := vs.decryptVault(str, pass); err == nil {
@@ -589,7 +605,7 @@ func (vs *VariableStore) GetAllForLogging() map[string]interface{} {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
 
-	return maskTemplateMap(vs.vars)
+	return maskTemplateMap(vs.vars, vs.policy)
 }
 
 // LoggingVariables is a detached, already masked snapshot for debug output.
@@ -613,7 +629,7 @@ func (vs *VariableStore) GetAllForTemplate() map[string]interface{} {
 		if str, ok := v.(string); ok && util.IsVaultValue(str) {
 			if decrypted, err := vs.decryptVault(str, pass); err == nil {
 				// Even decrypted, mask it for template rendering
-				if isSensitiveKey(k) {
+				if vs.policy.IsSensitiveKey(k) {
 					copy[k] = "***MASKED***"
 				} else {
 					copy[k] = decrypted
@@ -623,7 +639,7 @@ func (vs *VariableStore) GetAllForTemplate() map[string]interface{} {
 		}
 
 		// Mask sensitive keys even if not vaulted
-		if isSensitiveKey(k) {
+		if vs.policy.IsSensitiveKey(k) {
 			copy[k] = "***MASKED***"
 		} else {
 			copy[k] = resolveBinding(v)
@@ -636,47 +652,47 @@ func (vs *VariableStore) GetAllForTemplate() map[string]interface{} {
 // serialize complete objects without going through the legacy resolver.
 func (vs *VariableStore) GetAllForGoTemplate() map[string]any {
 	values := vs.GetAllForTemplate()
-	return maskTemplateMap(values)
+	return maskTemplateMap(values, vs.policy)
 }
 
-func maskTemplateMap(values map[string]any) map[string]any {
+func maskTemplateMap(values map[string]any, policy *SensitivePolicy) map[string]any {
 	masked := make(map[string]any, len(values))
 	for key, value := range values {
-		masked[key] = maskTemplateBinding(key, value)
+		masked[key] = maskTemplateBinding(key, value, policy)
 	}
 	return masked
 }
 
-func maskTemplateBinding(key string, value any) any {
-	if isSensitiveKey(key) {
+func maskTemplateBinding(key string, value any, policy *SensitivePolicy) any {
+	if policy.IsSensitiveKey(key) {
 		return "***MASKED***"
 	}
-	return maskTemplateValue(resolveBinding(value))
+	return maskTemplateValue(resolveBinding(value), policy)
 }
 
-func maskTemplateValue(value any) any {
+func maskTemplateValue(value any, policy *SensitivePolicy) any {
 	switch v := value.(type) {
 	case map[string]any:
-		return maskTemplateMap(v)
+		return maskTemplateMap(v, policy)
 	case map[string]string:
 		values := make(map[string]any, len(v))
 		for k, item := range v {
 			values[k] = item
 		}
-		return maskTemplateMap(values)
+		return maskTemplateMap(values, policy)
 	case []map[string]any:
 		values := make([]any, len(v))
 		for i, item := range v {
-			values[i] = maskTemplateMap(item)
+			values[i] = maskTemplateMap(item, policy)
 		}
 		return values
 	case Result:
-		v.Data = maskTemplateMap(v.Data)
+		v.Data = maskTemplateMap(v.Data, policy)
 		return v
 	case []any:
 		values := make([]any, len(v))
 		for i, item := range v {
-			values[i] = maskTemplateValue(item)
+			values[i] = maskTemplateValue(item, policy)
 		}
 		return values
 	case string:
