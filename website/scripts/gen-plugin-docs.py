@@ -537,16 +537,16 @@ DEV_NOTES = {
         "In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately. Async launches reject retries, result conditions and notifications. Launch once with `poll: 0` and retry `async_status` instead.",
     ),
     "transfer_file": (
-        "开发版在文件已提交后出错或提交结果不明时停止 `until` 重试。递归上传可能部分完成，压缩流没有逐项回执。普通单文件 SFTP 上传仅在服务器明确表示不支持 POSIX 重命名时回退到普通重命名。",
-        "In development builds, `until` stops on failure after commit or when the result is unknown. Recursive uploads may be partial. Compressed streams have no per-entry receipt. Single-file SFTP uploads fall back to ordinary rename only when the server explicitly reports POSIX rename as unsupported.",
+        "开发版在文件已提交后出错或提交结果不明时停止 `until` 重试。递归上传可能部分完成，压缩流没有逐项回执。普通单文件 SFTP 上传仅在服务器明确表示不支持 POSIX 重命名时回退到普通重命名。仅递归上传允许使用 `exclude` 和 gzip 压缩。`exclude` 只接受字符串列表，`direction` 只接受 `upload` 或 `download`。",
+        "In development builds, `until` stops on failure after commit or when the result is unknown. Recursive uploads may be partial. Compressed streams have no per-entry receipt. Single-file SFTP uploads fall back to ordinary rename only when the server explicitly reports POSIX rename as unsupported. Only recursive uploads support `exclude` and gzip compression. Use a list of strings for `exclude` and either `upload` or `download` for `direction`.",
     ),
     "template": (
-        "开发版中，若文件已替换但 `chmod` 失败，或替换结果无法确认，`until` 会停止重试。请核对目标内容和权限。",
-        "In development builds, `until` stops if `chmod` fails after replacement or the replacement cannot be confirmed. Check the target contents and mode.",
+        "开发版中，若文件已替换但 `chmod` 失败，或替换结果无法确认，`until` 会停止重试。请核对目标内容和权限。读取源文件前会检查 `engine`、属性类型和分隔符。自定义 `delimiters` 要求 `gotmpl` 和两个不同的非空字符串。",
+        "In development builds, `until` stops if `chmod` fails after replacement or the replacement cannot be confirmed. Check the target contents and mode. The plugin checks the engine, attribute types and delimiters before reading the source. Custom `delimiters` require `gotmpl` and two distinct nonempty strings.",
     ),
     "get_url": (
-        "开发版允许 `until` 重试已确认的下载或校验失败。如果无法确认目标文件是否替换，或替换后设置属性失败，执行器会停止重试。",
-        "In development builds, `until` can retry confirmed download or checksum failures. It stops if replacement is uncertain or an attribute change fails after replacement.",
+        "开发版允许 `until` 重试已确认的下载或校验失败。如果无法确认目标文件是否替换，或替换后设置属性失败，执行器会停止重试。下载超时只接受正整数秒或纯数字字符串。`headers` 支持字符串映射或单行 `\"Key: Value\"`，本地和远端使用相同格式。",
+        "In development builds, `until` can retry confirmed download or checksum failures. It stops if replacement is uncertain or an attribute change fails after replacement. The download timeout accepts positive whole seconds or a decimal string. Both local and remote downloads take a map of strings or one `\"Key: Value\"` line in `headers`.",
     ),
     "podman": (
         "开发版在容器变更后报错或变更结果不明时停止 `until` 重试。即使回滚成功，也请先核对容器状态。",
@@ -569,16 +569,16 @@ DEV_NOTES = {
         "Development builds check unit state before making changes. A combined command may partially succeed, so `until` stops if the command fails.",
     ),
     "user": (
-        "开发版使用 `getent` 查询账户。查询报错时不会改动账户。更新多项属性时，前面的修改可能已经生效，后续失败会停止 `until` 重试。错误消息省略失败命令及其输出。",
-        "Development builds use `getent` to look up accounts. Lookup errors prevent changes. If a later update fails, `until` stops because earlier updates may have succeeded. Errors omit the failed command and its output.",
+        "开发版使用 `getent` 查询账户。查询报错时不会改动账户。更新多项属性时，前面的修改可能已经生效，后续失败会停止 `until` 重试。错误消息省略失败命令及其输出。使用 0 到 4294967295 的整数或相应十进制字符串指定 `uid`。省略 `groups` 保留附加组，传入空列表会清空附加组。",
+        "Development builds use `getent` to look up accounts. Lookup errors prevent changes. If a later update fails, `until` stops because earlier updates may have succeeded. Errors omit the failed command and its output. Use an integer from 0 to 4294967295 or its decimal string for `uid`. Omit `groups` to preserve supplementary groups. An empty list clears them.",
     ),
     "file": (
         "开发版在远端路径探测异常或属性查询失败时停止当前尝试。变更命令失败或回执丢失时，`until` 不会重复写入。请先核对路径和权限。",
         "Development builds stop the current attempt if a remote probe or attribute query fails. If a mutation fails or its reply is lost, `until` stops. Verify the path and permissions before rerunning.",
     ),
     "git": (
-        "开发版在目录探测异常或无法读取 `origin` 时停止当前尝试。`clone`、`fetch` 或 `checkout` 发出后若发生错误，`until` 会停止重试。即使工作区没有变化，`fetch` 也可能更新远端跟踪引用。",
-        "Development builds stop the current attempt on an unexpected directory probe or unreadable `origin`. Errors after dispatching `clone`, `fetch` or `checkout` stop `until` retries. A fetch can update remote-tracking refs without changing the working tree.",
+        "开发版在目录探测异常或无法读取 `origin` 时停止当前尝试。`clone`、`fetch` 或 `checkout` 发出后若发生错误，`until` 会停止重试。即使工作区没有变化，`fetch` 也可能更新远端跟踪引用。省略 `version` 时使用 `HEAD`。`force` 的模板必须解析为有效布尔值，否则执行器会在查询仓库之前报错。",
+        "Development builds stop the current attempt on an unexpected directory probe or unreadable `origin`. Errors after dispatching `clone`, `fetch` or `checkout` stop `until` retries. A fetch can update remote-tracking refs without changing the working tree. Omitting `version` selects `HEAD`. A `force` template must resolve to a valid boolean before the repository is queried.",
     ),
     "docker": (
         """**Docker 与 Podman 镜像切换**

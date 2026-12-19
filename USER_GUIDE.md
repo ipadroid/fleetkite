@@ -454,6 +454,11 @@ roles/nginx_proxy/
 
 **开发版插件参数**　`cron` 的 `minute: "0"` 以及 `lineinfile`、`unarchive` 的 `mode: "0644"` 等数字字符串要加引号。可选字段不用时直接省略，不能填 `null`。`cron` 的字符串参数不得含换行、回车或 NUL。`disabled`、`create`、`backup` 和 `remote_src` 建议使用布尔值，也接受不区分大小写的字符串 `true`、`false`、`yes`、`no`、`1`、`0`。这些开关和 `state` 的模板必须在执行前解析为合法值。
 
+**开发版参数错误与重试**　内置插件在调用前校验渲染后的参数。校验失败、本地源路径无法解析、外置插件参数模板或参数结构校验失败时，当前任务立即报错。即使设置了 `until`，也不会等待下一轮。此时插件还没有执行，`failed_when` 和 `ignore_errors` 无法覆盖该错误。运行中的临时故障仍按原有重试和写入规则处理。
+
+- `get_url` 和 `git` 的 `force` 需要合法布尔值。`get_url.args.timeout` 使用正整数秒或纯数字字符串，例如 `30` 或 `"30"`。请求头使用字符串映射或单行 `"Key: Value"`。
+- `user.groups`、`transfer_file.exclude` 和 `template.delimiters` 必须是字符串列表。省略 `groups` 保留现有附加组，显式传入 `[]` 会清空附加组。`exclude` 和 `compression: gzip` 仅适用于递归上传。权限模式应写成 `mode: "0644"`。
+
 开发版会区分文件写入前的失败和提交后丢失的回执。`text.ensure` 在 SFTP 暂存阶段失败，或 `fs.write`、`archive.extract` 等操作在发送写命令前无法创建会话时，若本次调用此前没有写入，`until` 仍可重试。重命名后丢失回执，或 `fs.mkdir`、`fs.absent`、`fs.symlink` 发出变更命令后返回异常结果时，请先检查目标路径。同一次插件调用中，后续读取失败不会清除先前的写入记录。
 
 例如，POST 收到 503 时，服务端可能已经处理了请求。即使脚本正常返回或 `status_code` 接受 503，执行器也不会因为 `until` 为假再发一次。若未设置 `until` 或条件已满足，仍按插件正常返回的结果处理。只读请求和已确认成功的写入仍可重复执行。对非幂等操作，请只写一次，再用单独的只读任务轮询。
@@ -1140,7 +1145,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
   - `dest`（`string`，**必填**）：保存路径（若以 `/` 结尾或已指向目录，自动追加 URL 文件名）。
   - `checksum`（`string`，可选）：期望校验和，格式 `<algo>:<hex>`（支持 `md5`、`sha1`、`sha256`、`sha512`，例如 `"sha256:abcd..."`）；目标文件已存在且校验一致时直接返回 `ok`。
   - `force`（`boolean`，可选，默认 `false`）：为 `true` 时即使文件存在也强制重新下载。
-  - `timeout`（`integer`，可选，默认 `30`）：下载超时秒数。
+  - `timeout`（默认 `30`）以正整数秒指定下载超时。开发版也接受纯数字字符串。
   - `headers`（`object` 或 `string`，可选）：请求头键值对或单行 `"Key: Value"`。
   - `mode` / `owner` / `group`（`string`，可选）：下载后落盘权限。
 - **`register` 输出字段**：成功变更后包含 `url`、`dest`。

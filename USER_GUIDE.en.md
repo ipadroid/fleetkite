@@ -510,6 +510,11 @@ Each entry in a task or handler list must be an object. Use a list of strings fo
 
 **Plugin arguments in development builds.** Quote numeric strings such as `minute: "0"` in `cron` and `mode: "0644"` in `lineinfile` and `unarchive`. Omit unused fields instead of setting them to `null`. Cron strings must fit on one line and contain no NUL. Use booleans for `disabled`, `create`, `backup` and `remote_src`. The strings `true`, `false`, `yes`, `no`, `1` and `0` also work, regardless of case. Templates for these flags and `state` must resolve to valid values before execution.
 
+**Argument errors and retries in development builds.** The executor checks rendered arguments before calling a built-in plugin. A failed check, an unresolved local source path, or an external plugin argument template or schema error stops the task immediately, even with `until`. The plugin has no result for `failed_when` or `ignore_errors` to override. Transient runtime failures still follow the existing retry and write rules.
+
+- Use valid booleans for `force` in `get_url` and `git`. Set `get_url.args.timeout` to positive whole seconds or a decimal string, such as `30` or `"30"`. Supply headers as a map of strings or one `"Key: Value"` line.
+- Use lists of strings for `user.groups`, `transfer_file.exclude` and `template.delimiters`. Omitting `groups` preserves existing supplementary groups. An explicit `[]` clears them. Only recursive uploads support `exclude` and `compression: gzip`. Quote permission modes, for example `mode: "0644"`.
+
 Development builds distinguish a failure before dispatch from a lost commit reply. If `text.ensure` fails while staging an SFTP file, or a command such as `fs.write` or `archive.extract` cannot open a session, `until` can retry if the invocation has no earlier writes. Check the destination if a rename loses its reply or if `fs.mkdir`, `fs.absent` or `fs.symlink` returns an invalid response after dispatch. A later read failure in the same invocation preserves earlier write records.
 
 For example, a server may have processed a POST even if it returns 503. If the script handles the response or `status_code` accepts 503, a false `until` condition still cannot trigger another request. With no `until` or a satisfied condition, the plugin’s successful result stands. Read-only requests and confirmed successful writes can still repeat. For non-idempotent operations, write once and poll with a separate read-only task.
@@ -1304,7 +1309,7 @@ Download a URL to the target.
 | `dest` | string | yes | — | Remote destination file. |
 | `checksum` | string |  | — | Expected checksum, for example sha256:&lt;hex>. |
 | `force` | boolean |  | — | Download even if the destination already exists. |
-| `timeout` | integer |  | `30` | Download timeout in seconds. |
+| `timeout` | integer or string |  | `30` | Positive whole seconds. Development builds also accept decimal strings. |
 | `headers` | object or string |  | — | Map of headers or a single header line. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
 | `owner` | string |  | — | Remote owner. |

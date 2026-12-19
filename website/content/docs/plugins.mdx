@@ -474,7 +474,7 @@ _无参数。_
 
 支持 `--check`、支持 `--diff`（针对单文本上传）、支持 `become`（通过受控提权文件存储安全写入 / 拉取）；**仅限 SSH 模式**（不支持 `connection: local`）。
 
-开发版在文件已提交后出错或提交结果不明时停止 `until` 重试。递归上传可能部分完成，压缩流没有逐项回执。普通单文件 SFTP 上传仅在服务器明确表示不支持 POSIX 重命名时回退到普通重命名。
+开发版在文件已提交后出错或提交结果不明时停止 `until` 重试。递归上传可能部分完成，压缩流没有逐项回执。普通单文件 SFTP 上传仅在服务器明确表示不支持 POSIX 重命名时回退到普通重命名。仅递归上传允许使用 `exclude` 和 gzip 压缩。`exclude` 只接受字符串列表，`direction` 只接受 `upload` 或 `download`。
 
 **参数**：
 
@@ -515,7 +515,7 @@ _无参数。_
 
 支持 `--check`、`--diff`、`connection: local`、`become`。`engine: gotmpl` 提供 Go `text/template` 的完整 `if` / `range` 与 `toJson` / `toYaml` 等函数。
 
-开发版中，若文件已替换但 `chmod` 失败，或替换结果无法确认，`until` 会停止重试。请核对目标内容和权限。
+开发版中，若文件已替换但 `chmod` 失败，或替换结果无法确认，`until` 会停止重试。请核对目标内容和权限。读取源文件前会检查 `engine`、属性类型和分隔符。自定义 `delimiters` 要求 `gotmpl` 和两个不同的非空字符串。
 
 **参数**：
 
@@ -589,7 +589,7 @@ _无参数。_
 
 支持 `--check`、`connection: local`、`become`。目标文件已存在且校验一致时直接返回 `ok`。
 
-开发版允许 `until` 重试已确认的下载或校验失败。如果无法确认目标文件是否替换，或替换后设置属性失败，执行器会停止重试。
+开发版允许 `until` 重试已确认的下载或校验失败。如果无法确认目标文件是否替换，或替换后设置属性失败，执行器会停止重试。下载超时只接受正整数秒或纯数字字符串。`headers` 支持字符串映射或单行 `"Key: Value"`，本地和远端使用相同格式。
 
 **参数**：
 
@@ -599,7 +599,7 @@ _无参数。_
 | `dest` | string | 是 | — | Remote destination file. |
 | `checksum` | string |  | — | Expected checksum, for example sha256:&lt;hex>. |
 | `force` | boolean |  | — | Download even if the destination already exists. |
-| `timeout` | integer |  | `30` | Download timeout in seconds. |
+| `timeout` | integer or string |  | `30` | Positive whole seconds or a decimal string. |
 | `headers` | object or string |  | — | Map of headers or a single header line. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
 | `owner` | string |  | — | Remote owner. |
@@ -701,7 +701,7 @@ _无参数。_
 
 `--check` 跳过；仅 SSH；支持 `become`；管理密码时建议搭配 Vault 并开启 `no_log: true`。
 
-开发版使用 `getent` 查询账户。查询报错时不会改动账户。更新多项属性时，前面的修改可能已经生效，后续失败会停止 `until` 重试。错误消息省略失败命令及其输出。
+开发版使用 `getent` 查询账户。查询报错时不会改动账户。更新多项属性时，前面的修改可能已经生效，后续失败会停止 `until` 重试。错误消息省略失败命令及其输出。使用 0 到 4294967295 的整数或相应十进制字符串指定 `uid`。省略 `groups` 保留附加组，传入空列表会清空附加组。
 
 **参数**：
 
@@ -941,7 +941,7 @@ _无参数。_
 
 `--check` 跳过；仅 SSH。
 
-开发版在目录探测异常或无法读取 `origin` 时停止当前尝试。`clone`、`fetch` 或 `checkout` 发出后若发生错误，`until` 会停止重试。即使工作区没有变化，`fetch` 也可能更新远端跟踪引用。
+开发版在目录探测异常或无法读取 `origin` 时停止当前尝试。`clone`、`fetch` 或 `checkout` 发出后若发生错误，`until` 会停止重试。即使工作区没有变化，`fetch` 也可能更新远端跟踪引用。省略 `version` 时使用 `HEAD`。`force` 的模板必须解析为有效布尔值，否则执行器会在查询仓库之前报错。
 
 **参数**：
 

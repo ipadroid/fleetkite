@@ -444,7 +444,7 @@ In development builds, a failed file read stops the attempt. If replacement fail
 
 Upload or download a file over SFTP.
 
-In development builds, `until` stops on failure after commit or when the result is unknown. Recursive uploads may be partial. Compressed streams have no per-entry receipt. Single-file SFTP uploads fall back to ordinary rename only when the server explicitly reports POSIX rename as unsupported.
+In development builds, `until` stops on failure after commit or when the result is unknown. Recursive uploads may be partial. Compressed streams have no per-entry receipt. Single-file SFTP uploads fall back to ordinary rename only when the server explicitly reports POSIX rename as unsupported. Only recursive uploads support `exclude` and gzip compression. Use a list of strings for `exclude` and either `upload` or `download` for `direction`.
 
 **Arguments**:
 
@@ -483,7 +483,7 @@ In development builds, `until` stops on failure after commit or when the result 
 
 Render a controller-side template to a remote file.
 
-In development builds, `until` stops if `chmod` fails after replacement or the replacement cannot be confirmed. Check the target contents and mode.
+In development builds, `until` stops if `chmod` fails after replacement or the replacement cannot be confirmed. Check the target contents and mode. The plugin checks the engine, attribute types and delimiters before reading the source. Custom `delimiters` require `gotmpl` and two distinct nonempty strings.
 
 **Arguments**:
 
@@ -553,7 +553,7 @@ In development builds, an unexpected remote `creates` probe result stops the att
 
 Download a URL to the target.
 
-In development builds, `until` can retry confirmed download or checksum failures. It stops if replacement is uncertain or an attribute change fails after replacement.
+In development builds, `until` can retry confirmed download or checksum failures. It stops if replacement is uncertain or an attribute change fails after replacement. The download timeout accepts positive whole seconds or a decimal string. Both local and remote downloads take a map of strings or one `"Key: Value"` line in `headers`.
 
 **Arguments**:
 
@@ -563,7 +563,7 @@ In development builds, `until` can retry confirmed download or checksum failures
 | `dest` | string | yes | — | Remote destination file. |
 | `checksum` | string |  | — | Expected checksum, for example sha256:&lt;hex>. |
 | `force` | boolean |  | — | Download even if the destination already exists. |
-| `timeout` | integer |  | `30` | Download timeout in seconds. |
+| `timeout` | integer or string |  | `30` | Positive whole seconds or a decimal string. |
 | `headers` | object or string |  | — | Map of headers or a single header line. |
 | `mode` | string |  | — | Octal mode as a quoted string, for example '0644'. |
 | `owner` | string |  | — | Remote owner. |
@@ -659,7 +659,7 @@ Wait for a TCP port or a file condition to be met.
 
 Create, update, or remove a Linux account.
 
-Development builds use `getent` to look up accounts. Lookup errors prevent changes. If a later update fails, `until` stops because earlier updates may have succeeded. Errors omit the failed command and its output.
+Development builds use `getent` to look up accounts. Lookup errors prevent changes. If a later update fails, `until` stops because earlier updates may have succeeded. Errors omit the failed command and its output. Use an integer from 0 to 4294967295 or its decimal string for `uid`. Omit `groups` to preserve supplementary groups. An empty list clears them.
 
 **Arguments**:
 
@@ -885,7 +885,7 @@ In development builds, `until` stops if a query fails after `daemon-reload` or a
 
 Clone or update a Git checkout on the target.
 
-Development builds stop the current attempt on an unexpected directory probe or unreadable `origin`. Errors after dispatching `clone`, `fetch` or `checkout` stop `until` retries. A fetch can update remote-tracking refs without changing the working tree.
+Development builds stop the current attempt on an unexpected directory probe or unreadable `origin`. Errors after dispatching `clone`, `fetch` or `checkout` stop `until` retries. A fetch can update remote-tracking refs without changing the working tree. Omitting `version` selects `HEAD`. A `force` template must resolve to a valid boolean before the repository is queried.
 
 **Arguments**:
 
