@@ -305,5 +305,24 @@ if (process.env.FLEETKITE_TEST_CLI) {
   const input = yaml.dump({ servers: [{ ip: '192.0.2.10' }], plays: [{ hosts: 'all', tasks }] });
   const result = spawnSync(process.env.FLEETKITE_TEST_CLI, ['validate', '--inline', '--config', '-'], { input, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr || String(result.error));
+  function validate(type, draft, controls, expected) {
+    const task = {type, args: editedArgs(type, draft), ...controls};
+    const check = spawnSync(process.env.FLEETKITE_TEST_CLI, ['validate','--inline','--strict','--config','-'],
+      {input:yaml.dump({tasks:[task]}),encoding:'utf8'});
+    assert.equal(check.status, expected, type + ' ' + check.stdout + check.stderr);
+  }
+  for (const task of tasks.filter(item => !item.type.startsWith('include_'))) validate(task.type, inputs[task.type], {}, 0);
+  for (const [type, draft, controls = {}] of [
+    ['http',{...inputs.http,timeout:'601'}],
+    ['wait_for',{port:'65536'}],
+    ['shell',{command:'echo ok',expect_pairs:'[{prompt: "[", answer: ok}]'}],
+    ['shell',{command:'echo ok',end_prompt:'done'},{async:10,poll:0}],
+    ['set_fact',{args:'cacheable: true'}],
+    ['template',{...inputs.template,engine:'gotmpl',delimiters:'[1, 2]'}],
+    ['transfer_file',{...inputs.transfer_file,direction:'download',recursive:'true'}],
+  ]) validate(type,draft,controls,2);
+  for (const type of ['docker','podman']) validate(type,{name:'app',state:'stopped'}, {},0);
+  validate('systemd',{daemon_reload:'true'}, {},0);
+  validate('http',{url:'https://example.invalid',method:'POST',status_code:'[200,204]',json_body:'[1,2]'}, {},0);
 }
 console.log(`Desktop catalogue matches all ${registered.length} registered CLI plugins, plus both include tasks.`);

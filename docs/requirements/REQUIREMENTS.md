@@ -278,6 +278,7 @@ FleetKite **借鉴** Ansible 的部分概念（inventory、group_vars、host_var
 - [插件参数校验与重试终止](CORE_PLUGIN_AUDIT.md#plugin-argument-retries)说明参数错误停止重试的条件、兼容性与离线校验。
 - [文件、等待、断言和交互插件的执行前校验](CORE_PLUGIN_AUDIT.md#plugin-preflight)说明五个内置插件的输入约束与验收结果。
 - [内置插件参数契约与后台任务预检](CORE_PLUGIN_AUDIT.md#builtin-contracts)说明交互参数、后台启动、HTTP 数值和事实变量校验的边界。
+- [桌面图形化编排与插件契约审查](DESKTOP_PLUGIN_AUDIT.md)记录桌面编辑与实际执行的差异、版本锁、敏感参数摘要和修复验收条件。
 - [写入结果、按需读取与插件运行指标](CORE_PLUGIN_AUDIT.md#write-outcomes-and-hostvars)规定外置插件及内置 HTTP 写入结果不明时的停止条件、动作和 CEL 主机变量取值范围、进程级统计口径。
 - [外置插件写入与重试、运行资源回收](CORE_PLUGIN_AUDIT.md#extension-write-retries)规定写入失败时的重试边界、注册变量终态、Linux 工作进程地址空间限制和共享日志作用域释放。
 - [执行器脱敏隔离、异常终态与运行指标](CORE_PLUGIN_AUDIT.md#runner-policy-metrics)规定执行器私有规则、条件错误不重放、补偿变量快照和调试指标口径。

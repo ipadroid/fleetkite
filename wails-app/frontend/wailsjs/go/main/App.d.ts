@@ -77,6 +77,8 @@ export function DeleteSecurityAuditReport(arg1:number):Promise<void>;
 
 export function DeleteTask(arg1:number):Promise<void>;
 
+export function DesktopLocalPlugins():Promise<Array<string>>;
+
 export function DisableProjectWebhook(arg1:number):Promise<void>;
 
 export function DiscoverAssets(arg1:string,arg2:number):Promise<sdk.DiscoveryResult>;
@@ -287,6 +289,8 @@ export function SaveProjectSchedule(arg1:number,arg2:number,arg3:boolean):Promis
 
 export function SaveProjectTaskFile(arg1:number,arg2:string,arg3:string,arg4:boolean):Promise<void>;
 
+export function SaveProjectTaskFileWithPluginPins(arg1:number,arg2:string,arg3:string,arg4:boolean,arg5:Record<string, string>):Promise<void>;
+
 export function SavePublicRoleFile(arg1:number,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<void>;
 
 export function SaveQuickCommands(arg1:Array<sdk.QuickCommand>):Promise<void>;
@@ -370,6 +374,8 @@ export function UploadTerminalDirectory(arg1:string,arg2:string):Promise<boolean
 export function UploadTerminalFile(arg1:string,arg2:string):Promise<boolean>;
 
 export function UseWorkspaceOnNextStart(arg1:string):Promise<void>;
+
+export function ValidateDesktopDraft(arg1:string,arg2:string):Promise<void>;
 
 export function ValidatePluginTask(arg1:string,arg2:string,arg3:Record<string, any>):Promise<Array<extension.PluginDraftIssue>>;
 

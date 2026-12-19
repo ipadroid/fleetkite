@@ -142,6 +142,10 @@ export function DeleteTask(arg1) {
   return window['go']['main']['App']['DeleteTask'](arg1);
 }
 
+export function DesktopLocalPlugins() {
+  return window['go']['main']['App']['DesktopLocalPlugins']();
+}
+
 export function DisableProjectWebhook(arg1) {
   return window['go']['main']['App']['DisableProjectWebhook'](arg1);
 }
@@ -562,6 +566,10 @@ export function SaveProjectTaskFile(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SaveProjectTaskFile'](arg1, arg2, arg3, arg4);
 }
 
+export function SaveProjectTaskFileWithPluginPins(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['SaveProjectTaskFileWithPluginPins'](arg1, arg2, arg3, arg4, arg5);
+}
+
 export function SavePublicRoleFile(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['SavePublicRoleFile'](arg1, arg2, arg3, arg4, arg5);
 }
@@ -728,6 +736,10 @@ export function UploadTerminalFile(arg1, arg2) {
 
 export function UseWorkspaceOnNextStart(arg1) {
   return window['go']['main']['App']['UseWorkspaceOnNextStart'](arg1);
+}
+
+export function ValidateDesktopDraft(arg1, arg2) {
+  return window['go']['main']['App']['ValidateDesktopDraft'](arg1, arg2);
 }
 
 export function ValidatePluginTask(arg1, arg2, arg3) {

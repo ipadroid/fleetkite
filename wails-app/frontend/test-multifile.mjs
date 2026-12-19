@@ -293,7 +293,7 @@ const pinnedEditorHtml = renderToStaticMarkup(
       null,
       React.createElement(ProjectTaskFileEditor, {
         filePath: 'tasks/pinned.yml',
-        content: '- name: Check\n  type: acme/health\n',
+        content: '- name: Check\n  type: acme/health\n  args: {entries: [{opaque: HIDDEN_SENTINEL}]}\n',
         savedContent: '- name: Check\n  type: acme/health\n',
         draftPins: { 'acme/health': 'sha-v1' },
         mode: 'visual',
@@ -306,7 +306,8 @@ const pinnedEditorHtml = renderToStaticMarkup(
         pluginVersions: {
           'acme/health': [
             { type: 'acme/health', name: 'Health v2', category: 'ops', icon: '🩺', sha256: 'sha-v2', fields: [] },
-            { type: 'acme/health', name: 'Health v1', category: 'ops', icon: '🩺', sha256: 'sha-v1', fields: [] },
+            { type: 'acme/health', name: 'Health v1', category: 'ops', icon: '🩺', sha256: 'sha-v1', args: [],
+              schema: {properties:{entries:{type:'array', items:{type:'object',properties:{opaque:{type:'string','x-sensitive':true}}}}}} },
           ],
         },
         saving: false,
@@ -316,6 +317,8 @@ const pinnedEditorHtml = renderToStaticMarkup(
   ),
 );
 assert.match(pinnedEditorHtml, /Health v1/);
+assert.doesNotMatch(pinnedEditorHtml, /HIDDEN_SENTINEL/);
+assert.match(pinnedEditorHtml, /••••/);
 
 delete globalThis.window;
 delete globalThis.localStorage;
