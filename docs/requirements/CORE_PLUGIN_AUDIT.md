@@ -461,3 +461,21 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 **性能复核**　使用 Go 1.26.0 在 darwin/amd64 运行 `BenchmarkActionInputHostvars256/literal-multi-dedup`，每轮为 256 台主机准备 debug 参数，三处引用涉及两台主机。通过 Go overlay 切换基线版本的 `executor/builtin_task.go` 与现实现，各跑三次，参数 `-benchmem -benchtime=250ms -count=3`。分配量中位数由 179396248 降至 1783925 B/op。基准包含参数渲染与脱敏，不包含远端执行或主机初始化。
 
 **适用范围**　`http` 以调用客户端为保守边界，连接建立期间的错误也可能阻止重试。其他未声明写入结果的内置动作仍按原有规则重试。已确认写入成功且条件仍为假时，仍会重复整个动作。非幂等写入应单次执行并另设只读查询。平台策略开关只描述构建目标，设置失败计数不代表物理内存耗尽次数。
+
+<a id="builtin-retry-boundaries"></a>
+
+## 内置插件重试与写入回执
+
+基线 `7bfddb4`，开发版核心提交 `a40b87f`。沿用 `WriteAwarePlugin`、现有任务参数和报告格式。各插件按单次调用收集证据，`WriteOutcome.Merge` 保留多步操作中已经确认的写入和后续无法确认的写入。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D53 · 同步 Shell | 建会话或交互初始化失败时无写入证据。丢失退出状态、信号终止或交互命令发出后无法确认退出时，禁止自动重放。普通命令收到明确的非零退出码时保留重试。 | `TestShellWriteOutcome` 系列覆盖本地、SSH、密码 su 与提示符。模拟端等待客户端应答后再返回启动标记。 |
+| D54 · 容器 | Docker 和 Podman 按变更命令记录结果。检查、未变和纯查询不计入。重建、恢复或回滚不会抹掉先前写入。 | `TestContainerWriteOutcomeBasics`、`TestContainerWriteOutcomeRecreateAndRecovery` 覆盖会话、丢回执、回滚与提交后清理。 |
+| D55 · 单文件 | `transfer_file` 以最终替换为提交点。SFTP 单文件仅在明确返回不支持 POSIX 重命名时回退。提权写入区分会话创建失败和已发出命令。 | `TestTransferFileWithOutcome_AppliedAndDroppedReplyNoSecondRename` 让回环服务端真实替换临时目录内的文件再丢弃应答，核对文件内容、一次 POSIX 重命名和零次普通重命名。 |
+| D56 · 递归传输 | 分成员记录写入，已提交的成员不会因后续失败被漏记。压缩流仅有整体回执，发送后失败按结果不明处理。 | `TestTransferPrivilegedDirectoryWriteOutcomes`、`TestStreamDirectoryWriteOutcomes`、`TestPrivilegedWriteBeforeDispatch` 和 `TestPrivilegedDirectoryInvalidReceipt` 覆盖部分提交、预检、截断和无效回执。 |
+| D57 · 下载与模板 | `get_url` 区分准备失败、替换结果不明、替换后属性设置失败。`template` 保留替换成功的证据，后续设置权限失败不能触发重放。 | `TestGetUrlPlugin_WriteOutcome_RemoteShellPhases` 以本地命令桩覆盖退出码冲突。`TestTemplateWriteRejectedAfterCommit` 验证目标内容、条件拒绝和独立重跑未变。 |
+
+**执行器验收**　`TestBuiltinWriteRetryLostReceipt` 使用真实注册表和回环 SSH，对六个插件配置三次尝试、`until: false`、`failed_when: false` 和 `ignore_errors: true`。丢失回执的命令均只调用一次，注册变量更新为失败且不通知处理器。与单文件丢回执测试一起在竞态检测下连续通过十轮。`TestBuiltinWriteRetryPolling` 验证普通命令返回明确非零退出码和容器查询失败仍可重试。另在 Ubuntu 测试机 `fleetkite-test-noble` 临时目录运行专项测试，覆盖 Linux 压缩流截断。容器命令均由模拟 SSH 处理。
+
+**使用边界**　确认成功但 `until` 条件仍为假时，仍可能重复动作。Shell 的明确退出码无法证明命令没有副作用。非幂等写入应单独执行，另设只读查询。异步 Shell 的启动与恢复流程不变。单文件临时文件和父目录准备不计作最终文件提交。未运行长稳测试。

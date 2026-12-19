@@ -12,6 +12,7 @@
 - [多文件任务、角色管理与执行语义](requirements/ROLE_TASKS_AND_EXECUTION_REQUIREMENTS.md)
 - [执行引擎缺陷修复与代码整理](requirements/ENGINE_HARDENING_REQUIREMENTS.md)
 - [插件系统](requirements/PLUGIN_REQUIREMENTS.md)
+- [内置插件重试与写入回执](requirements/CORE_PLUGIN_AUDIT.md#builtin-retry-boundaries)
 - [写入结果、按需读取与插件运行指标](requirements/CORE_PLUGIN_AUDIT.md#write-outcomes-and-hostvars)
 - [外置插件写入与重试、运行资源回收](requirements/CORE_PLUGIN_AUDIT.md#extension-write-retries)
 - [执行器脱敏隔离、异常终态与运行指标](requirements/CORE_PLUGIN_AUDIT.md#runner-policy-metrics)
