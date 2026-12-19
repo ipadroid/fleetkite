@@ -516,6 +516,26 @@ EN_PURPOSE = {
 
 # Keep development-only guarantees separate from the released CLI's behaviour.
 DEV_NOTES = {
+    "shell": (
+        "开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。",
+        "In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately.",
+    ),
+    "transfer_file": (
+        "开发版在文件已提交后出错或提交结果不明时停止 `until` 重试。递归上传可能部分完成，压缩流没有逐项回执。普通单文件 SFTP 上传仅在服务器明确表示不支持 POSIX 重命名时回退到普通重命名。",
+        "In development builds, `until` stops on failure after commit or when the result is unknown. Recursive uploads may be partial. Compressed streams have no per-entry receipt. Single-file SFTP uploads fall back to ordinary rename only when the server explicitly reports POSIX rename as unsupported.",
+    ),
+    "template": (
+        "开发版中，若文件已替换但 `chmod` 失败，或替换结果无法确认，`until` 会停止重试。请核对目标内容和权限。",
+        "In development builds, `until` stops if `chmod` fails after replacement or the replacement cannot be confirmed. Check the target contents and mode.",
+    ),
+    "get_url": (
+        "开发版允许 `until` 重试已确认的下载或校验失败。如果无法确认目标文件是否替换，或替换后设置属性失败，执行器会停止重试。",
+        "In development builds, `until` can retry confirmed download or checksum failures. It stops if replacement is uncertain or an attribute change fails after replacement.",
+    ),
+    "podman": (
+        "开发版在容器变更后报错或变更结果不明时停止 `until` 重试。即使回滚成功，也请先核对容器状态。",
+        "In development builds, `until` stops after a failed or unconfirmed container mutation. Check container state even if rollback succeeded.",
+    ),
     "http": (
         "开发版在 `until` 中保护 `POST`、`PUT`、`PATCH` 和 `DELETE`。发出请求后报错会终止重试。即使 `status_code` 接受非 2xx 响应，条件未满足时也会停止并提示核实写入结果。建议用 `GET` 轮询。",
         "In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE` after an error following dispatch. Even when `status_code` accepts a non-2xx response, an unmet condition stops the task because the write outcome is unknown. Use `GET` for polling.",
@@ -539,7 +559,7 @@ DEV_NOTES = {
 
 1. 引擎先创建候选容器，原容器保持原状。暂停或配置了 `--rm` 的容器无法自动替换。
 2. 切换时服务会短暂中断。候选容器必须以原名进入 `running`。若镜像启用了健康检查，还须达到 `healthy`。处于 `starting` 时每秒检查一次，最多等待 60 秒或任务剩余时间。没有健康检查时仍需自行确认应用就绪。验证通过后才删除旧容器。
-3. 切换失败时，引擎尝试恢复原名和原有启停状态。即使恢复成功，任务也会报错。
+3. 切换失败时，引擎尝试恢复原名和原有启停状态。即使恢复成功，任务也会报错。容器变更后报错或变更结果不明时，开发版会停止 `until` 重试。
 
 控制端需能写入 `$FLEETKITE_DATA_DIR/container-recovery`（默认 `~/.fleetkite/container-recovery`）。中断后，使用相同数据目录、SSH 地址和用户、引擎及容器名重跑。下次非检查操作会先按完整 ID 核对现场。提交前尝试恢复旧实例，提交后重新验证新实例并清理备份，然后执行本次请求。身份冲突或记录损坏时停止，请用 `docker ps -a --no-trunc` 或 `podman ps -a --no-trunc` 核对原名、`fk-old-`、`fk-new-` 和 ID。不同控制端之间不共享锁和恢复记录。""",
         """**Docker and Podman image changes**
@@ -548,7 +568,7 @@ When image names differ, v0.1.0 attempts to remove the original container before
 
 1. FleetKite creates a candidate while leaving the original in place. It cannot replace paused containers or those configured with `--rm`.
 2. Expect a brief interruption during the switch. The candidate must be `running` under the requested name. When the image defines a health check, it must also be `healthy`. FleetKite polls `starting` once per second for up to 60 seconds or the remaining task time, whichever is shorter. Verify application readiness separately for images without a health check. FleetKite removes the original after verification.
-3. If the switch fails, FleetKite tries to restore the original name and running or stopped state. The task reports failure even if recovery succeeds.
+3. If the switch fails, FleetKite tries to restore the original name and running or stopped state. The task reports failure even if recovery succeeds. In development builds, `until` stops after a failed or unconfirmed container mutation.
 
 The controller needs write access to `$FLEETKITE_DATA_DIR/container-recovery` (default `~/.fleetkite/container-recovery`). After an interruption, use the same data directory, SSH address and user, engine and container name. The next non-check operation verifies full IDs before applying the requested state. It attempts to restore the old instance before commit or rechecks the new instance and removes the backup after commit. On conflicting identities or an invalid journal, inspect names, `fk-old-`, `fk-new-` and IDs with `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Separate controllers do not share locks or journals.""",
     ),

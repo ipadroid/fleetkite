@@ -125,6 +125,8 @@ Call a role's tasks at run time, merging its variables and handlers into the cur
 
 Run a command on the remote host, or on the controller under `connection: local`.
 
+In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -436,6 +438,8 @@ Ensure a line is present in a file, or remove matching lines.
 
 Upload or download a file over SFTP.
 
+In development builds, `until` stops on failure after commit or when the result is unknown. Recursive uploads may be partial. Compressed streams have no per-entry receipt. Single-file SFTP uploads fall back to ordinary rename only when the server explicitly reports POSIX rename as unsupported.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -472,6 +476,8 @@ Upload or download a file over SFTP.
 ### `template`
 
 Render a controller-side template to a remote file.
+
+In development builds, `until` stops if `chmod` fails after replacement or the replacement cannot be confirmed. Check the target contents and mode.
 
 **Arguments**:
 
@@ -538,6 +544,8 @@ Extract an archive into a remote directory.
 ### `get_url`
 
 Download a URL to the target.
+
+In development builds, `until` can retry confirmed download or checksum failures. It stops if replacement is uncertain or an attribute change fails after replacement.
 
 **Arguments**:
 
@@ -895,7 +903,7 @@ When image names differ, v0.1.0 attempts to remove the original container before
 
 1. FleetKite creates a candidate while leaving the original in place. It cannot replace paused containers or those configured with `--rm`.
 2. Expect a brief interruption during the switch. The candidate must be `running` under the requested name. When the image defines a health check, it must also be `healthy`. FleetKite polls `starting` once per second for up to 60 seconds or the remaining task time, whichever is shorter. Verify application readiness separately for images without a health check. FleetKite removes the original after verification.
-3. If the switch fails, FleetKite tries to restore the original name and running or stopped state. The task reports failure even if recovery succeeds.
+3. If the switch fails, FleetKite tries to restore the original name and running or stopped state. The task reports failure even if recovery succeeds. In development builds, `until` stops after a failed or unconfirmed container mutation.
 
 The controller needs write access to `$FLEETKITE_DATA_DIR/container-recovery` (default `~/.fleetkite/container-recovery`). After an interruption, use the same data directory, SSH address and user, engine and container name. The next non-check operation verifies full IDs before applying the requested state. It attempts to restore the old instance before commit or rechecks the new instance and removes the backup after commit. On conflicting identities or an invalid journal, inspect names, `fk-old-`, `fk-new-` and IDs with `docker ps -a --no-trunc` or `podman ps -a --no-trunc`. Separate controllers do not share locks or journals.
 
@@ -930,6 +938,8 @@ The controller needs write access to `$FLEETKITE_DATA_DIR/container-recovery` (d
 ### `podman`
 
 Start, stop, or remove a Podman container. Supply `image` for `state: started`. For image changes in development builds, see [Docker](#docker).
+
+In development builds, `until` stops after a failed or unconfirmed container mutation. Check container state even if rollback succeeded.
 
 **Arguments**:
 
