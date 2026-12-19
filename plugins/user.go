@@ -2,7 +2,9 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,6 +13,26 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
+
+var (
+	userActionParams = []string{"name", "state", "uid", "group", "groups", "shell", "home", "comment"}
+	userNamePattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*[$]?$`)
+)
+
+type userOptions struct {
+	name            string
+	state           string
+	uid             string
+	group           string
+	groups          []string
+	groupsSpecified bool
+	shell           string
+	home            string
+	comment         string
+	createHome      bool
+	remove          bool
+	password        string
+}
 
 // UserPlugin implements the user management functionality
 // Compatible with Ansible's user module parameters
@@ -26,39 +48,171 @@ func (p *UserPlugin) Name() string {
 	return "user"
 }
 
-func (p *UserPlugin) Validate(args map[string]interface{}) error {
-	// At least one action parameter must be specified
-	actionParams := []string{"name", "state", "uid", "group", "groups", "shell", "home", "comment"}
+// parseUserOptions 校验并解析 user 插件参数；仅在 Validate 阶段允许未渲染的模板值。
+func parseUserOptions(args map[string]any, allowTemplates bool) (userOptions, error) {
 	hasAction := false
-
-	for _, param := range actionParams {
+	for _, param := range userActionParams {
 		if _, ok := args[param]; ok {
 			hasAction = true
 			break
 		}
 	}
-
 	if !hasAction {
-		return fmt.Errorf("user module requires at least one parameter: name, state, uid, group, groups, shell, home, or comment")
+		return userOptions{}, fmt.Errorf("user module requires at least one parameter: name, state, uid, group, groups, shell, home, or comment")
 	}
 
-	// name is required for most operations
-	name, _ := config.GetStringArg(args, "name", "")
-	if name == "" {
-		return fmt.Errorf("user parameter 'name' is required")
+	var opts userOptions
+	var err error
+
+	if opts.name, err = config.GetStringArg(args, "name", ""); err != nil {
+		return userOptions{}, err
+	}
+	if opts.name == "" {
+		return userOptions{}, fmt.Errorf("user parameter 'name' is required")
+	}
+	if (!allowTemplates || !strings.Contains(opts.name, "{{")) && !userNamePattern.MatchString(opts.name) {
+		return userOptions{}, fmt.Errorf("invalid user name")
 	}
 
-	if !strings.Contains(name, "{{") && !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*[$]?$`).MatchString(name) {
-		return fmt.Errorf("invalid user name")
+	if opts.state, err = config.GetStringArg(args, "state", "present"); err != nil {
+		return userOptions{}, err
+	}
+	if (!allowTemplates || !strings.Contains(opts.state, "{{")) && opts.state != "present" && opts.state != "absent" {
+		return userOptions{}, fmt.Errorf("state must be 'present' or 'absent'")
 	}
 
-	// Validate state if provided
-	state, _ := config.GetStringArg(args, "state", "present")
-	if state != "present" && state != "absent" {
-		return fmt.Errorf("state must be 'present' or 'absent', got: %s", state)
+	if rawUID, exists := args["uid"]; exists {
+		if opts.uid, err = parseUserUID(rawUID, allowTemplates); err != nil {
+			return userOptions{}, err
+		}
 	}
 
-	return nil
+	if opts.group, err = config.GetStringArg(args, "group", ""); err != nil {
+		return userOptions{}, err
+	}
+	if rawGroups, exists := args["groups"]; exists {
+		if value, isStr := rawGroups.(string); isStr && allowTemplates && strings.Contains(value, "{{") {
+			opts.groupsSpecified = false
+		} else {
+			groups, err := config.GetStringSliceArg(args, "groups")
+			if err != nil {
+				return userOptions{}, err
+			}
+			opts.groupsSpecified = true
+			opts.groups = groups
+		}
+	}
+	if opts.shell, err = config.GetStringArg(args, "shell", ""); err != nil {
+		return userOptions{}, err
+	}
+	if opts.home, err = config.GetStringArg(args, "home", ""); err != nil {
+		return userOptions{}, err
+	}
+	if opts.comment, err = config.GetStringArg(args, "comment", ""); err != nil {
+		return userOptions{}, err
+	}
+	if opts.password, err = config.GetStringArg(args, "password", ""); err != nil {
+		return userOptions{}, err
+	}
+	if opts.createHome, err = parseUserBoolOption(args, "create_home", true, allowTemplates); err != nil {
+		return userOptions{}, err
+	}
+	if opts.remove, err = parseBoolOption(args, "remove", allowTemplates); err != nil {
+		return userOptions{}, err
+	}
+
+	return opts, nil
+}
+
+// parseUserBoolOption 解析带默认值的布尔参数；仅在 Validate 阶段允许未渲染的布尔模板。
+func parseUserBoolOption(args map[string]any, key string, defaultValue, allowTemplates bool) (bool, error) {
+	if raw, ok := args[key]; ok {
+		if value, isStr := raw.(string); isStr && allowTemplates && strings.Contains(value, "{{") {
+			return defaultValue, nil
+		}
+		return config.GetBoolArg(args, key, defaultValue)
+	}
+	return defaultValue, nil
+}
+
+// parseUserUID 解析 uint32 范围内的十进制字符串或 YAML/JSON 整数输入，错误不回显原始值。
+func parseUserUID(raw any, allowTemplates bool) (string, error) {
+	switch v := raw.(type) {
+	case string:
+		if allowTemplates && strings.Contains(v, "{{") {
+			return "", nil
+		}
+		parsed, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(parsed, 10), nil
+	case json.Number:
+		parsed, err := strconv.ParseUint(v.String(), 10, 32)
+		if err != nil {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(parsed, 10), nil
+	case int:
+		if v < 0 || uint64(v) > math.MaxUint32 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(uint64(v), 10), nil
+	case int8:
+		if v < 0 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(uint64(v), 10), nil
+	case int16:
+		if v < 0 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(uint64(v), 10), nil
+	case int32:
+		if v < 0 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(uint64(v), 10), nil
+	case int64:
+		if v < 0 || uint64(v) > math.MaxUint32 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint:
+		if uint64(v) > math.MaxUint32 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint8:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint16:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint32:
+		return strconv.FormatUint(uint64(v), 10), nil
+	case uint64:
+		if v > math.MaxUint32 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(v, 10), nil
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v < 0 || v > math.MaxUint32 {
+			return "", fmt.Errorf("invalid uid")
+		}
+		return strconv.FormatUint(uint64(v), 10), nil
+	default:
+		return "", fmt.Errorf("invalid uid")
+	}
+}
+
+func (p *UserPlugin) Validate(args map[string]interface{}) error {
+	_, err := parseUserOptions(args, true)
+	return err
+}
+
+// ValidateRendered 在模板渲染完成后以严格模式校验 user 参数。
+func (p *UserPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseUserOptions(args, false)
+	return err
 }
 
 func (p *UserPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -72,87 +226,64 @@ func (p *UserPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.Se
 	if plugin.IsCheckMode(ctx) {
 		return plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] user mutation skipped"}, writes, nil
 	}
-	if err := p.Validate(args); err != nil {
+	opts, err := parseUserOptions(args, false)
+	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-	argsCopy := make(map[string]interface{}, len(args))
-	for k, v := range args {
-		argsCopy[k] = v
-	}
-	args = argsCopy
-	if uid, exists := args["uid"]; exists {
-		value := fmt.Sprint(uid)
-		if _, err := strconv.ParseUint(value, 10, 32); err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("invalid uid")
-		}
-		args["uid"] = value
-	}
-	// Extract parameters
-	name, _ := config.GetStringArg(args, "name", "")
-	state, _ := config.GetStringArg(args, "state", "present")
-	uid, _ := config.GetStringArg(args, "uid", "")
-	group, _ := config.GetStringArg(args, "group", "")
-	groups, _ := config.GetStringSliceArg(args, "groups")
-	shell, _ := config.GetStringArg(args, "shell", "")
-	home, _ := config.GetStringArg(args, "home", "")
-	comment, _ := config.GetStringArg(args, "comment", "")
-	createHome, _ := config.GetBoolArg(args, "create_home", true)
-	remove, _ := config.GetBoolArg(args, "remove", false)
-	password, _ := config.GetStringArg(args, "password", "")
 
-	exists, err := p.userExists(ctx, conn, name)
+	exists, err := p.userExists(ctx, conn, opts.name)
 	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to check user existence: %w", err)
 	}
 	var commands []string
-	if state == "absent" {
+	if opts.state == "absent" {
 		if !exists {
 			return plugin.Result{Status: plugin.StatusOk, Msg: "User already absent"}, writes, nil
 		}
 		// Handle user removal
-		if remove {
+		if opts.remove {
 			// Remove user and home directory
-			commands = append(commands, fmt.Sprintf("userdel -r -f -- %s", util.ShellEscape(name)))
+			commands = append(commands, fmt.Sprintf("userdel -r -f -- %s", util.ShellEscape(opts.name)))
 		} else {
 			// Remove user only, keep home directory
-			commands = append(commands, fmt.Sprintf("userdel -f -- %s", util.ShellEscape(name)))
+			commands = append(commands, fmt.Sprintf("userdel -f -- %s", util.ShellEscape(opts.name)))
 		}
 
 	} else if !exists {
 		// Create new user
 		cmd := "useradd"
-		if createHome {
+		if opts.createHome {
 			cmd += " -m"
 		} else {
 			cmd += " -M"
 		}
-		if uid != "" {
-			cmd += fmt.Sprintf(" -u %s", util.ShellEscape(uid))
+		if opts.uid != "" {
+			cmd += fmt.Sprintf(" -u %s", util.ShellEscape(opts.uid))
 		}
-		if group != "" {
-			cmd += fmt.Sprintf(" -g %s", util.ShellEscape(group))
+		if opts.group != "" {
+			cmd += fmt.Sprintf(" -g %s", util.ShellEscape(opts.group))
 		}
-		if len(groups) > 0 {
-			cmd += fmt.Sprintf(" -G %s", util.ShellEscape(strings.Join(groups, ",")))
+		if len(opts.groups) > 0 {
+			cmd += fmt.Sprintf(" -G %s", util.ShellEscape(strings.Join(opts.groups, ",")))
 		}
-		if shell != "" {
-			cmd += fmt.Sprintf(" -s %s", util.ShellEscape(shell))
+		if opts.shell != "" {
+			cmd += fmt.Sprintf(" -s %s", util.ShellEscape(opts.shell))
 		}
-		if home != "" {
-			cmd += fmt.Sprintf(" -d %s", util.ShellEscape(home))
+		if opts.home != "" {
+			cmd += fmt.Sprintf(" -d %s", util.ShellEscape(opts.home))
 		}
-		if comment != "" {
-			cmd += fmt.Sprintf(" -c '%s'", strings.ReplaceAll(comment, "'", "'\\''"))
+		if opts.comment != "" {
+			cmd += fmt.Sprintf(" -c '%s'", strings.ReplaceAll(opts.comment, "'", "'\\''"))
 		}
-		if password != "" {
-			cmd += fmt.Sprintf(" -p '%s'", strings.ReplaceAll(password, "'", "'\\''"))
+		if opts.password != "" {
+			cmd += fmt.Sprintf(" -p '%s'", strings.ReplaceAll(opts.password, "'", "'\\''"))
 		}
-		cmd += fmt.Sprintf(" -- %s", util.ShellEscape(name))
+		cmd += fmt.Sprintf(" -- %s", util.ShellEscape(opts.name))
 
 		commands = append(commands, cmd)
 
 	} else {
-		commands, err = p.buildModifyCommands(ctx, conn, name, args)
+		commands, err = p.buildModifyCommands(ctx, conn, opts)
 		if err != nil {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
@@ -162,7 +293,7 @@ func (p *UserPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.Se
 	if len(commands) == 0 {
 		return plugin.Result{
 			Status: plugin.StatusOk,
-			Msg:    fmt.Sprintf("User '%s' is already in desired state", name),
+			Msg:    fmt.Sprintf("User '%s' is already in desired state", opts.name),
 		}, writes, nil
 	}
 
@@ -186,7 +317,7 @@ func (p *UserPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.Se
 
 	return plugin.Result{
 		Status: plugin.StatusChanged,
-		Msg:    fmt.Sprintf("User '%s' %s", name, p.getActionMessage(state, exists)),
+		Msg:    fmt.Sprintf("User '%s' %s", opts.name, p.getActionMessage(opts.state, exists)),
 		Data:   map[string]interface{}{"stdout": output.String()},
 	}, writes, nil
 }
@@ -210,25 +341,25 @@ func (p *UserPlugin) userExists(ctx context.Context, conn plugin.ServerConnectio
 }
 
 // buildModifyCommands builds commands to modify an existing user
-func (p *UserPlugin) buildModifyCommands(ctx context.Context, conn plugin.ServerConnection, name string, args map[string]interface{}) ([]string, error) {
+func (p *UserPlugin) buildModifyCommands(ctx context.Context, conn plugin.ServerConnection, opts userOptions) ([]string, error) {
 	var commands []string
 
 	// Get current user info
-	currentInfo, err := p.getUserInfo(ctx, conn, name)
+	currentInfo, err := p.getUserInfo(ctx, conn, opts.name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user info: %w", err)
 	}
 
 	// Check UID
-	if uid, _ := config.GetStringArg(args, "uid", ""); uid != "" {
-		if currentInfo["uid"] != uid {
-			commands = append(commands, fmt.Sprintf("usermod -u %s %s", util.ShellEscape(uid), util.ShellEscape(name)))
+	if opts.uid != "" {
+		if currentInfo["uid"] != opts.uid {
+			commands = append(commands, fmt.Sprintf("usermod -u %s %s", util.ShellEscape(opts.uid), util.ShellEscape(opts.name)))
 		}
 	}
 
 	// Check group
-	if group, _ := config.GetStringArg(args, "group", ""); group != "" {
-		output, err := runRemoteCommand(ctx, conn, "entry=$(getent group "+util.ShellEscape(group)+") && printf '%s\\n' \"$entry\" | cut -d: -f3", nil)
+	if opts.group != "" {
+		output, err := runRemoteCommand(ctx, conn, "entry=$(getent group "+util.ShellEscape(opts.group)+") && printf '%s\\n' \"$entry\" | cut -d: -f3", nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query group: %w", err)
 		}
@@ -240,52 +371,51 @@ func (p *UserPlugin) buildModifyCommands(ctx context.Context, conn plugin.Server
 			return nil, fmt.Errorf("unexpected output from group query")
 		}
 		if currentInfo["gid"] != desiredGID {
-			commands = append(commands, fmt.Sprintf("usermod -g %s %s", util.ShellEscape(group), util.ShellEscape(name)))
+			commands = append(commands, fmt.Sprintf("usermod -g %s %s", util.ShellEscape(opts.group), util.ShellEscape(opts.name)))
 		}
 	}
 
 	// Check groups
-	if _, specified := args["groups"]; specified {
-		groups, _ := config.GetStringSliceArg(args, "groups")
+	if opts.groupsSpecified {
 		currentGroups := []string{}
 		for _, group := range strings.Split(currentInfo["groups"], ",") {
 			if group != "" && group != currentInfo["primary_group"] {
 				currentGroups = append(currentGroups, group)
 			}
 		}
-		if !p.groupsMatch(currentGroups, groups) {
-			commands = append(commands, fmt.Sprintf("usermod -G %s %s", util.ShellEscape(strings.Join(groups, ",")), util.ShellEscape(name)))
+		if !p.groupsMatch(currentGroups, opts.groups) {
+			commands = append(commands, fmt.Sprintf("usermod -G %s %s", util.ShellEscape(strings.Join(opts.groups, ",")), util.ShellEscape(opts.name)))
 		}
 	}
 
 	// Check shell
-	if shell, _ := config.GetStringArg(args, "shell", ""); shell != "" {
-		if currentInfo["shell"] != shell {
-			commands = append(commands, fmt.Sprintf("usermod -s %s %s", util.ShellEscape(shell), util.ShellEscape(name)))
+	if opts.shell != "" {
+		if currentInfo["shell"] != opts.shell {
+			commands = append(commands, fmt.Sprintf("usermod -s %s %s", util.ShellEscape(opts.shell), util.ShellEscape(opts.name)))
 		}
 	}
 
 	// Check home
-	if home, _ := config.GetStringArg(args, "home", ""); home != "" {
-		if currentInfo["home"] != home {
-			commands = append(commands, fmt.Sprintf("usermod -d %s %s", util.ShellEscape(home), util.ShellEscape(name)))
+	if opts.home != "" {
+		if currentInfo["home"] != opts.home {
+			commands = append(commands, fmt.Sprintf("usermod -d %s %s", util.ShellEscape(opts.home), util.ShellEscape(opts.name)))
 		}
 	}
 
 	// Check comment
-	if comment, _ := config.GetStringArg(args, "comment", ""); comment != "" {
-		if currentInfo["comment"] != comment {
-			escapedComment := strings.ReplaceAll(comment, "'", "'\\''")
-			commands = append(commands, fmt.Sprintf("usermod -c '%s' %s", escapedComment, util.ShellEscape(name)))
+	if opts.comment != "" {
+		if currentInfo["comment"] != opts.comment {
+			escapedComment := strings.ReplaceAll(opts.comment, "'", "'\\''")
+			commands = append(commands, fmt.Sprintf("usermod -c '%s' %s", escapedComment, util.ShellEscape(opts.name)))
 		}
 	}
 
 	// Check password
-	if password, _ := config.GetStringArg(args, "password", ""); password != "" {
+	if opts.password != "" {
 		// Note: Password comparison is not done for security reasons
 		// Always set if provided
-		escapedPassword := strings.ReplaceAll(password, "'", "'\\''")
-		commands = append(commands, fmt.Sprintf("usermod -p '%s' %s", escapedPassword, util.ShellEscape(name)))
+		escapedPassword := strings.ReplaceAll(opts.password, "'", "'\\''")
+		commands = append(commands, fmt.Sprintf("usermod -p '%s' %s", escapedPassword, util.ShellEscape(opts.name)))
 	}
 
 	return commands, nil
