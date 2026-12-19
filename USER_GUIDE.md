@@ -448,7 +448,11 @@ roles/nginx_proxy/
 - **文本和归档**　`lineinfile` 备份成功后替换失败，或 `unarchive` 解压部分成员后失败，都会停止重试。请先检查备份、目标内容和权限。远端 `creates` 探测异常时，本次尝试不会解压。
 - **定时任务**　`cron` 读取任务表失败时不会覆盖原表。只有确认目标用户没有任务表时才按空表初始化。提交后未收到退出状态时，请先用 `crontab -l` 核对目标用户的任务表。
 - **容器**　`docker`、`podman` 单纯查询失败仍可重试。变更后失败时，即使回滚成功，也会停止本轮重试。重新运行前请检查容器 ID 和健康状态。
-- **同步 `shell`**　丢失退出状态或进程被信号终止时停止重试。`expect_pairs` 没有逐条命令的退出状态，即使收到了提示符，条件仍为假时也会停止。普通命令若返回明确的非零退出码，仍可重试。这类命令可能已产生副作用，请把写入和只读轮询分开。异步任务沿用原流程。
+- **同步 `shell`**　丢失退出状态或进程被信号终止时停止重试。`expect_pairs` 没有逐条命令的退出状态，即使收到了提示符，条件仍为假时也会停止。普通命令若返回明确的非零退出码，仍可重试。这类命令可能已产生副作用，请把写入和只读轮询分开。
+- **开发版异步 `shell`**　正值 `poll` 要求正值 `async`。需要重试查询时，用 `poll: 0` 启动作业一次，把 `until`、`retries` 和 `delay` 写在单独的 `async_status` 查询任务上。启动任务拒绝 `until`、非零的 `retries` 或 `delay`、`failed_when`、`changed_when` 和非空 `notify`。结果判断和通知请放在后续任务。
+- **轮询结果**　使用 `poll > 0` 时，即使设置了 `ignore_errors: true`，轮询失败也会将注册变量标为 `status: failed`，保留作业 ID 和已确认的退出码。输出读取失败时没有 `stdout` 字段。上层取消时保留原变量。两种查询方式只接受 0 到 255 的十进制退出码，不允许符号、前导零或额外行。
+
+**开发版插件参数**　`cron` 的 `minute: "0"` 以及 `lineinfile`、`unarchive` 的 `mode: "0644"` 等数字字符串要加引号。可选字段不用时直接省略，不能填 `null`。`cron` 的字符串参数不得含换行、回车或 NUL。`disabled`、`create`、`backup` 和 `remote_src` 建议使用布尔值，也接受不区分大小写的字符串 `true`、`false`、`yes`、`no`、`1`、`0`。这些开关和 `state` 的模板必须在执行前解析为合法值。
 
 开发版会区分文件写入前的失败和提交后丢失的回执。`text.ensure` 在 SFTP 暂存阶段失败，或 `fs.write`、`archive.extract` 等操作在发送写命令前无法创建会话时，若本次调用此前没有写入，`until` 仍可重试。重命名后丢失回执，或 `fs.mkdir`、`fs.absent`、`fs.symlink` 发出变更命令后返回异常结果时，请先检查目标路径。同一次插件调用中，后续读取失败不会清除先前的写入记录。
 
@@ -796,7 +800,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
   - `end_prompt`（`string`，可选，默认 `"[#$]\\s*$"`）：交互模式结束提示符正则。
 - **`register` 输出字段**：
   - 同步模式：`rc`（`integer`，退出码）、`stdout`（`string`，裁剪空白的标准输出+错误合并文本）、`stdout_lines`（`array<string>`，按行拆分结果）。**注意**：命令退出码非 0 时任务本身状态为 `failed`（但同时返回以上字段），若需将非零退出码当作正常检查请配合 `ignore_errors: true` 或 `failed_when` / `changed_when`。
-  - 异步发射（`async > 0, poll: 0`）：`fleetkite_job_id`、`pid`、`started: true`、`output_file`、`_async`/`async`、`poll`；若 `poll > 0` 轮询结束后追加 `finished: true`、`rc`、`stdout`。
+  - 异步发射（`async > 0, poll: 0`）：`fleetkite_job_id`、`pid`、`started: true`、`output_file`、`async`、`poll`；若 `poll > 0` 轮询结束后追加 `finished: true`、`rc`、`stdout`。
 - **示例**：
   ```yaml
   # 只读检查服务版本并引用输出行

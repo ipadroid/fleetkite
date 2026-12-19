@@ -516,21 +516,25 @@ EN_PURPOSE = {
 
 # Keep development-only guarantees separate from the released CLI's behaviour.
 DEV_NOTES = {
+    "async_status": (
+        "开发版只接受 0 到 255 的十进制退出码，不接受符号、前导零或多余行。查询成功后请检查 `rc`，非零表示后台命令失败。",
+        "Development builds accept only decimal exit codes from 0 to 255 without signs, leading zeros or extra lines. Check `rc` after a successful query. A nonzero code means the background command failed.",
+    ),
     "lineinfile": (
-        "开发版在读取文件失败时停止本次尝试。备份成功后替换失败，或无法确认远端变更结果时，`until` 不会重试。请检查备份和目标内容。",
-        "In development builds, a failed file read stops the attempt. If replacement fails after backup or the remote change cannot be confirmed, `until` stops. Check the backup and destination contents.",
+        "开发版在读取文件失败时停止本次尝试。备份成功后替换失败，或无法确认远端变更结果时，`until` 不会重试。请检查备份和目标内容。 `create`、`backup` 使用布尔值，权限写成字符串，如 `mode: \"0644\"`。",
+        "In development builds, a failed file read stops the attempt. If replacement fails after backup or the remote change cannot be confirmed, `until` stops. Check the backup and destination contents. Use booleans for `create` and `backup` and quote file modes such as `mode: \"0644\"`.",
     ),
     "cron": (
-        "开发版会分开读取任务表和诊断信息。只有退出码为 1、标准输出为空且诊断仅为目标用户的 `no crontab for USER` 时，才把读取失败视为没有任务表。提交失败或丢失回执时，`until` 停止重试。",
-        "Development builds read the table and diagnostics separately. A failed read means an absent table only with exit code 1, empty stdout and a single `no crontab for USER` diagnostic for the target user. A failed submission or lost reply stops `until` retries.",
+        "开发版会分开读取任务表和诊断信息。只有退出码为 1、标准输出为空且诊断仅为目标用户的 `no crontab for USER` 时，才把读取失败视为没有任务表。提交失败或丢失回执时，`until` 停止重试。 时间字段须为字符串，如 `minute: \"0\"`。字符串不得包含换行、回车或 NUL。",
+        "Development builds read the table and diagnostics separately. A failed read means an absent table only with exit code 1, empty stdout and a single `no crontab for USER` diagnostic for the target user. A failed submission or lost reply stops `until` retries. Quote schedule fields such as `minute: \"0\"`. Strings cannot contain line breaks or NUL.",
     ),
     "unarchive": (
-        "开发版在远端 `creates` 探测异常时停止本次尝试。解压命令发出后报错，或本地已写入部分成员后失败，`until` 会停止重试。已解压的内容会保留。",
-        "In development builds, an unexpected remote `creates` probe result stops the attempt. An error after dispatching extraction or after writing some local entries stops `until` retries. Extracted files remain in place.",
+        "开发版在远端 `creates` 探测异常时停止本次尝试。解压命令发出后报错，或本地已写入部分成员后失败，`until` 会停止重试。已解压的内容会保留。 `remote_src` 必须能解析为布尔值，否则在选择来源前报错。",
+        "In development builds, an unexpected remote `creates` probe result stops the attempt. An error after dispatching extraction or after writing some local entries stops `until` retries. Extracted files remain in place. An invalid `remote_src` boolean stops the task before source selection.",
     ),
     "shell": (
-        "开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。",
-        "In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately.",
+        "开发版的同步命令丢失退出状态或被信号终止时，`until` 不会重试。使用 `expect_pairs` 时，即使收到提示符，条件未满足也会停止。明确的非零退出码仍允许重试。请单独执行非幂等写入。 异步启动不支持重试、结果条件或通知。使用 `poll: 0` 启动一次，再用 `async_status` 轮询。",
+        "In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately. Async launches reject retries, result conditions and notifications. Launch once with `poll: 0` and retry `async_status` instead.",
     ),
     "transfer_file": (
         "开发版在文件已提交后出错或提交结果不明时停止 `until` 重试。递归上传可能部分完成，压缩流没有逐项回执。普通单文件 SFTP 上传仅在服务器明确表示不支持 POSIX 重命名时回退到普通重命名。",

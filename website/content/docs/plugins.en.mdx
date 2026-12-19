@@ -125,7 +125,7 @@ Call a role's tasks at run time, merging its variables and handlers into the cur
 
 Run a command on the remote host, or on the controller under `connection: local`.
 
-In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately.
+In development builds, `until` stops if a synchronous command loses its exit status or terminates by signal. With `expect_pairs`, an unmet condition stops retries even after a prompt. A confirmed nonzero exit code still permits retries. Run non-idempotent writes separately. Async launches reject retries, result conditions and notifications. Launch once with `poll: 0` and retry `async_status` instead.
 
 **Arguments**:
 
@@ -159,6 +159,8 @@ In development builds, `until` stops if a synchronous command loses its exit sta
 ### `async_status`
 
 Query the status and output of a detached async task on the target.
+
+Development builds accept only decimal exit codes from 0 to 255 without signs, leading zeros or extra lines. Check `rc` after a successful query. A nonzero code means the background command failed.
 
 **Arguments**:
 
@@ -402,7 +404,7 @@ Read file and directory metadata and checksums.
 
 Ensure a line is present in a file, or remove matching lines.
 
-In development builds, a failed file read stops the attempt. If replacement fails after backup or the remote change cannot be confirmed, `until` stops. Check the backup and destination contents.
+In development builds, a failed file read stops the attempt. If replacement fails after backup or the remote change cannot be confirmed, `until` stops. Check the backup and destination contents. Use booleans for `create` and `backup` and quote file modes such as `mode: "0644"`.
 
 **Arguments**:
 
@@ -518,7 +520,7 @@ In development builds, `until` stops if `chmod` fails after replacement or the r
 
 Extract an archive into a remote directory.
 
-In development builds, an unexpected remote `creates` probe result stops the attempt. An error after dispatching extraction or after writing some local entries stops `until` retries. Extracted files remain in place.
+In development builds, an unexpected remote `creates` probe result stops the attempt. An error after dispatching extraction or after writing some local entries stops `until` retries. Extracted files remain in place. An invalid `remote_src` boolean stops the task before source selection.
 
 **Arguments**:
 
@@ -695,7 +697,7 @@ Development builds use `getent` to look up accounts. Lookup errors prevent chang
 
 Manage a named crontab entry.
 
-Development builds read the table and diagnostics separately. A failed read means an absent table only with exit code 1, empty stdout and a single `no crontab for USER` diagnostic for the target user. A failed submission or lost reply stops `until` retries.
+Development builds read the table and diagnostics separately. A failed read means an absent table only with exit code 1, empty stdout and a single `no crontab for USER` diagnostic for the target user. A failed submission or lost reply stops `until` retries. Quote schedule fields such as `minute: "0"`. Strings cannot contain line breaks or NUL.
 
 **Arguments**:
 
