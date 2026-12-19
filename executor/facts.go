@@ -1,6 +1,8 @@
 package executor
 
 import (
+	"context"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -16,6 +18,7 @@ type hostFacts struct {
 	values map[string]map[string]any
 }
 
+type onceFactsKey struct{}
 type playFactsKey struct{}
 type playFacts struct {
 	own   map[string]map[string]any
@@ -84,7 +87,7 @@ func (tr *TaskRunner) safeFactValue(value any) (any, bool) {
 	return nil, false
 }
 
-func (tr *TaskRunner) saveFacts(server config.Server, task config.Task, result plugin.Result, vs *plugin.VariableStore) {
+func (tr *TaskRunner) saveFacts(ctx context.Context, server config.Server, task config.Task, result plugin.Result, vs *plugin.VariableStore) {
 	if tr.facts == nil || result.Status == plugin.StatusFailed || result.Status == plugin.StatusSkipped {
 		return
 	}
@@ -104,16 +107,26 @@ func (tr *TaskRunner) saveFacts(server config.Server, task config.Task, result p
 	default:
 		return
 	}
+	tr.publishFacts(ctx, server, values)
+}
+
+// Copy and filter again when replaying a shared commit. A secret may have
+// been registered since the leader ran, and each host owns its cached values.
+func (tr *TaskRunner) publishFacts(ctx context.Context, server config.Server, values map[string]any) {
 	values = tr.safeFacts(values)
+	if len(values) == 0 {
+		return
+	}
+	if shared, ok := ctx.Value(onceFactsKey{}).(map[string]any); ok {
+		maps.Copy(shared, values)
+	}
 	tr.facts.mu.Lock()
 	defer tr.facts.mu.Unlock()
 	key := serverKey(tr.config.GetEffectiveServer(server))
 	if tr.facts.values[key] == nil {
 		tr.facts.values[key] = make(map[string]any)
 	}
-	for name, value := range values {
-		tr.facts.values[key][name] = value
-	}
+	maps.Copy(tr.facts.values[key], values)
 }
 
 func (tr *TaskRunner) snapshotFacts() playFacts {

@@ -136,7 +136,7 @@ func (tr *TaskRunner) executeTaskContext(ctx context.Context, sshClient *util.SS
 		return res, nil
 	}
 	if participant, ok := ctx.Value(onceParticipantKey{}).(onceParticipant); task.RunOnce && ok {
-		return tr.runOnce(ctx, participant, server, task, vs, func() (*plugin.Result, error) {
+		return tr.runOnce(ctx, participant, server, task, vs, func(ctx context.Context) (*plugin.Result, error) {
 			return tr.executeTaskControls(ctx, sshClient, server, task, vs, notifiedHandlers)
 		})
 	}

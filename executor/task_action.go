@@ -27,7 +27,7 @@ func (tr *TaskRunner) executeTaskAction(ctx context.Context, client *util.SSHCli
 
 func (tr *TaskRunner) commitAction(ctx context.Context, server config.Server, task config.Task, vs *plugin.VariableStore, handlers map[string]bool, result plugin.Result) {
 	if quiet, _ := ctx.Value(quietProgressKey{}).(bool); !quiet {
-		tr.saveFacts(server, task, result, vs)
+		tr.saveFacts(ctx, server, task, result, vs)
 	}
 	if result.Status == plugin.StatusChanged && handlers != nil {
 		for _, name := range task.Notify {

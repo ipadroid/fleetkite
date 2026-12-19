@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/logger"
@@ -88,5 +89,43 @@ func TestPlayHostvarsRedactsSecretsRegisteredAfterSnapshot(t *testing.T) {
 		if got := hosts[name].(map[string]any)["details"]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s hostvars details = %#v, want %#v", name, got, want)
 		}
+	}
+}
+
+func TestRunOnceSharesCommittedFactsAcrossPlays(t *testing.T) {
+	cfg, err := config.LoadConfigWithBase(`
+servers: [{ip: h1, connection: local}, {ip: h2, connection: local}, {ip: h3, connection: local}, {ip: h4, connection: local}]
+plays:
+  - hosts: all
+    serial: 2
+    gather_facts: false
+    tasks:
+      - run_once: true
+        block:
+          - {type: set_fact, args: {saved: '{{ inventory_hostname }}', cacheable: true}}
+          - {type: set_fact, args: {saved: transient}}
+          - {type: set_fact, run_once: true, args: {nested: shared, cacheable: true}}
+          - {type: set_fact, args: {nested: local}}
+          - {type: set_fact, no_log: true, args: {hidden: quiet, cacheable: true}}
+          - {type: set_fact, args: {ignored: transient, cacheable: true}, until: 'false', retries: 1, ignore_errors: true}
+      - {type: assert, args: {that: ['saved == "transient"']}}
+  - hosts: all
+    gather_facts: false
+    tasks:
+      - type: assert
+        args:
+          that:
+            - 'saved == (inventory_hostname in ["h1","h2"] ? "h1" : "h3")'
+            - 'nested == "shared"'
+            - 'hidden == "default"'
+            - 'ignored == "default"'
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.GlobalVars = map[string]any{"hidden": "default", "ignored": "default"}
+	tr := NewTaskRunner(cfg, time.Second, logger.NewDiscardLogger(), 1, nil)
+	if err := tr.RunWithContext(t.Context()); err != nil {
+		t.Fatalf("%v: %+v", err, tr.Summary().Servers)
 	}
 }

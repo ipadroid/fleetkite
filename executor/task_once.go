@@ -31,7 +31,7 @@ type onceOutcome struct {
 	ready  chan struct{}
 	host   string
 	writes map[string]any
-	result *plugin.Result
+	facts  map[string]any
 	err    error
 }
 
@@ -86,7 +86,7 @@ func (participant onceParticipant) waitForFirst(ctx context.Context, entry *once
 	}
 }
 
-func (tr *TaskRunner) runOnce(ctx context.Context, participant onceParticipant, server config.Server, task config.Task, vars *plugin.VariableStore, run func() (*plugin.Result, error)) (*plugin.Result, error) {
+func (tr *TaskRunner) runOnce(ctx context.Context, participant onceParticipant, server config.Server, task config.Task, vars *plugin.VariableStore, run func(context.Context) (*plugin.Result, error)) (*plugin.Result, error) {
 	entry := participant.stage.entry(task.ExecutionID)
 	leader, err := participant.waitForFirst(ctx, entry)
 	if err != nil {
@@ -94,14 +94,15 @@ func (tr *TaskRunner) runOnce(ctx context.Context, participant onceParticipant, 
 	}
 	if leader {
 		captured := vars.CaptureWrites()
-		result, err := run()
+		// Composite tasks have no single result describing all their effects.
+		// Record successful cache writes separately from transient bindings.
+		entry.facts = make(map[string]any)
+		result, err := run(context.WithValue(ctx, onceFactsKey{}, entry.facts))
 		writes := captured()
 		entry.host = server.IP
 		entry.writes = cloneRunValues(writes)
-		if result != nil {
-			copy := *result
-			copy.Data = cloneRunValues(result.Data)
-			entry.result = &copy
+		if outer, ok := ctx.Value(onceFactsKey{}).(map[string]any); ok {
+			maps.Copy(outer, entry.facts)
 		}
 		entry.err = err
 		close(entry.ready)
@@ -112,8 +113,8 @@ func (tr *TaskRunner) runOnce(ctx context.Context, participant onceParticipant, 
 	if entry.err != nil {
 		return nil, fmt.Errorf("run_once failed on %s: %v", entry.host, entry.err)
 	}
-	if quiet, _ := ctx.Value(quietProgressKey{}).(bool); !quiet && entry.result != nil {
-		tr.saveFacts(server, task, *entry.result, vars)
+	if quiet, _ := ctx.Value(quietProgressKey{}).(bool); !quiet && len(entry.facts) > 0 {
+		tr.publishFacts(ctx, server, entry.facts)
 	}
 	return &plugin.Result{Status: plugin.StatusSkipped, Msg: "run_once result shared from " + entry.host}, nil
 }
