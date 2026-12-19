@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ipadroid/fleetkite/pkg/extension"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
@@ -107,4 +108,8 @@ func (tr *TaskRunner) finishMetrics() {
 		m.Attempts, m.Retries, m.PeakInFlight, m.AttemptDuration, m.Elapsed, p.Dials, p.DialFailures, p.Reuses, p.Exhausted, p.PeakInUse, p.DialDuration)
 	cache := util.CELCacheStats()
 	tr.logger.Debugf("CEL_CACHE scope=process entries=%d capacity=%d hits=%d misses=%d", cache.Entries, cache.Capacity, cache.Hits, cache.Misses)
+	runtime := extension.RuntimeMetricsSnapshot()
+	g, w := runtime.Goja, runtime.Wasm
+	tr.logger.Debugf("PLUGIN_RUNTIME scope=process goja_active=%d goja_limit=%d goja_executions=%d goja_failures=%d goja_heap_exits=%d goja_as_policy=%t goja_as_setup_failures=%d wasm_active=%d wasm_limit=%d wasm_executions=%d wasm_failures=%d",
+		g.Active, g.Limit, g.Executions, g.Failures, g.MemoryLimitExits, runtime.GojaAddressSpaceLimitEnabled, g.AddressSpaceExits, w.Active, w.Limit, w.Executions, w.Failures)
 }

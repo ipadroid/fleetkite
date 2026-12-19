@@ -1,6 +1,6 @@
 package extension
 
-import "sync/atomic"
+import "sync"
 
 // RuntimeMetrics 是进程级隔离插件执行统计的无标签值快照。
 // 统计不包含插件标识、路径、参数或用户数据，仅反映当前进程内的隔离执行状态。
@@ -32,43 +32,61 @@ type WasmRuntimeMetrics struct {
 	Failures   uint64 // 执行失败的累计调用数（含编译/运行错误、超时与取消）
 }
 
-type gojaPoolMetrics struct {
-	active            atomic.Int64
-	executions        atomic.Uint64
-	failures          atomic.Uint64
-	memoryLimitExits  atomic.Uint64
-	addressSpaceExits atomic.Uint64
+// Commit related counters together. A snapshot must never report more
+// failures than completed calls, or more limit exits than failures.
+type runtimeCounters struct {
+	mu     sync.Mutex
+	values RuntimeMetrics
 }
 
-type wasmPoolMetrics struct {
-	active     atomic.Int64
-	executions atomic.Uint64
-	failures   atomic.Uint64
+var processCounters runtimeCounters
+
+func (c *runtimeCounters) startGoja() {
+	c.mu.Lock()
+	c.values.Goja.Executions++
+	c.values.Goja.Active++
+	c.mu.Unlock()
 }
 
-var (
-	globalGojaMetrics gojaPoolMetrics
-	globalWasmMetrics wasmPoolMetrics
-)
-
-// RuntimeMetricsSnapshot 返回进程级隔离插件执行统计的值快照。
-// 调用无锁且并发安全，返回副本可由调用方自由使用。
-func RuntimeMetricsSnapshot() RuntimeMetrics {
-	return RuntimeMetrics{
-		GojaAddressSpaceLimitEnabled: workerAddressSpaceLimitEnabled,
-		Goja: GojaRuntimeMetrics{
-			Active:            int(globalGojaMetrics.active.Load()),
-			Limit:             cap(workers.slots),
-			Executions:        globalGojaMetrics.executions.Load(),
-			Failures:          globalGojaMetrics.failures.Load(),
-			MemoryLimitExits:  globalGojaMetrics.memoryLimitExits.Load(),
-			AddressSpaceExits: globalGojaMetrics.addressSpaceExits.Load(),
-		},
-		Wasm: WasmRuntimeMetrics{
-			Active:     int(globalWasmMetrics.active.Load()),
-			Limit:      cap(wasmSlots),
-			Executions: globalWasmMetrics.executions.Load(),
-			Failures:   globalWasmMetrics.failures.Load(),
-		},
+func (c *runtimeCounters) finishGoja(failure error, exitCode int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	g := &c.values.Goja
+	g.Active--
+	if failure != nil {
+		g.Failures++
+		switch exitCode {
+		case workerMemoryExit:
+			g.MemoryLimitExits++
+		case workerAddressSpaceExit:
+			g.AddressSpaceExits++
+		}
 	}
+}
+
+func (c *runtimeCounters) startWasm() {
+	c.mu.Lock()
+	c.values.Wasm.Executions++
+	c.values.Wasm.Active++
+	c.mu.Unlock()
+}
+
+func (c *runtimeCounters) finishWasm(failure error) {
+	c.mu.Lock()
+	c.values.Wasm.Active--
+	if failure != nil {
+		c.values.Wasm.Failures++
+	}
+	c.mu.Unlock()
+}
+
+// RuntimeMetricsSnapshot 返回进程级隔离执行统计，排队取消不计入执行数。
+func RuntimeMetricsSnapshot() RuntimeMetrics {
+	processCounters.mu.Lock()
+	v := processCounters.values
+	processCounters.mu.Unlock()
+	v.GojaAddressSpaceLimitEnabled = workerAddressSpaceLimitEnabled
+	v.Goja.Limit = cap(workers.slots)
+	v.Wasm.Limit = cap(wasmSlots)
+	return v
 }

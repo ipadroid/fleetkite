@@ -144,7 +144,7 @@ plays:
 		if strings.Contains(logs+out, "sensitive-marker") {
 			t.Fatal("custom secret in output")
 		}
-		for _, marker := range []string{"RUN_METRICS attempts=1 retries=0", "CEL_CACHE scope=process"} {
+		for _, marker := range []string{"RUN_METRICS attempts=1 retries=0", "CEL_CACHE scope=process", "PLUGIN_RUNTIME scope=process", "goja_as_policy=", "wasm_limit="} {
 			if strings.Contains(logs, marker) != (level == "debug") || strings.Contains(out, marker) {
 				t.Fatalf("wrong destination for %q at %s", marker, level)
 			}

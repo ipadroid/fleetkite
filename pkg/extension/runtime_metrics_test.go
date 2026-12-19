@@ -206,6 +206,17 @@ func (h *blockingTextHost) EnsureText(ctx context.Context, _ TextRequest) (TextO
 	}
 }
 
+type blockingMetricsHost struct {
+	testHost
+	entered chan struct{}
+}
+
+func (h *blockingMetricsHost) Facts(ctx context.Context) (HostFacts, error) {
+	h.entered <- struct{}{}
+	<-ctx.Done()
+	return HostFacts{}, ctx.Err()
+}
+
 func TestRuntimeMetricsWasmExecutionFailureAndCancel(t *testing.T) {
 	base := RuntimeMetricsSnapshot().Wasm
 
@@ -229,7 +240,7 @@ func TestRuntimeMetricsWasmExecutionFailureAndCancel(t *testing.T) {
 
 	// 2. 构建轻量 Wasm fixture 覆盖成功、失败与并发取消
 	bundle := buildWasmFixture(t, `package main
-import ("context";"fmt";"os";"time";"github.com/ipadroid/fleetkite/plugin-sdk/fkplugin")
+import ("context";"fmt";"os";"github.com/ipadroid/fleetkite/plugin-sdk/fkplugin")
 type args struct { Action string }
 func run(ctx context.Context, h *fkplugin.Host, a args) (fkplugin.Output, error) {
 	switch a.Action {
@@ -237,8 +248,8 @@ func run(ctx context.Context, h *fkplugin.Host, a args) (fkplugin.Output, error)
 		return fkplugin.OK("wasm ok"), nil
 	case "fail":
 		return fkplugin.Output{}, fkplugin.Fail("wasm fail")
-	case "sleep":
-		if err := h.Sleep(ctx, 10*time.Second); err != nil {
+	case "block":
+		if _, err := h.Facts(ctx); err != nil {
 			return fkplugin.Output{}, err
 		}
 		return fkplugin.OK("unexpected"), nil
@@ -278,24 +289,30 @@ func main() {
 	// 并发取消（两个同时进入执行后被取消）
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
-	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	host := &blockingMetricsHost{entered: make(chan struct{}, 2)}
 	for i := range 2 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			_, errs[idx] = selected.Execute(ctx, Invocation{Args: map[string]any{"action": "sleep"}}, &testHost{})
-		}(i)
+		wg.Go(func() {
+			_, errs[i] = selected.Execute(ctx, Invocation{Args: map[string]any{"action": "block"}}, host)
+		})
 	}
-	// 等待两者都进入执行态后记录快照（不强制要求抢到同一瞬时，但至少验证 Active <= Limit）
-	time.Sleep(30 * time.Millisecond)
+	for range 2 {
+		select {
+		case <-host.entered:
+		case <-ctx.Done():
+			wg.Wait()
+			t.Fatalf("workers did not reach facts call: %v", errs)
+		}
+	}
 	mid := RuntimeMetricsSnapshot().Wasm
+	cancel()
 	wg.Wait()
-	if mid.Active > mid.Limit {
-		t.Fatalf("wasm mid active=%d exceeded limit=%d", mid.Active, mid.Limit)
+	if mid.Active != 2 || mid.Active > mid.Limit {
+		t.Fatalf("wasm mid active=%d limit=%d, want 2", mid.Active, mid.Limit)
 	}
 	for i, err := range errs {
-		if !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("wasm concurrent cancel %d: %v", i, err)
 		}
 	}

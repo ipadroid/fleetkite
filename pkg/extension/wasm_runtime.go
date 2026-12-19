@@ -47,15 +47,8 @@ func runWasm(ctx context.Context, guest guestInvocation) (result Output, failure
 	if err := ctx.Err(); err != nil {
 		return Output{}, err
 	}
-	// 先计入累计执行再标记活跃，退出时先计入失败再减少活跃。
-	globalWasmMetrics.executions.Add(1)
-	globalWasmMetrics.active.Add(1)
-	defer func() {
-		if failure != nil {
-			globalWasmMetrics.failures.Add(1)
-		}
-		globalWasmMetrics.active.Add(-1)
-	}()
+	processCounters.startWasm()
+	defer func() { processCounters.finishWasm(failure) }()
 	engine, err := sharedWasm()
 	if err != nil {
 		return Output{}, err
