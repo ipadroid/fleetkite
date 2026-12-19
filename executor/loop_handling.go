@@ -19,7 +19,8 @@ func (tr *TaskRunner) resolveLoopItems(loop interface{}, vs *plugin.VariableStor
 	case string:
 		// Check if it's a variable reference like "{{my_list}}" or "{{my_dict}}"
 		trimmed := strings.Trim(v, "{} ")
-		if val, ok := vs.GetAll()[trimmed]; ok {
+		variables := vs.VariablesFor(v)
+		if val, ok := variables[trimmed]; ok {
 			if list, ok := val.([]interface{}); ok {
 				return list, false
 			}
@@ -28,7 +29,7 @@ func (tr *TaskRunner) resolveLoopItems(loop interface{}, vs *plugin.VariableStor
 			}
 		}
 		// If not a direct variable, render it. It might be a comma-separated string or a single item.
-		rendered := plugin.RenderString(v, vs.GetAll())
+		rendered := plugin.RenderString(v, variables)
 		if strings.HasPrefix(rendered, "[") && strings.HasSuffix(rendered, "]") {
 			content := strings.Trim(rendered, "[]")
 			parts := strings.Split(content, ",")

@@ -70,7 +70,7 @@ func runAttempts(ctx context.Context, task config.Task, vs *plugin.VariableStore
 
 func evaluateUntil(task config.Task, vs *plugin.VariableStore, result plugin.Result) (bool, error) {
 	// Overlay the attempt without replacing the surrounding loop's bindings.
-	vars := vs.GetAll()
+	vars := vs.VariablesFor(task.Until)
 	name := task.Register
 	if name == "" {
 		name = "result"

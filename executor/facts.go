@@ -23,6 +23,7 @@ type playFactsKey struct{}
 type playFacts struct {
 	own   map[string]map[string]any
 	hosts []hostVarsEntry
+	eager bool
 }
 
 type hostVarsEntry struct {
@@ -156,6 +157,11 @@ func (tr *TaskRunner) snapshotFacts() playFacts {
 			entry.label = key
 		} else {
 			entry.alias = effective.User + "@" + net.JoinHostPort(effective.IP, strconv.Itoa(effective.Port))
+		}
+		// A sensitive inventory name or an "answer" field can make otherwise
+		// safe facts contribute to redaction. Preserve eager scanning in that case.
+		if !snapshot.eager {
+			snapshot.eager = len(plugin.SensitiveValues(map[string]any{"hostvars": map[string]any{entry.label: host}})) > 0 || plugin.IsSensitiveKey(entry.alias)
 		}
 		snapshot.hosts = append(snapshot.hosts, entry)
 	}

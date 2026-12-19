@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
@@ -60,18 +61,30 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 	ctx = context.WithValue(ctx, plugin.ContextKeyTransferSecurity, tr.config.Global.TransferSecurity)
 
 	// Render Args before execution
-	variables := vs.GetAll()
+	variables, logging := vs.ActionVariables(tr.needsHostVars(task), task.Type == "debug")
 	binding, _ := ctx.Value(dictionaryLoopSourceKey{}).(*dictionaryBinding)
 	renderVars := variables
 	if task.Type == "debug" {
 		// Redact before substitution, including values copied into register.
-		renderVars = vs.GetAllForLogging()
+		renderVars = logging
 		if binding != nil {
 			binding.maskDebugItem(renderVars)
 		}
-		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, plugin.LoggingVariables(renderVars))
 	}
 	renderedArgs := tr.applyBecomeLogic(task, renderVars)
+	if logging != nil {
+		// debug does a second lookup after interpolation. A rendered name or
+		// message can introduce hostvars, or request a dump of the whole store.
+		msg, _ := renderedArgs["msg"].(string)
+		name, _ := renderedArgs["var"].(string)
+		if _, included := logging["hostvars"]; !included && ((msg == "" && name == "") || strings.Contains(msg, "hostvars") || strings.Contains(name, "hostvars")) {
+			logging = vs.GetAllForLogging()
+			if binding != nil {
+				binding.maskDebugItem(logging)
+			}
+		}
+		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, logging)
+	}
 	tr.logger.AddSecrets(plugin.SensitiveValues(renderedArgs)...)
 	if binding != nil {
 		source := map[string]any{binding.key: binding.value}
@@ -84,6 +97,41 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 	tr.logger.AddSecrets(plugin.SensitiveValues(variables)...)
 
 	return ctx, renderedArgs
+}
+
+// This only controls argument preparation. A plugin reading its store
+// directly still gets the complete inventory, as do conditions and templates.
+func (tr *TaskRunner) needsHostVars(task config.Task) bool {
+	if referencesHostVars(task.Args) {
+		return true
+	}
+	global := tr.config.Global
+	for _, value := range []string{task.BecomeMethod, task.BecomeUser, task.BecomePassword, global.BecomeMethod, global.BecomeUser, global.BecomePassword} {
+		if strings.Contains(value, "hostvars") {
+			return true
+		}
+	}
+	return false
+}
+
+func referencesHostVars(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return strings.Contains(v, "hostvars")
+	case map[string]any:
+		for _, item := range v {
+			if referencesHostVars(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if referencesHostVars(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func resolveBuiltinSource(name string, renderedArgs map[string]any, base string) error {

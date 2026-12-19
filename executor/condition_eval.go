@@ -14,10 +14,10 @@ func (tr *TaskRunner) evaluateWhenConditions(when interface{}, vs *plugin.Variab
 	case bool:
 		return value, nil
 	case string:
-		return util.EvaluateCondition(value, vs.GetAll())
+		return util.EvaluateCondition(value, vs.VariablesFor(value))
 	case []string:
 		for _, condition := range value {
-			ok, err := util.EvaluateCondition(condition, vs.GetAll())
+			ok, err := util.EvaluateCondition(condition, vs.VariablesFor(condition))
 			if err != nil || !ok {
 				return ok, err
 			}
@@ -38,7 +38,7 @@ func (tr *TaskRunner) evaluateWhenConditions(when interface{}, vs *plugin.Variab
 
 func (tr *TaskRunner) evaluateResultCondition(kind, condition string, result plugin.Result, vs *plugin.VariableStore) (bool, error) {
 	// Make result available in variables for evaluation
-	vars := vs.GetAll()
+	vars := vs.VariablesFor(condition)
 
 	// Create result map with status, msg, data
 	resultMap := map[string]interface{}{

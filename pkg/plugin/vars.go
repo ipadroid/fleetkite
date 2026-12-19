@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
@@ -115,6 +116,32 @@ func (vs *VariableStore) decryptVault(value, password string) (string, error) {
 	return plaintext, err
 }
 
+// Keep the binding in vars so overrides, deletion and Preserve work as usual.
+// Once exposed to a plugin, the mutable map must participate in secret scans.
+type deferredHostVars struct {
+	load   func() map[string]any
+	loaded atomic.Bool
+}
+
+// SetHostVarsLoader installs a per-host inventory snapshot. The loader must
+// not call back into this store, and runs at most once under a read lock.
+func (vs *VariableStore) SetHostVarsLoader(load func() map[string]any) {
+	binding := &deferredHostVars{}
+	binding.load = sync.OnceValue(func() map[string]any {
+		values := load()
+		binding.loaded.Store(true)
+		return values
+	})
+	vs.Set("hostvars", binding)
+}
+
+func resolveBinding(value any) any {
+	if binding, ok := value.(*deferredHostVars); ok {
+		return binding.load()
+	}
+	return value
+}
+
 // Set adds or updates a variable
 func (vs *VariableStore) Set(name string, value interface{}) {
 	vs.mu.Lock()
@@ -140,7 +167,7 @@ func (vs *VariableStore) CaptureWrites() func() map[string]any {
 		writes := make(map[string]any, len(current.keys))
 		for key := range current.keys {
 			if value, exists := vs.vars[key]; exists {
-				writes[key] = value
+				writes[key] = resolveBinding(value)
 				if parent != nil {
 					parent.keys[key] = struct{}{}
 				}
@@ -162,7 +189,7 @@ func (vs *VariableStore) Get(name string) interface{} {
 		return vs.getNested(name)
 	}
 
-	val := vs.vars[name]
+	val := resolveBinding(vs.vars[name])
 
 	// Return empty string for non-existent variables
 	if val == nil {
@@ -192,7 +219,7 @@ func (vs *VariableStore) getNested(path string) interface{} {
 
 	// Get the root variable
 	root := parts[0]
-	val := vs.vars[root]
+	val := resolveBinding(vs.vars[root])
 	if val == nil {
 		return ""
 	}
@@ -338,21 +365,45 @@ func (vs *VariableStore) parsePath(path string) []string {
 
 // GetAll returns a copy of all variables, automatically decrypting any vault values.
 func (vs *VariableStore) GetAll() map[string]interface{} {
+	values, _ := vs.ActionVariables(true, false)
+	return values
+}
+
+// VariablesFor supplies a single template or CEL expression. Both syntaxes
+// require a literal root identifier to address the hostvars binding.
+func (vs *VariableStore) VariablesFor(expression string) map[string]any {
+	values, _ := vs.ActionVariables(strings.Contains(expression, "hostvars"), false)
+	return values
+}
+
+// ActionVariables returns execution values and optionally a separately masked
+// debug view. Literal arguments can omit an untouched, deferred inventory.
+// Explicit hostvars overrides always remain visible, including to secret scans.
+func (vs *VariableStore) ActionVariables(includeHostVars, debug bool) (map[string]any, LoggingVariables) {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
-	copy := make(map[string]interface{})
+	values := make(map[string]any, len(vs.vars))
+	var masked LoggingVariables
+	if debug {
+		masked = make(LoggingVariables, len(vs.vars))
+	}
 	pass := util.VaultPassword()
-
-	for k, v := range vs.vars {
-		if str, ok := v.(string); ok && util.IsVaultValue(str) {
+	for key, value := range vs.vars {
+		if binding, ok := value.(*deferredHostVars); ok && !includeHostVars && !binding.loaded.Load() {
+			continue
+		}
+		value = resolveBinding(value)
+		if debug {
+			masked[key] = maskTemplateBinding(key, value)
+		}
+		if str, ok := value.(string); ok && util.IsVaultValue(str) {
 			if decrypted, err := vs.decryptVault(str, pass); err == nil {
-				copy[k] = decrypted
-				continue
+				value = decrypted
 			}
 		}
-		copy[k] = v
+		values[key] = value
 	}
-	return copy
+	return values, masked
 }
 
 // Delete removes a variable from the store
@@ -439,7 +490,7 @@ func (vs *VariableStore) GetAllForTemplate() map[string]interface{} {
 		if isSensitiveKey(k) {
 			copy[k] = "***MASKED***"
 		} else {
-			copy[k] = v
+			copy[k] = resolveBinding(v)
 		}
 	}
 	return copy
@@ -455,13 +506,16 @@ func (vs *VariableStore) GetAllForGoTemplate() map[string]any {
 func maskTemplateMap(values map[string]any) map[string]any {
 	masked := make(map[string]any, len(values))
 	for key, value := range values {
-		if isSensitiveKey(key) {
-			masked[key] = "***MASKED***"
-		} else {
-			masked[key] = maskTemplateValue(value)
-		}
+		masked[key] = maskTemplateBinding(key, value)
 	}
 	return masked
+}
+
+func maskTemplateBinding(key string, value any) any {
+	if isSensitiveKey(key) {
+		return "***MASKED***"
+	}
+	return maskTemplateValue(resolveBinding(value))
 }
 
 func maskTemplateValue(value any) any {

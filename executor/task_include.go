@@ -62,7 +62,7 @@ func (tr *TaskRunner) executeIncludeVars(task config.Task, vs *plugin.VariableSt
 	}
 
 	// Resolve template variables in the file path
-	resolvedPath := plugin.RenderString(filePath, vs.GetAll())
+	resolvedPath := plugin.RenderString(filePath, vs.VariablesFor(filePath))
 	resolvedPath = tr.resolveIncludePath(task, resolvedPath, true)
 
 	tr.logger.Debugf("  Task '%s': loading variables from %s", task.Name, resolvedPath)
@@ -100,7 +100,7 @@ func (tr *TaskRunner) executeIncludeTasksContext(ctx context.Context, sshClient 
 	}
 
 	// Resolve template variables in the file path
-	resolvedPath := plugin.RenderString(filePath, vs.GetAll())
+	resolvedPath := plugin.RenderString(filePath, vs.VariablesFor(filePath))
 	resolvedPath = tr.resolveIncludePath(task, resolvedPath, false)
 	ctx, err := enterDynamicInclude(ctx, task.Name, resolvedPath)
 	if err != nil {
@@ -320,7 +320,7 @@ func resolveRoleOptionFile(task config.Task, roleDir, subdir string, vars map[st
 
 // executeIncludeRoleContext 运行期动态加载并执行角色的任务、变量与 handlers
 func (tr *TaskRunner) executeIncludeRoleContext(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore, notifiedHandlers map[string]bool, loopIdx int) error {
-	vars := vs.GetAll()
+	vars, _ := vs.ActionVariables(referencesHostVars(task.Args), false)
 	rawName, ok := task.Args["name"].(string)
 	if !ok || strings.TrimSpace(rawName) == "" {
 		return fmt.Errorf("task '%s': include_role requires 'name' argument", task.Name)

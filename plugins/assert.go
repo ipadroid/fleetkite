@@ -62,14 +62,6 @@ func (p *AssertPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 	failMsg, _ := config.GetStringArg(args, "fail_msg", "")
 	quiet, _ := config.GetBoolArg(args, "quiet", false)
 
-	// Get all variables for evaluation
-	var allVars map[string]interface{}
-	if vs != nil {
-		allVars = vs.GetAll()
-	} else {
-		allVars = make(map[string]interface{})
-	}
-
 	// Convert that to list of conditions
 	var conditions []string
 	switch v := that.(type) {
@@ -79,6 +71,19 @@ func (p *AssertPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 		for _, item := range v {
 			conditions = append(conditions, item.(string))
 		}
+	}
+
+	// Interpolation can introduce a second expression that uses hostvars.
+	allVars := make(map[string]any)
+	if vs != nil {
+		includeHosts := false
+		for _, condition := range conditions {
+			if strings.Contains(condition, "hostvars") || strings.Contains(condition, "{{") {
+				includeHosts = true
+				break
+			}
+		}
+		allVars, _ = vs.ActionVariables(includeHosts, false)
 	}
 
 	// Evaluate each condition

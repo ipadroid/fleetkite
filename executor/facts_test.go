@@ -8,6 +8,7 @@ import (
 
 	"github.com/ipadroid/fleetkite/config"
 	"github.com/ipadroid/fleetkite/logger"
+	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
@@ -127,5 +128,122 @@ plays:
 	tr := NewTaskRunner(cfg, time.Second, logger.NewDiscardLogger(), 1, nil)
 	if err := tr.RunWithContext(t.Context()); err != nil {
 		t.Fatalf("%v: %+v", err, tr.Summary().Servers)
+	}
+}
+
+func TestHostVarsLazyActionReads(t *testing.T) {
+	tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	vs := plugin.NewVariableStore()
+	calls := 0
+	vs.SetHostVarsLoader(func() map[string]any {
+		calls++
+		return map[string]any{"other": map[string]any{"role": "worker", "token": "sensitive"}}
+	})
+	vs.Set("inventory_hostname", "example")
+	run := func(kind string, args map[string]any) plugin.Result {
+		t.Helper()
+		task := config.Task{Type: kind, Connection: "local", Args: args}
+		out := tr.executeBuiltinPlugin(t.Context(), nil, config.Server{}, task, vs)
+		if out.engineError != nil || out.taskError != nil {
+			t.Fatalf("%s: %+v", kind, out)
+		}
+		return out.result
+	}
+	run("debug", map[string]any{"msg": "{{ inventory_hostname }}"})
+	run("set_fact", map[string]any{"label": "{{ inventory_hostname }}"})
+	run("assert", map[string]any{"that": `label == "example"`})
+	if ok, err := tr.evaluateWhenConditions("label != ''", vs); !ok || err != nil || calls != 0 {
+		t.Fatalf("local variables: %v, %v, %d loads", ok, err, calls)
+	}
+	vs.Set("target", "hostvars.other.role")
+	if got := run("debug", map[string]any{"var": "{{ target }}"}).Data["value"]; got != "worker" || calls != 1 {
+		t.Fatalf("indirect lookup: %v, %d loads", got, calls)
+	}
+	if got := run("debug", nil).Data["variables"].(map[string]any)["hostvars"].(map[string]any)["other"].(map[string]any)["token"]; got != "***MASKED***" {
+		t.Fatal("debug dump did not mask credentials")
+	}
+}
+
+func TestHostVarsFirstReadRoutes(t *testing.T) {
+	tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	for _, mode := range []string{"debug-all", "double-render", "nested", "become", "when", "until", "loop", "assert"} {
+		t.Run(mode, func(t *testing.T) {
+			vs := plugin.NewVariableStore()
+			calls := 0
+			vs.SetHostVarsLoader(func() map[string]any { calls++; return map[string]any{"other": map[string]any{"role": "worker"}} })
+			const expr = "hostvars.other.role == 'worker'"
+			const tpl = "{{ hostvars.other.role }}"
+			switch mode {
+			case "debug-all", "double-render":
+				vs.Set("msg", tpl)
+				args := map[string]any{}
+				if mode == "double-render" {
+					args["msg"] = "{{ msg }}"
+				}
+				out := tr.executeBuiltinPlugin(t.Context(), nil, config.Server{}, config.Task{Type: "debug", Connection: "local", Args: args}, vs)
+				if out.engineError != nil || out.taskError != nil || (mode == "double-render" && out.result.Msg != "worker") || (mode == "debug-all" && out.result.Data["variables"].(map[string]any)["hostvars"] == nil) {
+					t.Fatalf("%+v", out)
+				}
+			case "nested":
+				_, args := tr.prepareBuiltinArgs(t.Context(), config.Task{Type: "shell", Args: map[string]any{"items": []any{map[string]any{"name": tpl}}}}, vs)
+				if args["items"].([]any)[0].(map[string]any)["name"] != "worker" {
+					t.Fatal(args)
+				}
+			case "become":
+				yes := true
+				_, args := tr.prepareBuiltinArgs(t.Context(), config.Task{Type: "shell", Become: &yes, BecomeUser: tpl}, vs)
+				if args["_become_user"] != "worker" {
+					t.Fatal(args)
+				}
+			case "when":
+				if ok, err := tr.evaluateWhenConditions(expr, vs); !ok || err != nil {
+					t.Fatalf("%v: %v", ok, err)
+				}
+			case "until":
+				if ok, err := evaluateUntil(config.Task{Until: expr}, vs, plugin.Result{}); !ok || err != nil {
+					t.Fatalf("%v: %v", ok, err)
+				}
+			case "loop":
+				if items, dict := tr.resolveLoopItems("{{ hostvars }}", vs); !dict || len(items) != 1 {
+					t.Fatal(items)
+				}
+			case "assert":
+				vs.Set("check", expr)
+				out := tr.executeBuiltinPlugin(t.Context(), nil, config.Server{}, config.Task{Type: "assert", Connection: "local", Args: map[string]any{"that": "{{ check }}"}}, vs)
+				if out.engineError != nil || out.taskError != nil {
+					t.Fatalf("%+v", out)
+				}
+			}
+			if calls != 1 {
+				t.Fatalf("loaded %d times", calls)
+			}
+		})
+	}
+}
+
+func TestHostVarsRedactionTiming(t *testing.T) {
+	for _, name := range []string{"worker", "token-server"} {
+		t.Run(name, func(t *testing.T) {
+			server := config.Server{IP: name, User: "ops", Port: 22, Connection: "local", Vars: map[string]any{"value": "late-private"}}
+			tr := NewTaskRunner(&config.Config{Servers: []config.Server{server}}, time.Second, logger.NewDiscardLogger(), 1, nil)
+			tr.facts = &hostFacts{}
+			snapshot := tr.snapshotFacts()
+			ctx := context.WithValue(t.Context(), playFactsKey{}, snapshot)
+			run, err := tr.startHostPlay(ctx, server, config.Play{}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "worker" {
+				tr.logger.AddSecrets("late-private")
+				if got := run.vars.Get("hostvars.worker.value"); got != "" {
+					t.Fatalf("first read exposed a late secret: %v", got)
+				}
+				return
+			}
+			tr.prepareBuiltinArgs(ctx, config.Task{Type: "debug", Args: map[string]any{"msg": "literal"}}, run.vars)
+			if tr.logger.Redact("late-private") == "late-private" {
+				t.Fatal("missing sensitive host name scan")
+			}
+		})
 	}
 }

@@ -216,7 +216,13 @@ func (tr *TaskRunner) startHostPlay(ctx context.Context, server config.Server, p
 	}
 	vs.Set("port", server.Port)
 	if snapshot.hosts != nil {
-		vs.Set("hostvars", tr.copyHostVars(snapshot.hosts))
+		hosts := snapshot.hosts
+		load := func() map[string]any { return tr.copyHostVars(hosts) }
+		if snapshot.eager {
+			vs.Set("hostvars", load())
+		} else {
+			vs.SetHostVarsLoader(load)
+		}
 	}
 
 	// Track notified handlers and runtime dynamic handler registrations

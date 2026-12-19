@@ -69,7 +69,7 @@ func (tr *TaskRunner) executeAsyncTaskContext(ctx context.Context, sshClient *ut
 	// Generate unique job ID
 	jid := fmt.Sprintf("fleetkite_async_%d", time.Now().UnixNano())
 
-	variables := vs.GetAll()
+	variables, _ := vs.ActionVariables(tr.needsHostVars(task), false)
 	renderedArgs := tr.applyBecomeLogic(task, variables)
 	tr.logger.AddSecrets(plugin.SensitiveValues(renderedArgs)...)
 	tr.logger.AddSecrets(plugin.SensitiveValues(variables)...)

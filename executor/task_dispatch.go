@@ -184,7 +184,7 @@ func (tr *TaskRunner) executeTaskUnit(ctx context.Context, client *util.SSHClien
 		return nil, err
 	}
 	if task.DelegateTo != "" {
-		task.DelegateTo = plugin.RenderString(task.DelegateTo, vs.GetAll())
+		task.DelegateTo = plugin.RenderString(task.DelegateTo, vs.VariablesFor(task.DelegateTo))
 		if task.Connection != "local" {
 			ctx = context.WithValue(ctx, connectionModeKey{}, "ssh")
 			return tr.executeDelegateToContext(ctx, task, vs, handlers)

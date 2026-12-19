@@ -81,7 +81,7 @@ func (p *SetFactPlugin) renderValue(value interface{}, vs *plugin.VariableStore)
 	switch v := value.(type) {
 	case string:
 		// Render template strings
-		return plugin.RenderString(v, vs.GetAll())
+		return plugin.RenderString(v, vs.VariablesFor(v))
 	case map[string]interface{}:
 		// Recursively render maps
 		result := make(map[string]interface{})

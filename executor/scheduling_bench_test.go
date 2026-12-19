@@ -48,7 +48,7 @@ func BenchmarkPlayScheduling(b *testing.B) {
 	include := config.Task{Name: "include work", Type: "include_tasks", Args: map[string]any{"file": "steps.yml"}}
 	once := config.Task{Name: "publish", Type: "debug", RunOnce: true, Register: "marker", Args: map[string]any{"msg": "fixture"}}
 	noFacts := false
-	for _, size := range []int{16, 64} {
+	for _, size := range []int{16, 64, 256} {
 		servers := schedulingInventory(size)
 		b.Run(fmt.Sprintf("hosts=%d", size), func(b *testing.B) {
 			for _, mode := range []struct {
@@ -121,7 +121,7 @@ func benchmarkPlayScheduling(b *testing.B, cfg *config.Config, expectedOK int, s
 // BenchmarkHostvarsPreparation separates building one Play snapshot from
 // seeding every host's variable store from that snapshot.
 func BenchmarkHostvarsPreparation(b *testing.B) {
-	for _, size := range []int{16, 64} {
+	for _, size := range []int{16, 64, 256} {
 		cfg := &config.Config{Servers: schedulingInventory(size)}
 		tr := &TaskRunner{config: cfg, logger: logger.NewDiscardLogger(), runState: runState{facts: &hostFacts{}}}
 		for i, server := range cfg.Servers {
@@ -135,17 +135,23 @@ func BenchmarkHostvarsPreparation(b *testing.B) {
 					tr.snapshotFacts()
 				}
 			})
-			b.Run("seed-all-hosts", func(b *testing.B) {
-				ctx := context.WithValue(b.Context(), playFactsKey{}, tr.snapshotFacts())
-				b.ReportAllocs()
-				for b.Loop() {
-					for _, server := range cfg.Servers {
-						if _, err := tr.startHostPlay(ctx, server, play, false); err != nil {
-							b.Fatal(err)
+			for _, mode := range []string{"seed-all-hosts", "read-all-hosts"} {
+				b.Run(mode, func(b *testing.B) {
+					ctx := context.WithValue(b.Context(), playFactsKey{}, tr.snapshotFacts())
+					b.ReportAllocs()
+					for b.Loop() {
+						for _, server := range cfg.Servers {
+							run, err := tr.startHostPlay(ctx, server, play, false)
+							if err != nil {
+								b.Fatal(err)
+							}
+							if mode == "read-all-hosts" && len(run.vars.Get("hostvars").(map[string]any)) != 2*size {
+								b.Fatal("missing inventory or aliases")
+							}
 						}
 					}
-				}
-			})
+				})
+			}
 		})
 	}
 }
