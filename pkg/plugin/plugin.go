@@ -102,11 +102,14 @@ func NewSSHAdapter(client *util.SSHClient) ServerConnection {
 }
 
 func (a *sshAdapter) NewSession() (*ssh.Session, error) {
+	if a.client == nil {
+		return nil, fmt.Errorf("SSH client not initialized")
+	}
 	return a.client.NewSession()
 }
 
 func (a *sshAdapter) IsAlive() bool {
-	return a.client.IsAlive()
+	return a.client != nil && a.client.IsAlive()
 }
 
 func (a *sshAdapter) Address() string {

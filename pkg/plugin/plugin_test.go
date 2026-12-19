@@ -165,11 +165,14 @@ func TestRenderArgsPreservesNonString(t *testing.T) {
 	}
 }
 
-// TestServerConnectionInterface tests the interface compliance
-func TestServerConnectionInterface(t *testing.T) {
-	var conn ServerConnection = &sshAdapter{}
-	if conn == nil {
-		t.Error("ServerConnection should not be nil")
+func TestSSHAdapterWithoutClient(t *testing.T) {
+	conn, release := ContextConnection(t.Context(), NewSSHAdapter(nil))
+	defer release()
+	if conn.IsAlive() || conn.GetClient() != nil || conn.Address() != "" {
+		t.Fatal("missing client reported a live transport")
+	}
+	if session, err := conn.NewSession(); err == nil || session != nil {
+		t.Fatalf("opening a session without a client returned %v, %v", session, err)
 	}
 }
 
