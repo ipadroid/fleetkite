@@ -173,3 +173,67 @@ func BenchmarkHostvarsPreparation(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkActionInputHostvars256 衡量 256 主机规模下 prepareBuiltinArgs 的按需 hostvars 加载开销。
+func BenchmarkActionInputHostvars256(b *testing.B) {
+	const size = 256
+	cfg := &config.Config{Servers: schedulingInventory(size)}
+	for i, server := range cfg.Servers {
+		cfg.Servers[i] = cfg.GetEffectiveServer(server)
+	}
+	tr := &TaskRunner{
+		config:   cfg,
+		logger:   logger.NewDiscardLogger(),
+		policy:   nil,
+		runState: runState{facts: &hostFacts{}},
+	}
+	play := config.Play{Name: "action-input benchmark"}
+	ctx := context.WithValue(b.Context(), playFactsKey{}, tr.snapshotFacts())
+
+	runs := make([]*hostPlayRun, size)
+	for i, server := range cfg.Servers {
+		run, err := tr.startHostPlay(ctx, server, play, false)
+		if err != nil {
+			b.Fatal(err)
+		}
+		runs[i] = run
+	}
+
+	cases := []struct {
+		name string
+		task config.Task
+	}{
+		{
+			name: "plain",
+			task: config.Task{Name: "plain", Type: "debug", Args: map[string]any{"msg": "fixture"}},
+		},
+		{
+			name: "literal-single",
+			task: config.Task{Name: "single", Type: "debug", Args: map[string]any{"msg": "{{ hostvars.bench-host-00.service.name }}"}},
+		},
+		{
+			name: "literal-multi-dedup",
+			task: config.Task{Name: "multi", Type: "debug", Args: map[string]any{
+				"msg": "{{ hostvars.bench-host-00.service.name }}-{{ hostvars.bench-host-01.service.name }}-{{ hostvars.bench-host-00.region }}",
+			}},
+		},
+		{
+			name: "dynamic-fallback",
+			task: config.Task{Name: "dynamic", Type: "debug", Args: map[string]any{"msg": "{{ hostvars['bench-host-00'].service.name }}"}},
+		},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, run := range runs {
+					_, rendered := tr.prepareBuiltinArgs(ctx, tc.task, run.vars)
+					if rendered["msg"] == nil {
+						b.Fatal("unexpected nil msg")
+					}
+				}
+			}
+		})
+	}
+}

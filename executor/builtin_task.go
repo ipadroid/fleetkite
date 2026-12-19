@@ -65,7 +65,7 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 	ctx = context.WithValue(ctx, plugin.ContextKeyTransferSecurity, tr.config.Global.TransferSecurity)
 
 	// Render Args before execution
-	variables, logging := vs.ActionVariables(tr.needsHostVars(task), task.Type == "debug")
+	variables, logging := tr.actionVariables(task, vs, task.Type == "debug")
 	binding, _ := ctx.Value(dictionaryLoopSourceKey{}).(*dictionaryBinding)
 	renderVars := variables
 	if task.Type == "debug" {
@@ -81,13 +81,15 @@ func (tr *TaskRunner) prepareBuiltinArgs(ctx context.Context, task config.Task, 
 		// message can introduce hostvars, or request a dump of the whole store.
 		msg, _ := renderedArgs["msg"].(string)
 		name, _ := renderedArgs["var"].(string)
-		if _, included := logging["hostvars"]; !included && ((msg == "" && name == "") || strings.Contains(msg, "hostvars") || strings.Contains(name, "hostvars")) {
-			logging = vs.GetAllForLogging()
-			if binding != nil {
-				binding.maskDebugItem(logging, tr.policy)
+		if (msg == "" && name == "") || strings.Contains(msg, "hostvars") || strings.Contains(name, "hostvars") {
+			if _, included := logging["hostvars"]; !included || vs.HostVarsPlanIsSubset(tr.actionHostVarsInputs(task)...) {
+				logging = vs.GetAllForLogging()
+				if binding != nil {
+					binding.maskDebugItem(logging, tr.policy)
+				}
 			}
 		}
-		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, logging)
+		ctx = context.WithValue(ctx, plugin.ContextKeyLoggingVars, plugin.LoggingVariables(logging))
 	}
 	tr.logger.AddSecrets(tr.policy.SensitiveValues(renderedArgs)...)
 	if binding != nil {
