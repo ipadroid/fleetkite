@@ -15,7 +15,7 @@ type hostLog interface {
 type gojaHandler func(goja.FunctionCall) (any, error)
 type gojaBind func(gojaHandler) func(goja.FunctionCall) goja.Value
 
-func bindRuntimeSupport(ctx context.Context, vm *goja.Runtime, api *goja.Object, bundle VerifiedBundle, dispatch hostDispatcher, bind gojaBind, freeze, pack goja.Callable) error {
+func bindRuntimeSupport(ctx context.Context, vm *goja.Runtime, api *goja.Object, dispatch hostDispatcher, bind gojaBind, freeze, pack goja.Callable) error {
 	attach := func(parent *goja.Object, name string, methods map[string]gojaHandler) error {
 		obj := vm.NewObject()
 		for method, handler := range methods {
@@ -70,7 +70,7 @@ func bindRuntimeSupport(ctx context.Context, vm *goja.Runtime, api *goja.Object,
 			if err != nil {
 				return nil, err
 			}
-			return bundle.readAsset(args[0])
+			return dispatch.callValue(ctx, "host.bundle.readAsset", pathParam{Path: args[0]})
 		}),
 	}); err != nil {
 		return err

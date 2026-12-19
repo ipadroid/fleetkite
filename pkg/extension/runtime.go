@@ -154,15 +154,15 @@ func (g *guestErrors) snapshot(err error) error {
 	return errors.New(b.String())
 }
 
-func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
+func runGoja(ctx context.Context, guest guestInvocation) (json.RawMessage, error) {
 	bundle, input, dispatch := guest.bundle, guest.input, guest.dispatch
 	compiled, err := gojaEntries.getOrCompile(ctx, bundle)
 	if err != nil {
-		return Output{}, err
+		return nil, err
 	}
 	helpersProgram, err := compiledBridge()
 	if err != nil {
-		return Output{}, err
+		return nil, err
 	}
 	vm := goja.New()
 	vm.SetMaxCallStackSize(512)
@@ -170,12 +170,12 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
 	defer stop()
 	if err := ctx.Err(); err != nil {
-		return Output{}, err
+		return nil, err
 	}
 
 	helpers, err := vm.RunProgram(helpersProgram)
 	if err != nil {
-		return Output{}, err
+		return nil, err
 	}
 	functions := helpers.ToObject(vm)
 	parse, _ := goja.AssertFunction(functions.Get("0"))
@@ -198,15 +198,15 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 
 	argsValue, err := parse(goja.Undefined(), vm.ToValue(string(input.Args)))
 	if err != nil {
-		return Output{}, err
+		return nil, err
 	}
 	mode, err := asJS(input.Mode)
 	if err != nil {
-		return Output{}, err
+		return nil, err
 	}
 	api := vm.NewObject()
 	if err := api.Set("mode", mode); err != nil {
-		return Output{}, err
+		return nil, err
 	}
 
 	// Remember Core failures even if the script catches the JS exception.
@@ -257,18 +257,18 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 		switch permission {
 		case FactsRead:
 			if err := reserveHostCall(); err != nil {
-				return Output{}, err
+				return nil, err
 			}
 			facts, err := dispatch.callValue(ctx, "host.facts", struct{}{})
 			if err != nil {
-				return Output{}, err
+				return nil, err
 			}
 			value, err := asJS(facts)
 			if err != nil {
-				return Output{}, err
+				return nil, err
 			}
 			if err := api.Set("facts", value); err != nil {
-				return Output{}, err
+				return nil, err
 			}
 		case ServiceStatusPermission:
 			service := vm.NewObject()
@@ -280,14 +280,14 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 				return dispatch.callValue(ctx, "host.service.status", ServiceRequest{Unit: unit.String()})
 			}))
 			if err != nil {
-				return Output{}, err
+				return nil, err
 			}
 			frozen, err := freeze(goja.Undefined(), service)
 			if err != nil {
-				return Output{}, err
+				return nil, err
 			}
 			if err := api.Set("service", frozen); err != nil {
-				return Output{}, err
+				return nil, err
 			}
 		case TextEnsure:
 			text := vm.NewObject()
@@ -315,14 +315,14 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 				return dispatch.call(ctx, "host.text.ensure", json.RawMessage(data))
 			}))
 			if err != nil {
-				return Output{}, err
+				return nil, err
 			}
 			frozen, err := freeze(goja.Undefined(), text)
 			if err != nil {
-				return Output{}, err
+				return nil, err
 			}
 			if err := api.Set("text", frozen); err != nil {
-				return Output{}, err
+				return nil, err
 			}
 		case HTTPRequest, CommandQuery, CommandChange:
 			if permission == HTTPRequest {
@@ -350,14 +350,14 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 					}
 					return dispatch.callValue(ctx, "host.http.request", fkplugin.HTTPRequest{Alias: alias.String(), Body: body})
 				})); err != nil {
-					return Output{}, err
+					return nil, err
 				}
 				frozen, err := freeze(goja.Undefined(), http)
 				if err != nil {
-					return Output{}, err
+					return nil, err
 				}
 				if err := api.Set("http", frozen); err != nil {
-					return Output{}, err
+					return nil, err
 				}
 				continue
 			}
@@ -379,81 +379,88 @@ func runGoja(ctx context.Context, guest guestInvocation) (Output, error) {
 				}
 				return dispatch.callValue(ctx, "host."+permission, hostCommandParams{Profile: profile.String()})
 			})); err != nil {
-				return Output{}, err
+				return nil, err
 			}
 		}
 	}
 	if commands != nil {
 		frozen, err := freeze(goja.Undefined(), commands)
 		if err != nil {
-			return Output{}, err
+			return nil, err
 		}
 		if err := api.Set("cmd", frozen); err != nil {
-			return Output{}, err
+			return nil, err
 		}
 	}
 	if bundle.Manifest.APIVersion == APIVersion15 {
 		bind := func(handler gojaHandler) func(goja.FunctionCall) goja.Value { return call(handler) }
 		if err := bindResources(ctx, vm, api, dispatch, bind, freeze, stringify); err != nil {
-			return Output{}, err
+			return nil, err
 		}
-		if err := bindRuntimeSupport(ctx, vm, api, bundle, dispatch, bind, freeze, stringify); err != nil {
-			return Output{}, err
+		if err := bindRuntimeSupport(ctx, vm, api, dispatch, bind, freeze, stringify); err != nil {
+			return nil, err
 		}
 	}
 	if _, err := freeze(goja.Undefined(), api); err != nil {
-		return Output{}, err
+		return nil, err
 	}
 
-	output, err := failures.runScript(ctx, vm, compiled, bundle.Manifest.APIVersion, argsValue, api, packOutput)
+	output, err := failures.runScript(ctx, vm, compiled, argsValue, api, packOutput)
 	if ctx.Err() != nil {
-		return Output{}, ctx.Err()
+		return nil, ctx.Err()
 	}
 	if hostErr != nil {
-		return Output{}, hostErr
+		return nil, hostErr
 	}
 	var stackError *goja.StackOverflowError
 	if errors.As(err, &stackError) {
-		return Output{}, fmt.Errorf("plugin exceeded JavaScript call stack limit")
+		return nil, fmt.Errorf("plugin exceeded JavaScript call stack limit")
 	}
 	return output, err
 }
 
-func (g *guestErrors) runScript(ctx context.Context, vm *goja.Runtime, compiled *goja.Program, apiVersion string, argsValue, api goja.Value, stringify goja.Callable) (Output, error) {
+func (g *guestErrors) runScript(ctx context.Context, vm *goja.Runtime, compiled *goja.Program, argsValue, api goja.Value, stringify goja.Callable) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
-		return Output{}, err
+		return nil, err
 	}
 	wrapperValue, err := vm.RunProgram(compiled)
 	if err != nil {
-		return Output{}, &ScriptError{g.snapshot(err)}
+		return nil, &ScriptError{g.snapshot(err)}
 	}
 	wrapper, ok := goja.AssertFunction(wrapperValue)
 	if !ok {
-		return Output{}, fmt.Errorf("invalid plugin entry wrapper")
+		return nil, fmt.Errorf("invalid plugin entry wrapper")
 	}
 	module := vm.NewObject()
 	if err := module.DefineDataProperty("exports", goja.Undefined(), goja.FLAG_TRUE, goja.FLAG_FALSE, goja.FLAG_TRUE); err != nil {
-		return Output{}, err
+		return nil, err
 	}
 	if _, err := wrapper(goja.Undefined(), module); err != nil {
-		return Output{}, &ScriptError{g.snapshot(err)}
+		return nil, &ScriptError{g.snapshot(err)}
 	}
 	entry, _ := goja.AssertFunction(module.Get("exports"))
 	if entry == nil {
-		return Output{}, fmt.Errorf("plugin entry must export a function as module.exports")
+		return nil, fmt.Errorf("plugin entry must export a function as module.exports")
 	}
 	raw, err := entry(goja.Undefined(), api, argsValue)
 	if err != nil {
-		return Output{}, &ScriptError{g.snapshot(err)}
+		return nil, &ScriptError{g.snapshot(err)}
 	}
 	serialized, err := stringify(goja.Undefined(), raw)
 	if err != nil {
-		return Output{}, fmt.Errorf("invalid plugin output: %w", g.snapshot(err))
+		return nil, fmt.Errorf("invalid plugin output: %w", g.snapshot(err))
 	}
 	value := serialized.String()
 	if len(value) == 0 || value[0] != '{' {
-		return Output{}, fmt.Errorf("plugin must return an output object")
+		return nil, fmt.Errorf("plugin must return an output object")
 	}
+	if len(value) > maxJSValue {
+		return nil, fmt.Errorf("invalid plugin output: plugin metadata exceeds size limit")
+	}
+	return json.RawMessage(value), nil
+}
+
+func decodeGojaOutput(value, apiVersion string) (Output, error) {
 	var output Output
 	if err := readJSON(strings.NewReader(value), &output); err != nil {
 		return Output{}, fmt.Errorf("invalid plugin output: %w", err)

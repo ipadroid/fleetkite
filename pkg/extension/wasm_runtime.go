@@ -32,7 +32,20 @@ func (Wasm) Execute(ctx context.Context, selected Selected, input Invocation, ho
 	return executeRuntime(ctx, WasmRuntimeType, selected, input, host)
 }
 
+// Limit the number of simultaneously live linear memories independently
+// of the compilation cache and the Goja process pool.
+var wasmSlots = make(chan struct{}, 4)
+
 func runWasm(ctx context.Context, guest guestInvocation) (Output, error) {
+	select {
+	case wasmSlots <- struct{}{}:
+		defer func() { <-wasmSlots }()
+	case <-ctx.Done():
+		return Output{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return Output{}, err
+	}
 	engine, err := sharedWasm()
 	if err != nil {
 		return Output{}, err
