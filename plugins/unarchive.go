@@ -16,6 +16,8 @@ import (
 
 type UnarchivePlugin struct{}
 
+var _ plugin.WriteAwarePlugin = (*UnarchivePlugin)(nil)
+
 func init() {
 	plugin.Register(&UnarchivePlugin{})
 }
@@ -37,6 +39,15 @@ func (p *UnarchivePlugin) Validate(args map[string]interface{}) error {
 }
 
 func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+// ExecuteWithWriteOutcome 执行归档解压并单独返回目标写入证据。
+func (p *UnarchivePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
+	failed := plugin.Result{Status: plugin.StatusFailed}
+
 	src, _ := config.GetStringArg(args, "src", "")
 	dest, _ := config.GetStringArg(args, "dest", "")
 	creates, _ := config.GetStringArg(args, "creates", "")
@@ -60,18 +71,20 @@ func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnect
 		}
 	}
 
-	// 1. 幂等性预检：如果指定了 creates，探测受控机上该文件或目录是否已经存在
+	// 1. 幂等性预检：如果指定了 creates，只有明确返回 0/1 才视为合法探测结果
 	if creates != "" {
-		checkSession, err := conn.NewSession()
+		out, err := runRemoteCommand(ctx, conn, fmt.Sprintf("[ -e %s ]", util.ShellEscape(creates)), nil)
+		if err != nil && !hasRemoteExitStatus(err, 1) {
+			return failed, writes, fmt.Errorf("creates probe failed: %w", err)
+		}
+		if out != "" {
+			return failed, writes, fmt.Errorf("unexpected creates probe output")
+		}
 		if err == nil {
-			errRun := checkSession.Run(fmt.Sprintf("[ -e %s ]", util.ShellEscape(creates)))
-			checkSession.Close()
-			if errRun == nil {
-				return plugin.Result{
-					Status: plugin.StatusOk,
-					Msg:    fmt.Sprintf("Path %s already exists, skipping unarchive", creates),
-				}, nil
-			}
+			return plugin.Result{
+				Status: plugin.StatusOk,
+				Msg:    fmt.Sprintf("Path %s already exists, skipping unarchive", creates),
+			}, writes, nil
 		}
 	}
 
@@ -80,27 +93,28 @@ func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnect
 		return plugin.Result{
 			Status: plugin.StatusChanged,
 			Msg:    fmt.Sprintf("[check mode] would unarchive %s to %s", src, dest),
-		}, nil
+		}, writes, nil
 	}
 
 	remoteArchivePath := src
 	var cleanupRemoteArchive string
 
-	// 3. 本地包上传（当 remote_src 为 false 时，先通过 SFTP 上传到远程临时目录）
+	// 3. 本地包上传（远程暂存不算目标写；缺少上传连接时禁止回退使用同名远端路径）
 	if !remoteSrc {
 		if _, err := os.Stat(src); err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("local source file '%s' not found: %w", src, err)
+			return failed, writes, fmt.Errorf("local source file '%s' not found: %w", src, err)
+		}
+		if conn.GetClient() == nil {
+			return failed, writes, fmt.Errorf("ssh client is required to upload local archive %q", src)
 		}
 
 		baseName := filepath.Base(src)
 		tempDest := fmt.Sprintf("/tmp/fleetkite-unarchive-%d-%s", time.Now().UnixNano(), baseName)
-		if conn.GetClient() != nil {
-			if err := executor.TransferFileWithContext(ctx, conn.GetClient(), src, tempDest, transferSecurity(ctx)); err != nil {
-				return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to upload archive to %s: %w", tempDest, err)
-			}
-			remoteArchivePath = tempDest
-			cleanupRemoteArchive = tempDest
+		if err := executor.TransferFileWithContext(ctx, conn.GetClient(), src, tempDest, transferSecurity(ctx)); err != nil {
+			return failed, writes, fmt.Errorf("failed to upload archive to %s: %w", tempDest, err)
 		}
+		remoteArchivePath = tempDest
+		cleanupRemoteArchive = tempDest
 	}
 
 	// 4. 根据归档文件后缀生成解压命令
@@ -109,7 +123,7 @@ func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnect
 		if cleanupRemoteArchive != "" {
 			_ = removeRemoteFile(conn, cleanupRemoteArchive)
 		}
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return failed, writes, err
 	}
 
 	var cmds []string
@@ -136,18 +150,13 @@ func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnect
 	fullCmd := strings.Join(cmds, " && ")
 	fullCmd = plugin.WrapWithBecome(fullCmd, plugin.GetBecomeConfigFromArgs(args))
 
-	session, err := conn.NewSession()
+	output, err := runRemoteCommand(ctx, conn, fullCmd, &writes)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create session: %w", err)
-	}
-	defer session.Close()
-
-	output, err := session.CombinedOutput(fullCmd)
-	if err != nil {
+		trimmed := strings.TrimSpace(output)
 		return plugin.Result{
 			Status: plugin.StatusFailed,
-			Msg:    strings.TrimSpace(string(output)),
-		}, fmt.Errorf("unarchive command failed: %w (output: %s)", err, strings.TrimSpace(string(output)))
+			Msg:    trimmed,
+		}, writes, fmt.Errorf("unarchive command failed: %w (output: %s)", err, trimmed)
 	}
 
 	return plugin.Result{
@@ -157,7 +166,7 @@ func (p *UnarchivePlugin) Execute(ctx context.Context, conn plugin.ServerConnect
 			"src":  src,
 			"dest": dest,
 		},
-	}, nil
+	}, writes, nil
 }
 
 func buildExtractCommand(archivePath, destDir, extraOpts string) (string, error) {
@@ -187,12 +196,8 @@ func buildExtractCommand(archivePath, destDir, extraOpts string) (string, error)
 }
 
 func removeRemoteFile(conn plugin.ServerConnection, path string) error {
-	session, err := conn.NewSession()
-	if err != nil {
-		return err
-	}
-	defer session.Close()
-	return session.Run(fmt.Sprintf("rm -f %s", util.ShellEscape(path)))
+	_, err := runRemote(conn, fmt.Sprintf("rm -f %s", util.ShellEscape(path)))
+	return err
 }
 
 func (p *UnarchivePlugin) SupportsCheckMode() bool { return true }

@@ -26,33 +26,34 @@ type archiveEntry struct {
 	data []byte
 }
 
-func localUnarchive(ctx context.Context, args map[string]any, source, dest, creates, extraOpts string) (plugin.Result, error) {
+func localUnarchive(ctx context.Context, args map[string]any, source, dest, creates, extraOpts string) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	failed := plugin.Result{Status: plugin.StatusFailed}
 	if extraOpts != "" {
-		return failed, fmt.Errorf("extra_opts is supported only by SSH archive extraction")
+		return failed, writes, fmt.Errorf("extra_opts is supported only by SSH archive extraction")
 	}
 	source, err := localTaskPath(ctx, source)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	dest, err = localTaskPath(ctx, dest)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	if creates != "" {
 		name, err := localTaskPath(ctx, creates)
 		if err != nil {
-			return failed, err
+			return failed, writes, err
 		}
 		if _, err := os.Stat(name); err == nil {
-			return plugin.Result{Status: plugin.StatusOk, Msg: "Local creates path already exists"}, nil
+			return plugin.Result{Status: plugin.StatusOk, Msg: "Local creates path already exists"}, writes, nil
 		} else if !os.IsNotExist(err) {
-			return failed, err
+			return failed, writes, err
 		}
 	}
 	body, err := readLocalTransferFile(ctx, source)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	limit := int64(100 << 20)
 	if security := transferSecurity(ctx); security != nil && security.MaxFileSize > 0 {
@@ -60,10 +61,11 @@ func localUnarchive(ctx context.Context, args map[string]any, source, dest, crea
 	}
 	entries, err := readLocalArchive(ctx, source, body, limit)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
-	if info, err := localFileInfo(dest); err != nil || info != nil && !info.IsDir() {
-		return failed, fmt.Errorf("local archive destination must be a directory without a symlink")
+	destInfo, err := localFileInfo(dest)
+	if err != nil || destInfo != nil && !destInfo.IsDir() {
+		return failed, writes, fmt.Errorf("local archive destination must be a directory without a symlink")
 	}
 	for i := range entries {
 		if entries[i].mode.IsDir() {
@@ -71,39 +73,72 @@ func localUnarchive(ctx context.Context, args map[string]any, source, dest, crea
 		}
 		entries[i].mode, err = localPermissions(args, entries[i].mode.Perm())
 		if err != nil {
-			return failed, err
+			return failed, writes, err
 		}
 	}
 	if plugin.IsCheckMode(ctx) {
-		return plugin.Result{Status: plugin.StatusChanged, Msg: "[check mode] would extract local archive"}, nil
+		return plugin.Result{Status: plugin.StatusChanged, Msg: "[check mode] would extract local archive"}, writes, nil
 	}
-	if err := os.MkdirAll(dest, 0700); err != nil {
-		return failed, err
+	if destInfo == nil {
+		if err := os.MkdirAll(dest, 0700); err != nil {
+			return failed, writes, err
+		}
+		writes.Merge(plugin.WriteOutcome{Applied: true})
 	}
 	root, err := os.OpenRoot(dest)
 	if err != nil {
-		return failed, err
+		return failed, writes, err
 	}
 	defer root.Close()
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
-			return failed, err
+			return failed, writes, err
 		}
 		if entry.mode.IsDir() {
-			if err := root.MkdirAll(entry.name, 0700); err != nil {
-				return failed, err
+			if err := ensureRootDir(root, entry.name, &writes); err != nil {
+				return failed, writes, err
 			}
 			continue
 		}
 		parent := filepath.Dir(entry.name)
-		if err := root.MkdirAll(parent, 0700); err != nil {
-			return failed, err
+		if err := ensureRootDir(root, parent, &writes); err != nil {
+			return failed, writes, err
 		}
 		if err := writeRootFile(root, parent, entry); err != nil {
-			return failed, err
+			return failed, writes, err
 		}
+		writes.Merge(plugin.WriteOutcome{Applied: true})
 	}
-	return plugin.Result{Status: plugin.StatusChanged, Msg: "Extracted local archive"}, nil
+	return plugin.Result{Status: plugin.StatusChanged, Msg: "Extracted local archive"}, writes, nil
+}
+
+// ensureRootDir 逐级创建目标目录，每新建一级即累计 Applied 证据。
+func ensureRootDir(root *os.Root, dir string, writes *plugin.WriteOutcome) error {
+	if dir == "" || dir == "." {
+		return nil
+	}
+	current := ""
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := root.Lstat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("archive destination parent %q must be a directory", current)
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := root.Mkdir(current, 0700); err != nil {
+			return err
+		}
+		writes.Merge(plugin.WriteOutcome{Applied: true})
+	}
+	return nil
 }
 
 func readLocalArchive(ctx context.Context, source string, body []byte, limit int64) ([]archiveEntry, error) {
