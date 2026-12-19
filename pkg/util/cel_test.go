@@ -147,14 +147,6 @@ func TestCELExpressionEngine(t *testing.T) {
 			env:       map[string]interface{}{"x": 3, "y": 4},
 			expected:  true,
 		},
-		// String contains - CEL in operator requires special config
-		// This test is skipped as it requires cel.StringType and additional env setup
-		// {
-		// 	name:      "String contains",
-		// 	condition: `"test" in vars.name`,
-		// 	env:       map[string]interface{}{"name": "testing"},
-		// 	expected:  true,
-		// },
 		// Empty condition
 		{
 			name:      "Empty condition returns true",
@@ -278,8 +270,8 @@ func TestCELProgramCache_Concurrency(t *testing.T) {
 func BenchmarkEvaluateCondition_Cached(b *testing.B) {
 	ClearCELCache()
 	env := map[string]interface{}{
-		"status": 200,
-		"env":    "production",
+		"status":  200,
+		"env":     "production",
 		"retries": 3,
 	}
 	condition := "status == 200 && env == 'production' && retries < 5"
@@ -290,5 +282,45 @@ func BenchmarkEvaluateCondition_Cached(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_, _ = EvaluateCondition(condition, env)
+	}
+}
+
+func TestCELMembershipAndLiterals(t *testing.T) {
+	env := map[string]any{
+		"msg":    "error: 'worker' in group",
+		"group":  []string{"worker", "db"},
+		"labels": map[string]any{"worker": true},
+		"result": map[string]any{"stdout": "it's ready"},
+		"quoted": `msg contains "worker"`,
+	}
+	for _, expr := range []string{
+		`msg == "error: 'worker' in group"`,
+		`quoted == 'msg contains "worker"'`,
+		`'worker' in group`,
+		`'worker' in labels`,
+		`'worker' in ['worker', 'db']`,
+		`'it\'s' in result.stdout`,
+		`result.stdout contains "ready" && "error" in msg`,
+		`msg.contains("worker") && 'ready' in result.stdout`,
+		`"worker" in group && !("other" in group)`,
+		`'ready' in result.stdout // msg contains "irrelevant"`,
+	} {
+		if ok, err := EvaluateCondition(expr, env); err != nil || !ok {
+			t.Errorf("%s: %v %v", expr, ok, err)
+		}
+	}
+}
+
+func TestCELNestedFieldPrecedence(t *testing.T) {
+	env := map[string]any{
+		"result":            map[string]any{"data": map[string]any{"ready": true}, "data.ready": false},
+		"result.data":       map[string]any{"ready": false},
+		"result.data.ready": false,
+		"legacy.value":      true,
+	}
+	for range 128 {
+		if ok, err := EvaluateCondition("result.data.ready && legacy.value", env); err != nil || !ok {
+			t.Fatalf("ambiguous condition: %v %v", ok, err)
+		}
 	}
 }

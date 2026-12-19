@@ -14,10 +14,11 @@ import (
 	"github.com/google/cel-go/ext"
 )
 
+const maxCELCacheSize = 5000
+
 var (
 	celCacheMu      sync.RWMutex
-	celProgramCache       = make(map[string]cel.Program)
-	maxCELCacheSize int64 = 5000
+	celProgramCache = make(map[string]cel.Program)
 )
 
 // ClearCELCache clears the compiled CEL program cache.
@@ -35,63 +36,51 @@ func GetCELCacheSize() int64 {
 	return size
 }
 
-// transformInOperator converts Ansible-style 'x in y' and 'y contains x' expressions to CEL-compatible form.
-// Handles both string contains:
-//   - "'substr' in var" -> "var.indexOf('substr') >= 0"
-//   - 'var contains "substr"' -> "var.indexOf('substr') >= 0"
-//   - "var contains 'substr'" -> "var.indexOf('substr') >= 0"
-//
-// and list membership: "x in [a, b, c]" -> handled separately
-func transformInOperator(condition string) string {
-	// First handle 'x' in var form (single quotes)
-	re1 := regexp.MustCompile(`'([^']+)' in ([a-zA-Z_][a-zA-Z0-9_.]*)`)
-	condition = re1.ReplaceAllStringFunc(condition, func(match string) string {
-		parts := re1.FindStringSubmatch(match)
-		if len(parts) == 3 {
-			substr := parts[1]
-			varName := parts[2]
-			return fmt.Sprintf("%s.indexOf('%s') >= 0", varName, substr)
-		}
-		return match
-	})
+// Match whole literals and line comments, even when they contain text that
+// looks like an operator. Dotted paths are the only supported shorthand RHS.
+const (
+	celPath   = `[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*`
+	celQuoted = `(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")`
+)
 
-	// Handle "x" in var form (double quotes)
-	re2 := regexp.MustCompile(`"([^"]+)" in ([a-zA-Z_][a-zA-Z0-9_.]*)`)
-	condition = re2.ReplaceAllStringFunc(condition, func(match string) string {
-		parts := re2.FindStringSubmatch(match)
-		if len(parts) == 3 {
-			substr := parts[1]
-			varName := parts[2]
-			return fmt.Sprintf("%s.indexOf(\"%s\") >= 0", varName, substr)
-		}
-		return match
-	})
+var celMembership = regexp.MustCompile(
+	`//[^\n]*|(?s:""".*?"""|'''.*?''')|[bBrR]+` + celQuoted +
+		`|(` + celQuoted + `)\s+in\s+(` + celPath + `)` +
+		`|(` + celPath + `)\s+contains\s+(` + celQuoted + `)` +
+		`|` + celQuoted)
 
-	// Handle var contains 'x' form (single quotes)
-	re3 := regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_.]*)\s+contains\s+'([^']+)'`)
-	condition = re3.ReplaceAllStringFunc(condition, func(match string) string {
-		parts := re3.FindStringSubmatch(match)
-		if len(parts) == 3 {
-			varName := parts[1]
-			substr := parts[2]
-			return fmt.Sprintf("%s.indexOf('%s') >= 0", varName, substr)
+func transformInOperator(condition string, env map[string]any) string {
+	if !strings.Contains(condition, "in") || !strings.ContainsAny(condition, "'\"") {
+		return condition
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range celMembership.FindAllStringSubmatchIndex(condition, -1) {
+		var receiver, literal string
+		switch {
+		case m[2] >= 0:
+			literal, receiver = condition[m[2]:m[3]], condition[m[4]:m[5]]
+			// Preserve native CEL membership in maps and lists.
+			if _, ok := env[receiver].(string); !ok {
+				continue
+			}
+		case m[6] >= 0:
+			receiver, literal = condition[m[6]:m[7]], condition[m[8]:m[9]]
+		default:
+			continue
 		}
-		return match
-	})
-
-	// Handle var contains "x" form (double quotes)
-	re4 := regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_.]*)\s+contains\s+"([^"]+)"`)
-	condition = re4.ReplaceAllStringFunc(condition, func(match string) string {
-		parts := re4.FindStringSubmatch(match)
-		if len(parts) == 3 {
-			varName := parts[1]
-			substr := parts[2]
-			return fmt.Sprintf("%s.indexOf(\"%s\") >= 0", varName, substr)
-		}
-		return match
-	})
-
-	return condition
+		b.WriteString(condition[last:m[0]])
+		b.WriteString(receiver)
+		b.WriteString(".contains(")
+		b.WriteString(literal)
+		b.WriteByte(')')
+		last = m[1]
+	}
+	if last == 0 {
+		return condition
+	}
+	b.WriteString(condition[last:])
+	return b.String()
 }
 
 func writeLengthPrefixed(b *strings.Builder, s string) {
@@ -102,6 +91,7 @@ func writeLengthPrefixed(b *strings.Builder, s string) {
 
 func buildCacheKey(transformedCondition string, flatEnv map[string]interface{}) string {
 	var b strings.Builder
+	b.Grow(len(transformedCondition) + 16*len(flatEnv) + 8)
 	writeLengthPrefixed(&b, transformedCondition)
 	if len(flatEnv) == 0 {
 		return b.String()
@@ -127,11 +117,11 @@ func buildCacheKey(transformedCondition string, flatEnv map[string]interface{}) 
 func getOrCreateProgram(transformedCondition string, originalCondition string, flatEnv map[string]interface{}) (cel.Program, error) {
 	cacheKey := buildCacheKey(transformedCondition, flatEnv)
 	celCacheMu.RLock()
-	if val, ok := celProgramCache[cacheKey]; ok {
-		celCacheMu.RUnlock()
-		return val, nil
-	}
+	cached, ok := celProgramCache[cacheKey]
 	celCacheMu.RUnlock()
+	if ok {
+		return cached, nil
+	}
 
 	envOpts := make([]cel.EnvOption, 0, len(flatEnv)+1)
 	envOpts = append(envOpts, ext.Strings())
@@ -157,15 +147,13 @@ func getOrCreateProgram(transformedCondition string, originalCondition string, f
 	}
 
 	celCacheMu.Lock()
+	defer celCacheMu.Unlock()
 	if existing, ok := celProgramCache[cacheKey]; ok {
-		celCacheMu.Unlock()
 		return existing, nil
 	}
-	if int64(len(celProgramCache)) < maxCELCacheSize {
+	if len(celProgramCache) < maxCELCacheSize {
 		celProgramCache[cacheKey] = program
 	}
-	celCacheMu.Unlock()
-
 	return program, nil
 }
 
@@ -177,12 +165,10 @@ func EvaluateCondition(condition string, env map[string]interface{}) (bool, erro
 		return true, nil
 	}
 
-	// Transform Ansible-style 'in' operator to CEL-compatible indexOf
-	transformedCondition := transformInOperator(condition)
-
 	// Flatten the environment first - this converts nested maps to dot-notation keys
 	// e.g., {"deploy_verify": {"exists": true}} becomes {"deploy_verify.exists": true}
 	flatEnv := flattenVars(env)
+	transformedCondition := transformInOperator(condition, flatEnv)
 
 	program, err := getOrCreateProgram(transformedCondition, condition, flatEnv)
 	if err != nil {
@@ -225,24 +211,20 @@ func getCelType(v interface{}) *cel.Type {
 // flattenVars converts a nested map to a flat map where nested values
 // are accessible via dot notation (e.g., "result.stdout")
 func flattenVars(env map[string]interface{}) map[string]interface{} {
-	result := make(map[string]interface{})
+	result := make(map[string]interface{}, len(env))
 
 	var flattenMap func(prefix string, m map[string]interface{})
 	flattenMap = func(prefix string, m map[string]interface{}) {
-		for k, v := range m {
+		put := func(k string, v any) {
 			key := k
 			if prefix != "" {
 				key = prefix + "." + k
 			}
-			if v == nil {
-				continue
+			if _, exists := result[key]; exists || v == nil {
+				return
 			}
 			switch val := v.(type) {
-			case bool, int, int64, float64, string:
-				result[key] = val
-			case []interface{}:
-				result[key] = val
-			case []string:
+			case bool, int, int64, float64, string, []interface{}, []string:
 				result[key] = val
 			case map[string]interface{}:
 				result[key] = val
@@ -251,8 +233,22 @@ func flattenVars(env map[string]interface{}) map[string]interface{} {
 				result[key] = fmt.Sprintf("%v", val)
 			}
 		}
+		// Resolve nested fields ahead of literal dotted aliases. For example
+		// result.data.ready must agree with the structured register even when
+		// a variable named "result.data.ready" also exists.
+		var dotted []string
+		for k, v := range m {
+			if strings.Contains(k, ".") {
+				dotted = append(dotted, k)
+				continue
+			}
+			put(k, v)
+		}
+		sort.Strings(dotted)
+		for _, k := range dotted {
+			put(k, m[k])
+		}
 	}
-
 	flattenMap("", env)
 	return result
 }
