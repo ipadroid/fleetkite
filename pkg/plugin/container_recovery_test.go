@@ -59,7 +59,7 @@ func TestContainerReplacementRecovery(t *testing.T) {
 						}
 						missing := "Error: No such container: " + ref
 						if engine == "podman" {
-							missing = "Error: no such container " + ref
+							missing = "Error: no such container \"" + ref + "\""
 						}
 						return mockExecResult{stderr: missing, exitCode: 1}, false
 					case strings.Contains(cmd, "json .State"):

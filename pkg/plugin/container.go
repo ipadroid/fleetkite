@@ -225,7 +225,8 @@ func containerInspectMissing(binary, name, stderr string, err error) bool {
 	case "podman":
 		detail := fmt.Sprintf("no container with name or ID %q found: no such container", name)
 		return (exitErr.ExitStatus() == 125 || exitErr.ExitStatus() == 1) &&
-			(message == "Error: no such container "+name || message == "Error: "+detail ||
+			(message == "Error: no such container "+name || message == fmt.Sprintf("Error: no such container %q", name) ||
+				message == "Error: "+detail ||
 				message == "Error: no such container "+name+": "+detail)
 	}
 	return false
