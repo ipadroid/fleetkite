@@ -209,31 +209,92 @@ func (l *Logger) CreateSubLogger(fields map[string]string) *Logger {
 }
 
 type secretValues struct {
-	mu          sync.RWMutex
-	values      []string
-	inheritable map[string]bool // false for values reported by child scopes
-	parent      *secretValues
+	mu             sync.RWMutex
+	values         []string
+	inheritable    map[string]bool // false for values reported by child scopes
+	childCount     map[string]int  // number of active direct children reporting each value
+	reported       map[string]bool // values this scope has reported to parent
+	parent         *secretValues
+	activeChildren int  // number of active direct child scopes not yet detached
+	scoped         bool // true for scopes created via WithSecretScope
+	released       bool // true after ReleaseSecretScope is called on this scope
+	detached       bool // true after this scope detached from its parent
 }
 
 func (l *Logger) AddSecrets(values ...string) {
-	if len(values) == 0 {
+	if l == nil || l.secrets == nil || len(values) == 0 {
 		return
 	}
-	for scope := l.secrets; scope != nil; scope = scope.parent {
-		scope.add(scope == l.secrets, values)
+	filtered := make([]string, 0, len(values))
+	for _, value := range values {
+		if value != "" {
+			filtered = append(filtered, value)
+		}
+	}
+	if len(filtered) == 0 {
+		return
+	}
+	l.secrets.addFrom(true, filtered)
+}
+
+func (s *secretValues) addFrom(local bool, values []string) {
+	var locked []*secretValues
+	defer func() {
+		for i := len(locked) - 1; i >= 0; i-- {
+			locked[i].mu.Unlock()
+		}
+	}()
+
+	cur := s
+	isLocal := local
+	pending := values
+	for cur != nil && len(pending) > 0 {
+		cur.mu.Lock()
+		locked = append(locked, cur)
+
+		cur.addLocked(isLocal, pending)
+
+		// 已释放的子作用域只保留自身脱敏，不再向父级回传新增值。
+		if isLocal && cur.released {
+			return
+		}
+		if cur.parent == nil {
+			return
+		}
+
+		var toReport []string
+		for _, value := range pending {
+			if cur.reported == nil {
+				cur.reported = make(map[string]bool)
+			}
+			if !cur.reported[value] {
+				cur.reported[value] = true
+				toReport = append(toReport, value)
+			}
+		}
+		if len(toReport) == 0 {
+			return
+		}
+		pending = toReport
+		cur = cur.parent
+		isLocal = false
 	}
 }
 
-func (s *secretValues) add(local bool, values []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *secretValues) addLocked(local bool, values []string) {
 	if s.inheritable == nil {
 		s.inheritable = make(map[string]bool)
+	}
+	if !local && s.childCount == nil {
+		s.childCount = make(map[string]int)
 	}
 	before := len(s.values)
 	for _, value := range values {
 		if value == "" {
 			continue
+		}
+		if !local {
+			s.childCount[value]++
 		}
 		if inherited, exists := s.inheritable[value]; exists {
 			if local && !inherited {
@@ -246,6 +307,105 @@ func (s *secretValues) add(local bool, values []string) {
 	}
 	if len(s.values) != before {
 		sort.Slice(s.values, func(i, j int) bool { return len(s.values[i]) > len(s.values[j]) })
+	}
+}
+
+func (s *secretValues) decrementChildLocked(value string) bool {
+	if count := s.childCount[value]; count <= 1 {
+		delete(s.childCount, value)
+	} else {
+		s.childCount[value] = count - 1
+	}
+	if !s.inheritable[value] && s.childCount[value] == 0 {
+		s.removeValueLocked(value)
+		if s.reported[value] {
+			delete(s.reported, value)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *secretValues) removeValueLocked(value string) {
+	delete(s.inheritable, value)
+	for i, existing := range s.values {
+		if existing == value {
+			s.values = append(s.values[:i], s.values[i+1:]...)
+			return
+		}
+	}
+}
+
+// ReleaseSecretScope releases sensitive values contributed solely by this
+// child scope from its ancestors. The child retains its own redaction list,
+// and values added after release are no longer propagated upward. Calling it
+// on a root logger or multiple times is a safe no-op. If nested child scopes
+// are still active, parent protection is retained until they are released.
+func (l *Logger) ReleaseSecretScope() {
+	if l == nil || l.secrets == nil {
+		return
+	}
+	var locked []*secretValues
+	defer func() {
+		for i := len(locked) - 1; i >= 0; i-- {
+			locked[i].mu.Unlock()
+		}
+	}()
+
+	cur := l.secrets
+	cur.mu.Lock()
+	locked = append(locked, cur)
+
+	if !cur.scoped || cur.released {
+		return
+	}
+	cur.released = true
+	if cur.activeChildren > 0 || cur.detached || cur.parent == nil {
+		return
+	}
+
+	var dropped []string
+	for {
+		parent := cur.parent
+		if parent == nil {
+			break
+		}
+
+		detach := cur.released && cur.activeChildren == 0 && !cur.detached
+		var toRelease map[string]bool
+		if detach {
+			cur.detached = true
+			cur.parent = nil
+			toRelease = cur.reported
+			cur.reported = nil
+		}
+
+		if !detach && len(dropped) == 0 {
+			break
+		}
+
+		parent.mu.Lock()
+		locked = append(locked, parent)
+
+		var nextDropped []string
+		if detach {
+			if parent.activeChildren > 0 {
+				parent.activeChildren--
+			}
+			for value := range toRelease {
+				if parent.decrementChildLocked(value) {
+					nextDropped = append(nextDropped, value)
+				}
+			}
+		}
+		for _, value := range dropped {
+			if parent.decrementChildLocked(value) {
+				nextDropped = append(nextDropped, value)
+			}
+		}
+
+		dropped = nextDropped
+		cur = parent
 	}
 }
 
@@ -265,19 +425,23 @@ func (l *Logger) Redact(text string) string {
 // secrets. The parent also masks values discovered by its children, but those
 // values never become defaults for another runner sharing the same logger.
 func (l *Logger) WithSecretScope() *Logger {
-	child := &Logger{logger: l.logger, secrets: &secretValues{parent: l.secrets}}
+	childSecrets := &secretValues{
+		parent:      l.secrets,
+		scoped:      l.secrets != nil,
+		inheritable: make(map[string]bool),
+	}
 	if l.secrets != nil {
-		l.secrets.mu.RLock()
-		defer l.secrets.mu.RUnlock()
-		child.secrets.inheritable = make(map[string]bool)
+		l.secrets.mu.Lock()
+		l.secrets.activeChildren++
 		for _, v := range l.secrets.values {
 			if l.secrets.inheritable[v] {
-				child.secrets.inheritable[v] = true
-				child.secrets.values = append(child.secrets.values, v)
+				childSecrets.inheritable[v] = true
+				childSecrets.values = append(childSecrets.values, v)
 			}
 		}
+		l.secrets.mu.Unlock()
 	}
-	return child
+	return &Logger{logger: l.logger, secrets: childSecrets}
 }
 
 // WithoutOutput preserves the redaction registry for values used by later tasks.
