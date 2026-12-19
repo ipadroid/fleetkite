@@ -249,6 +249,10 @@ roles/nginx_proxy/
 
 **开发版参数错误与重试**　内置插件在调用前校验渲染后的参数。校验失败、本地源路径无法解析、外置插件参数模板或参数结构校验失败时，当前任务立即报错。即使设置了 `until`，也不会等待下一轮。此时插件还没有执行，`failed_when` 和 `ignore_errors` 无法覆盖该错误。运行中的临时故障仍按原有重试和写入规则处理。
 
+**开发版迁移提示**　给 `file.mode` 加引号（如 `"0644"`），给 `stat.follow` 传布尔值。`assert.that` 必须是非空白表达式或由这类表达式组成的非空列表。
+
+`wait_for` 指定端口时使用 1 到 65535。仅指定 `host` 时省略 `port`，程序依次探测 22、80、443，任一端口可达即停止探测。`timeout: 0` 只检查一轮。`expect.timeout` 必须为正整数秒，`responses` 的值必须是字符串。提示符渲染后若重复或正则无效，命令不会发出。交互命令发出后，遇到错误或 `until` 未满足时不会自动重发。
+
 - `get_url` 和 `git` 的 `force` 需要合法布尔值。`get_url.args.timeout` 使用正整数秒或纯数字字符串，例如 `30` 或 `"30"`。请求头使用字符串映射或单行 `"Key: Value"`。
 - `user.groups`、`transfer_file.exclude` 和 `template.delimiters` 必须是字符串列表。省略 `groups` 保留现有附加组，显式传入 `[]` 会清空附加组。`exclude` 和 `compression: gzip` 仅适用于递归上传。权限模式应写成 `mode: "0644"`。
 

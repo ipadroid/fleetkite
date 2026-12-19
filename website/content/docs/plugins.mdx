@@ -30,7 +30,7 @@ FleetKite 内置 **27 个插件** 与 **3 个编排指令**（与 `fleetkite plu
 | `unarchive` | 归档解压 | 支持 | — | 支持 | 支持 | `src`, `dest` |
 | `get_url` | 远端下载 | 支持 | — | 支持 | 支持 | `url`, `dest` |
 | `http` | HTTP 请求 | 仅放行只读方法 | — | 支持 | — | `status_code`（可选 `json`, `content`） |
-| `wait_for` | 端口 / 文件等待 | 支持（只读） | — | 支持（仅文件） | — | `status`, `msg` |
+| `wait_for` | 端口 / 文件等待 | 支持（只读） | — | 支持（文件和 TCP） | — | `status`, `msg` |
 | `user` | Linux 用户 | 跳过 | — | 仅 SSH | 支持 | `stdout` |
 | `cron` | 计划任务 | 支持 | — | 仅 SSH | 支持 | `status`, `msg` |
 | `apt` | Debian 软件包 | 支持 | — | 仅 SSH | 支持 | `status`, `msg` |
@@ -200,13 +200,15 @@ FleetKite 内置 **27 个插件** 与 **3 个编排指令**（与 `fleetkite plu
 
 `--check` 跳过；仅 SSH；支持 `become`；强烈建议涉密任务开启 `no_log: true`。
 
+开发版要求 `timeout` 为正整数秒，`responses` 的值为字符串。提示符渲染后若重复或正则无效，命令不会发出。交互命令发出后，执行出错或 `until` 未满足时不会自动重发。请先核实目标状态。
+
 **参数**：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `command` | string | 是 | — | Remote command. |
-| `responses` | object | 是 | — | Map prompt patterns to responses. |
-| `timeout` | integer |  | `30` | Timeout in seconds. |
+| `responses` | object | 是 | — | Map regular expressions to string responses. |
+| `timeout` | integer or string |  | `30` | Positive timeout in seconds, also accepted as decimal text. |
 | `end_prompt` | string |  | — | Completion prompt pattern. |
 | `chdir` | string |  | — | Remote working directory. |
 | `output_var` | string |  | — | Variable to receive output. |
@@ -309,6 +311,8 @@ _无参数。_
 
 支持 `--check` 与 `connection: local`。
 
+开发版要求 `that` 为非空白表达式字符串，或由这类字符串组成的非空列表。请给布尔字面量表达式加引号，如 `that: 'true'`。
+
 **参数**：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
@@ -365,7 +369,7 @@ _无参数。_
 
 支持 `--check`；支持 `connection: local`（本机仅支持 `file` / `directory` / `touch` / `absent` 及 `mode`，不支持 `owner` / `group`）；远程操作支持 `become` 提权；`state: absent` 删除保护 `/etc` 等高危根目录（但仍可递归删除常规非空子目录，**请核对路径安全**）。
 
-开发版在远端路径探测异常或属性查询失败时停止当前尝试。变更命令失败或回执丢失时，`until` 不会重复写入。请先核对路径和权限。
+开发版在远端路径探测异常或属性查询失败时停止当前尝试。变更命令失败或回执丢失时，`until` 不会重复写入。请先核对路径和权限。`mode`、`owner` 和 `group` 使用字符串。
 
 **参数**：
 
@@ -402,6 +406,8 @@ _无参数。_
 只读探测文件是否存在、文件类型、大小、权限、属主及 SHA-256 / MD5 哈希。
 
 只读，支持 `--check` 与 `connection: local`。
+
+开发版在访问文件前校验 `follow`、`get_checksum` 和 `get_md5`。请用布尔值，避免传入整数或空值。
 
 **参数**：
 
@@ -664,18 +670,20 @@ _无参数。_
 
 轮询检测 TCP 端口监听状态、文件出现 / 消失或文件内正则出现 / 消失（常用于服务重启后就绪等待）。
 
-只读等待，支持 `--check`；`connection: local` 仅支持 `path` 文件检测（TCP 端口检测需要 SSH 连接用于建隧道）。
+只读等待，支持 `--check`；`connection: local` 支持文件检测和 TCP 探测。SSH 模式的 TCP 探测需要端口转发权限。
+
+开发版只接受 1 到 65535 的端口。仅给出 `host` 时会依次探测 22、80、443，任一可达即停止探测。`timeout: 0` 只检查一轮。文件存在性探测不读取正文，异常回执会报错。
 
 **参数**：
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `host` | string |  | — | Endpoint for TCP checks. Defaults to 127.0.0.1 from the target. |
-| `port` | integer |  | — | TCP port to check. |
+| `port` | integer or string |  | — | TCP port from 1 to 65535. Omit to use the default probes for a host. |
 | `path` | string |  | — | Remote file to check. |
 | `state` | string |  | `started`, `stopped`, `present`, `absent` | Desired state or operation. |
-| `timeout` | integer |  | `300` | Maximum wait in seconds. |
-| `delay` | integer |  | — | Initial delay in seconds. |
+| `timeout` | integer or string |  | `300` | Nonnegative seconds. Zero checks once. |
+| `delay` | integer or string |  | — | Nonnegative initial delay in seconds. |
 | `search_regex` | string |  | — | Required file content pattern. |
 | `exclude_regex` | string |  | — | Forbidden file content pattern. |
 

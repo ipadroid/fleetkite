@@ -30,7 +30,7 @@ The parameter tables on this page are exported by the engine itself, so they can
 | `unarchive` | Archive extraction | Supported | — | Supported | Supported | `src`, `dest` |
 | `get_url` | Remote download | Supported | — | Supported | Supported | `url`, `dest` |
 | `http` | HTTP request | Read-only methods only | — | Supported | — | `status_code` (plus `json`, `content`) |
-| `wait_for` | Port / file wait | Supported (read-only) | — | Supported (files only) | — | `status`, `msg` |
+| `wait_for` | Port / file wait | Supported (read-only) | — | Supported (files and TCP) | — | `status`, `msg` |
 | `user` | Linux account | Skipped | — | SSH only | Supported | `stdout` |
 | `cron` | Scheduled task | Supported | — | SSH only | Supported | `status`, `msg` |
 | `apt` | Debian package | Supported | — | SSH only | Supported | `status`, `msg` |
@@ -188,13 +188,15 @@ Development builds accept only decimal exit codes from 0 to 255 without signs, l
 
 Answer known prompts of an interactive command with regular expressions.
 
+Development builds require a positive timeout in seconds and string values in `responses`. Invalid or duplicate prompt patterns after rendering prevent dispatch. Once sent, the interactive command is never retried on error or an unmet `until` condition. Check the target state before rerunning.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `command` | string | yes | — | Remote command. |
-| `responses` | object | yes | — | Map prompt patterns to responses. |
-| `timeout` | integer |  | `30` | Timeout in seconds. |
+| `responses` | object | yes | — | Map regular expressions to string responses. |
+| `timeout` | integer or string |  | `30` | Positive timeout in seconds, also accepted as decimal text. |
 | `end_prompt` | string |  | — | Completion prompt pattern. |
 | `chdir` | string |  | — | Remote working directory. |
 | `output_var` | string |  | — | Variable to receive output. |
@@ -289,6 +291,8 @@ Print a message, a variable's value, or the whole variable snapshot.
 
 Require one or more CEL expressions to be true.
 
+Development builds require `that` to be a nonblank expression string or a nonempty list of such strings. Quote boolean expressions such as `that: 'true'`.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
@@ -341,7 +345,7 @@ Fail the task with an explicit message.
 
 Manage paths and their permissions.
 
-Development builds stop the current attempt if a remote probe or attribute query fails. If a mutation fails or its reply is lost, `until` stops. Verify the path and permissions before rerunning.
+Development builds stop the current attempt if a remote probe or attribute query fails. If a mutation fails or its reply is lost, `until` stops. Verify the path and permissions before rerunning. Use strings for `mode`, `owner` and `group`.
 
 **Arguments**:
 
@@ -376,6 +380,8 @@ Development builds stop the current attempt if a remote probe or attribute query
 ### `stat`
 
 Read file and directory metadata and checksums.
+
+Development builds check `follow`, `get_checksum` and `get_md5` before accessing files. Use booleans and avoid integers or null.
 
 **Arguments**:
 
@@ -626,16 +632,18 @@ In development builds, `until` stops retrying `POST`, `PUT`, `PATCH` and `DELETE
 
 Wait for a TCP port or a file condition to be met.
 
+Development builds accept ports 1 through 65535. With only `host`, probing stops at the first reachable port among 22, 80 and 443. Set `timeout: 0` to check once. Existence checks skip file contents and reject malformed replies.
+
 **Arguments**:
 
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `host` | string |  | — | Endpoint for TCP checks. Defaults to 127.0.0.1 from the target. |
-| `port` | integer |  | — | TCP port to check. |
+| `port` | integer or string |  | — | TCP port from 1 to 65535. Omit to use the default probes for a host. |
 | `path` | string |  | — | Remote file to check. |
 | `state` | string |  | `started`, `stopped`, `present`, `absent` | Desired state or operation. |
-| `timeout` | integer |  | `300` | Maximum wait in seconds. |
-| `delay` | integer |  | — | Initial delay in seconds. |
+| `timeout` | integer or string |  | `300` | Nonnegative seconds. Zero checks once. |
+| `delay` | integer or string |  | — | Nonnegative initial delay in seconds. |
 | `search_regex` | string |  | — | Required file content pattern. |
 | `exclude_regex` | string |  | — | Forbidden file content pattern. |
 

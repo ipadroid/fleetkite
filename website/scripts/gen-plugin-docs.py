@@ -313,7 +313,7 @@ PROSE = {
     ),
     "wait_for": (
         "轮询检测 TCP 端口监听状态、文件出现 / 消失或文件内正则出现 / 消失（常用于服务重启后就绪等待）。",
-        "只读等待，支持 `--check`；`connection: local` 仅支持 `path` 文件检测（TCP 端口检测需要 SSH 连接用于建隧道）。",
+        "只读等待，支持 `--check`；`connection: local` 支持文件检测和 TCP 探测。SSH 模式的 TCP 探测需要端口转发权限。",
         "`status`、`msg`。",
         """```yaml
 - name: 等待应用端口开放（最多等待 30 秒）
@@ -516,6 +516,22 @@ EN_PURPOSE = {
 
 # Keep development-only guarantees separate from the released CLI's behaviour.
 DEV_NOTES = {
+    "expect": (
+        "开发版要求 `timeout` 为正整数秒，`responses` 的值为字符串。提示符渲染后若重复或正则无效，命令不会发出。交互命令发出后，执行出错或 `until` 未满足时不会自动重发。请先核实目标状态。",
+        "Development builds require a positive timeout in seconds and string values in `responses`. Invalid or duplicate prompt patterns after rendering prevent dispatch. Once sent, the interactive command is never retried on error or an unmet `until` condition. Check the target state before rerunning.",
+    ),
+    "wait_for": (
+        "开发版只接受 1 到 65535 的端口。仅给出 `host` 时会依次探测 22、80、443，任一可达即停止探测。`timeout: 0` 只检查一轮。文件存在性探测不读取正文，异常回执会报错。",
+        "Development builds accept ports 1 through 65535. With only `host`, probing stops at the first reachable port among 22, 80 and 443. Set `timeout: 0` to check once. Existence checks skip file contents and reject malformed replies.",
+    ),
+    "stat": (
+        "开发版在访问文件前校验 `follow`、`get_checksum` 和 `get_md5`。请用布尔值，避免传入整数或空值。",
+        "Development builds check `follow`, `get_checksum` and `get_md5` before accessing files. Use booleans and avoid integers or null.",
+    ),
+    "assert": (
+        "开发版要求 `that` 为非空白表达式字符串，或由这类字符串组成的非空列表。请给布尔字面量表达式加引号，如 `that: 'true'`。",
+        "Development builds require `that` to be a nonblank expression string or a nonempty list of such strings. Quote boolean expressions such as `that: 'true'`.",
+    ),
     "async_status": (
         "开发版只接受 0 到 255 的十进制退出码，不接受符号、前导零或多余行。查询成功后请检查 `rc`，非零表示后台命令失败。",
         "Development builds accept only decimal exit codes from 0 to 255 without signs, leading zeros or extra lines. Check `rc` after a successful query. A nonzero code means the background command failed.",
@@ -573,8 +589,8 @@ DEV_NOTES = {
         "Development builds use `getent` to look up accounts. Lookup errors prevent changes. If a later update fails, `until` stops because earlier updates may have succeeded. Errors omit the failed command and its output. Use an integer from 0 to 4294967295 or its decimal string for `uid`. Omit `groups` to preserve supplementary groups. An empty list clears them.",
     ),
     "file": (
-        "开发版在远端路径探测异常或属性查询失败时停止当前尝试。变更命令失败或回执丢失时，`until` 不会重复写入。请先核对路径和权限。",
-        "Development builds stop the current attempt if a remote probe or attribute query fails. If a mutation fails or its reply is lost, `until` stops. Verify the path and permissions before rerunning.",
+        "开发版在远端路径探测异常或属性查询失败时停止当前尝试。变更命令失败或回执丢失时，`until` 不会重复写入。请先核对路径和权限。`mode`、`owner` 和 `group` 使用字符串。",
+        "Development builds stop the current attempt if a remote probe or attribute query fails. If a mutation fails or its reply is lost, `until` stops. Verify the path and permissions before rerunning. Use strings for `mode`, `owner` and `group`.",
     ),
     "git": (
         "开发版在目录探测异常或无法读取 `origin` 时停止当前尝试。`clone`、`fetch` 或 `checkout` 发出后若发生错误，`until` 会停止重试。即使工作区没有变化，`fetch` 也可能更新远端跟踪引用。省略 `version` 时使用 `HEAD`。`force` 的模板必须解析为有效布尔值，否则执行器会在查询仓库之前报错。",
@@ -630,7 +646,7 @@ OVERVIEW = {
     "unarchive": ("归档解压", "Archive extraction", "支持", "Supported", "—", "—", "支持", "Supported", "支持", "Supported", "`src`, `dest`", "`src`, `dest`"),
     "get_url": ("远端下载", "Remote download", "支持", "Supported", "—", "—", "支持", "Supported", "支持", "Supported", "`url`, `dest`", "`url`, `dest`"),
     "http": ("HTTP 请求", "HTTP request", "仅放行只读方法", "Read-only methods only", "—", "—", "支持", "Supported", "—", "—", "`status_code`（可选 `json`, `content`）", "`status_code` (plus `json`, `content`)"),
-    "wait_for": ("端口 / 文件等待", "Port / file wait", "支持（只读）", "Supported (read-only)", "—", "—", "支持（仅文件）", "Supported (files only)", "—", "—", "`status`, `msg`", "`status`, `msg`"),
+    "wait_for": ("端口 / 文件等待", "Port / file wait", "支持（只读）", "Supported (read-only)", "—", "—", "支持（文件和 TCP）", "Supported (files and TCP)", "—", "—", "`status`, `msg`", "`status`, `msg`"),
     "user": ("Linux 用户", "Linux account", "跳过", "Skipped", "—", "—", "仅 SSH", "SSH only", "支持", "Supported", "`stdout`", "`stdout`"),
     "cron": ("计划任务", "Scheduled task", "支持", "Supported", "—", "—", "仅 SSH", "SSH only", "支持", "Supported", "`status`, `msg`", "`status`, `msg`"),
     "apt": ("Debian 软件包", "Debian package", "支持", "Supported", "—", "—", "仅 SSH", "SSH only", "支持", "Supported", "`status`, `msg`", "`status`, `msg`"),

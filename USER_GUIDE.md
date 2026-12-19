@@ -456,6 +456,10 @@ roles/nginx_proxy/
 
 **开发版参数错误与重试**　内置插件在调用前校验渲染后的参数。校验失败、本地源路径无法解析、外置插件参数模板或参数结构校验失败时，当前任务立即报错。即使设置了 `until`，也不会等待下一轮。此时插件还没有执行，`failed_when` 和 `ignore_errors` 无法覆盖该错误。运行中的临时故障仍按原有重试和写入规则处理。
 
+**开发版迁移提示**　给 `file.mode` 加引号（如 `"0644"`），给 `stat.follow` 传布尔值。`assert.that` 必须是非空白表达式或由这类表达式组成的非空列表。
+
+`wait_for` 指定端口时使用 1 到 65535。仅指定 `host` 时省略 `port`，程序依次探测 22、80、443，任一端口可达即停止探测。`timeout: 0` 只检查一轮。`expect.timeout` 必须为正整数秒，`responses` 的值必须是字符串。提示符渲染后若重复或正则无效，命令不会发出。交互命令发出后，遇到错误或 `until` 未满足时不会自动重发。
+
 - `get_url` 和 `git` 的 `force` 需要合法布尔值。`get_url.args.timeout` 使用正整数秒或纯数字字符串，例如 `30` 或 `"30"`。请求头使用字符串映射或单行 `"Key: Value"`。
 - `user.groups`、`transfer_file.exclude` 和 `template.delimiters` 必须是字符串列表。省略 `groups` 保留现有附加组，显式传入 `[]` 会清空附加组。`exclude` 和 `compression: gzip` 仅适用于递归上传。权限模式应写成 `mode: "0644"`。
 
@@ -723,7 +727,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 | `unarchive` | 归档解压 | 支持 | — | 支持 | 支持 | `src`, `dest` |
 | `get_url` | 远端下载 | 支持 | — | 支持 | 支持 | `url`, `dest` |
 | `http` | HTTP 请求 | 仅放行只读方法 | — | 支持 | — | `status_code`, (`json`), (`content`) |
-| `wait_for` | 端口/文件等待 | 支持（只读） | — | 支持（仅文件） | — | `status`, `msg` |
+| `wait_for` | 端口/文件等待 | 支持（只读） | — | 支持（文件和 TCP） | — | `status`, `msg` |
 | `user` | Linux 用户 | 跳过 | — | 仅 SSH | 支持 | (`stdout`) |
 | `cron` | 计划任务 | 支持 | — | 仅 SSH | 支持 | `status`, `msg` |
 | `apt` | Debian 软件包 | 支持 | — | 仅 SSH | 支持 | `status`, `msg` |
@@ -867,7 +871,7 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 - **输入参数**：
   - `command`（`string`，**必填**）：要运行的命令。
   - `responses`（`object`，**必填**）：`提示正则 -> 回复内容` 字典，均支持安全模板渲染。
-  - `timeout`（`integer`，可选，默认 `30`）：总超时秒数。
+  - `timeout`（整数或十进制字符串，可选，默认 `30`）：正整数秒。
   - `end_prompt`（`string`，可选，默认 `#|\$|\%|\>`）：识别命令结束回归 Shell 提示符的正则。
   - `chdir`（`string`，可选）：执行前先切换到的远程工作目录。
   - `output_var`（`string`，可选）：除 `register` 外，额外将交互全部输出直接写入该变量名。
@@ -1205,14 +1209,14 @@ FleetKite 当前内置 **27 个插件** 与 **3 个编排指令**（与 `fleetki
 
 #### 20. `wait_for` — 等待 TCP 端口就绪/关闭或文件条件满足
 - **用途**：轮询检测 TCP 端口监听状态、文件出现/消失或文件内正则出现/消失（常用于服务重启后就绪等待）。
-- **特性**：只读等待，支持 `--check`；`connection: local` 仅支持 `path` 文件检测（TCP 端口检测需要 SSH 连接用于建隧道）。
+- **特性**：只读等待，支持 `--check`；`connection: local` 支持文件检测和 TCP 探测。SSH 模式的 TCP 探测需要端口转发权限。
 - **输入参数**：
   - `host`（`string`，可选，默认 `"127.0.0.1"`）：TCP 检测目标主机（相对于受控机连接视角）。
-  - `port`（`integer`，可选）：要检测的 TCP 端口号（`port` 与 `path` 按需选一）。
+  - `port`（整数或十进制字符串，可选）：要检测的 TCP 端口号，范围为 1 到 65535。`port` 与 `path` 按需选一。
   - `path`（`string`，可选）：目标主机文件路径（与 `port` 二选一）。
   - `state`（`string`，可选，默认 `"started"`）：TCP 支持 `"started"` / `"stopped"`；文件支持 `"present"` / `"absent"`（对文件写法也兼容 `"started"` 表存在）。
-  - `timeout`（`integer`，可选，默认 `300`）：最大等待秒数。
-  - `delay`（`integer`，可选，默认 `0`）：开始探测前的初始静默等待秒数。
+  - `timeout`（整数或十进制字符串，可选，默认 `300`）：非负秒数，0 表示只检查一轮。
+  - `delay`（整数或十进制字符串，可选，默认 `0`）：开始探测前的非负等待秒数。
   - `search_regex`（`string`，可选）：配合 `path` 使用，等待文件内容匹配该正则。
   - `exclude_regex`（`string`，可选）：配合 `path` 使用，等待文件内容不再匹配该正则。
 - **`register` 输出字段**：`status`、`msg`。

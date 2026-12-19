@@ -512,6 +512,10 @@ Each entry in a task or handler list must be an object. Use a list of strings fo
 
 **Argument errors and retries in development builds.** The executor checks rendered arguments before calling a built-in plugin. A failed check, an unresolved local source path, or an external plugin argument template or schema error stops the task immediately, even with `until`. The plugin has no result for `failed_when` or `ignore_errors` to override. Transient runtime failures still follow the existing retry and write rules.
 
+**Migrating to development builds.** Quote `file.mode` (for example, `"0644"`) and use a boolean for `stat.follow`. Supply a nonblank expression or a nonempty list of nonblank expressions for `assert.that`.
+
+Use ports 1 through 65535 for `wait_for`. To probe a host without a specific port, omit `port`. The first reachable port among 22, 80 and 443 counts as a match. Set `timeout: 0` to check once. For `expect`, use a positive timeout in seconds and string values in `responses`. Invalid or duplicate prompt patterns after rendering prevent dispatch. Once the interactive command has been sent, an error or unmet `until` condition stops retries.
+
 - Use valid booleans for `force` in `get_url` and `git`. Set `get_url.args.timeout` to positive whole seconds or a decimal string, such as `30` or `"30"`. Supply headers as a map of strings or one `"Key: Value"` line.
 - Use lists of strings for `user.groups`, `transfer_file.exclude` and `template.delimiters`. Omitting `groups` preserves existing supplementary groups. An explicit `[]` clears them. Only recursive uploads support `exclude` and `compression: gzip`. Quote permission modes, for example `mode: "0644"`.
 
@@ -783,7 +787,7 @@ The parameter tables use the engine’s published schema. Run `fleetkite plugins
 | `unarchive` | Archive extraction | Supported | — | Supported | Supported | `src`, `dest` |
 | `get_url` | Remote download | Supported | — | Supported | Supported | `url`, `dest` |
 | `http` | HTTP request | Read-only methods only | — | Supported | — | `status_code` (plus `json`, `content`) |
-| `wait_for` | Port / file wait | Supported (read-only) | — | Supported (files only) | — | `status`, `msg` |
+| `wait_for` | Port / file wait | Supported (read-only) | — | Supported (files and TCP) | — | `status`, `msg` |
 | `user` | Linux account | Skipped | — | SSH only | Supported | `stdout` |
 | `cron` | Scheduled task | Supported | — | SSH only | Supported | `status`, `msg` |
 | `apt` | Debian package | Supported | — | SSH only | Supported | `status`, `msg` |
@@ -951,8 +955,8 @@ Answer known prompts of an interactive command with regular expressions.
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `command` | string | yes | — | Remote command. |
-| `responses` | object | yes | — | Map prompt patterns to responses. |
-| `timeout` | integer |  | `30` | Timeout in seconds. |
+| `responses` | object | yes | — | Map regular expressions to string responses. |
+| `timeout` | integer or string |  | `30` | Positive timeout in seconds. |
 | `end_prompt` | string |  | — | Completion prompt pattern. |
 | `chdir` | string |  | — | Remote working directory. |
 | `output_var` | string |  | — | Variable to receive output. |
@@ -1377,11 +1381,11 @@ Wait for a TCP port or a file condition to be met.
 | Argument | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `host` | string |  | — | Endpoint for TCP checks. Defaults to 127.0.0.1 from the target. |
-| `port` | integer |  | — | TCP port to check. |
+| `port` | integer or string |  | — | TCP port from 1 to 65535. |
 | `path` | string |  | — | Remote file to check. |
 | `state` | string |  | `started`, `stopped`, `present`, `absent` | Desired state or operation. |
-| `timeout` | integer |  | `300` | Maximum wait in seconds. |
-| `delay` | integer |  | — | Initial delay in seconds. |
+| `timeout` | integer or string |  | `300` | Nonnegative seconds. Zero checks once. |
+| `delay` | integer or string |  | — | Nonnegative initial delay in seconds. |
 | `search_regex` | string |  | — | Required file content pattern. |
 | `exclude_regex` | string |  | — | Forbidden file content pattern. |
 
