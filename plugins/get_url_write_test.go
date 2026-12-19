@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -448,4 +450,234 @@ func TestGetUrlPlugin_WriteOutcome_LocalMode(t *testing.T) {
 			t.Fatalf("expected Applied, got %+v", writes)
 		}
 	})
+}
+
+func TestGetUrlPlugin_OptionValidation(t *testing.T) {
+	p := &GetUrlPlugin{}
+	var none plugin.WriteOutcome
+	base := func(k string, v any) map[string]any {
+		args := map[string]any{
+			"url":  "https://example.com/file.bin",
+			"dest": "/opt/file.bin",
+		}
+		args[k] = v
+		return args
+	}
+
+	without := func(k string) map[string]any {
+		args := map[string]any{
+			"url":  "https://example.com/file.bin",
+			"dest": "/opt/file.bin",
+		}
+		delete(args, k)
+		return args
+	}
+
+	cases := []struct {
+		name      string
+		args      map[string]any
+		wantSub   string
+		forbidden string
+		allowVal  bool
+		isDest    bool
+	}{
+		{"url missing", without("url"), "url", "", false, false},
+		{"url null", base("url", nil), "url", "", false, false},
+		{"url wrong type", base("url", 12345), "url", "12345", false, false},
+		{"url invalid scheme", base("url", "ftp://secret-host/file.bin"), "HTTP(S) URL", "secret-host", false, false},
+		{"url template", base("url", "{{ download_url }}"), "HTTP(S) URL", "download_url", true, false},
+
+		{"dest missing", without("dest"), "dest", "", false, true},
+		{"dest null", base("dest", nil), "dest", "", false, true},
+		{"dest wrong type", base("dest", true), "dest", "true", false, true},
+
+		{"checksum null", base("checksum", nil), "checksum", "", false, false},
+		{"checksum wrong type", base("checksum", 999), "checksum", "999", false, false},
+		{"checksum malformed", base("checksum", "sha256:secret-not-hex"), "checksum", "secret-not-hex", false, false},
+		{"checksum template", base("checksum", "sha256:{{ expected_sum }}"), "checksum", "expected_sum", true, false},
+
+		{"owner null", base("owner", nil), "owner", "", false, false},
+		{"owner wrong type", base("owner", 1001), "owner", "1001", false, false},
+		{"group null", base("group", nil), "group", "", false, false},
+		{"group wrong type", base("group", 1002), "group", "1002", false, false},
+		{"mode null", base("mode", nil), "mode", "", false, false},
+		{"mode wrong type", base("mode", 755), "mode", "755", false, false},
+
+		{"force null", base("force", nil), "force", "", false, false},
+		{"force wrong type", base("force", 222), "force", "222", false, false},
+		{"force invalid string", base("force", "secret-maybe"), "force", "secret-maybe", false, false},
+		{"force template", base("force", "{{ force_download }}"), "force", "force_download", true, false},
+
+		{"timeout null", base("timeout", nil), "timeout", "", false, false},
+		{"timeout wrong type", base("timeout", true), "timeout", "true", false, false},
+		{"timeout zero", base("timeout", 0), "timeout", "", false, false},
+		{"timeout negative", base("timeout", -5), "timeout", "-5", false, false},
+		{"timeout int64 overflow", base("timeout", maxGetURLTimeoutSeconds+1), "timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10), false, false},
+		{"timeout float fractional", base("timeout", 1.5), "timeout", "1.5", false, false},
+		{"timeout float nan", base("timeout", math.NaN()), "timeout", "NaN", false, false},
+		{"timeout float inf", base("timeout", math.Inf(1)), "timeout", "Inf", false, false},
+		{"timeout float overflow", base("timeout", float64(maxGetURLTimeoutSeconds+1)), "timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10), false, false},
+		{"timeout string empty", base("timeout", ""), "timeout", "", false, false},
+		{"timeout string unit", base("timeout", "30s"), "timeout", "30s", false, false},
+		{"timeout string plus", base("timeout", "+30"), "timeout", "+30", false, false},
+		{"timeout string space", base("timeout", " 30"), "timeout", " 30", false, false},
+		{"timeout string decimal", base("timeout", "1.5"), "timeout", "1.5", false, false},
+		{"timeout string zero", base("timeout", "0"), "timeout", "", false, false},
+		{"timeout string overflow", base("timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10)), "timeout", strconv.FormatInt(maxGetURLTimeoutSeconds+1, 10), false, false},
+		{"timeout template", base("timeout", "{{ dl_timeout }}"), "timeout", "dl_timeout", true, false},
+
+		{"headers null", base("headers", nil), "headers", "", false, false},
+		{"headers wrong type", base("headers", 777), "headers", "777", false, false},
+		{"headers slice", base("headers", []string{"X-A: secret-a"}), "headers", "secret-a", false, false},
+		{"headers map null value", base("headers", map[string]any{"Authorization": nil}), "headers", "Authorization", false, false},
+		{"headers map int value", base("headers", map[string]any{"Authorization": 4321}), "headers", "4321", false, false},
+		{"headers map key newline", base("headers", map[string]any{"X-Key\nBad": "val"}), "headers", "X-Key", false, false},
+		{"headers map key cr", base("headers", map[string]any{"X-Key\rBad": "val"}), "headers", "X-Key", false, false},
+		{"headers map value newline", base("headers", map[string]any{"X-Key": "secret\nInjected"}), "headers", "secret", false, false},
+		{"headers map value cr", base("headers", map[string]any{"X-Key": "secret\rInjected"}), "headers", "secret", false, false},
+		{"headers string newline", base("headers", "X-Key: secret\nInjected"), "headers", "secret", false, false},
+		{"headers string cr", base("headers", "X-Key: secret\rInjected"), "headers", "secret", false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			valErr := p.Validate(tc.args)
+			if tc.allowVal {
+				if valErr != nil {
+					t.Fatalf("Validate unexpected error: %v", valErr)
+				}
+			} else {
+				if valErr == nil || !strings.Contains(valErr.Error(), tc.wantSub) {
+					t.Fatalf("Validate err=%v, want substring %q", valErr, tc.wantSub)
+				}
+				if tc.forbidden != "" && strings.Contains(valErr.Error(), tc.forbidden) {
+					t.Fatalf("Validate err leaked value %q: %v", tc.forbidden, valErr)
+				}
+			}
+
+			renErr := p.ValidateRendered(tc.args)
+			if renErr == nil || !strings.Contains(renErr.Error(), tc.wantSub) {
+				t.Fatalf("ValidateRendered err=%v, want substring %q", renErr, tc.wantSub)
+			}
+			if tc.forbidden != "" && strings.Contains(renErr.Error(), tc.forbidden) {
+				t.Fatalf("ValidateRendered err leaked value %q: %v", tc.forbidden, renErr)
+			}
+
+			// 传入 nil 连接，证明参数错误在任何连接、探测与写入前返回。
+			res, w, err := p.ExecuteWithWriteOutcome(t.Context(), nil, tc.args)
+			if res.Status != plugin.StatusFailed || w != none || err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("remote Execute: res=%+v writes=%+v err=%v", res, w, err)
+			}
+			if tc.forbidden != "" && strings.Contains(err.Error(), tc.forbidden) {
+				t.Fatalf("remote Execute err leaked value %q: %v", tc.forbidden, err)
+			}
+
+			// 本地模式同样在任何 I/O 前拒绝。
+			root := t.TempDir()
+			localArgs := make(map[string]any, len(tc.args))
+			for k, v := range tc.args {
+				localArgs[k] = v
+			}
+			if !tc.isDest {
+				localArgs["dest"] = filepath.Join(root, "out.bin")
+			}
+			res, w, err = p.ExecuteWithWriteOutcome(plugin.WithLocalConnection(t.Context(), root), nil, localArgs)
+			if res.Status != plugin.StatusFailed || w != none || err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("local Execute: res=%+v writes=%+v err=%v", res, w, err)
+			}
+			if tc.forbidden != "" && strings.Contains(err.Error(), tc.forbidden) {
+				t.Fatalf("local Execute err leaked value %q: %v", tc.forbidden, err)
+			}
+			if _, statErr := os.Stat(filepath.Join(root, "out.bin")); !os.IsNotExist(statErr) {
+				t.Fatalf("local Execute created dest: %v", statErr)
+			}
+		})
+	}
+
+	// 合法的 force / timeout / headers 格式应通过 Validate 与 ValidateRendered，并在远端命令中正确生效。
+	validTimeouts := []struct {
+		name string
+		val  any
+		want string
+	}{
+		{"int", 12, "12"},
+		{"int64", int64(18), "18"},
+		{"float64 integer", float64(25), "25"},
+		{"decimal string", "45", "45"},
+		{"max boundary", maxGetURLTimeoutSeconds, strconv.FormatInt(maxGetURLTimeoutSeconds, 10)},
+	}
+	for _, tc := range validTimeouts {
+		t.Run("valid timeout "+tc.name, func(t *testing.T) {
+			args := base("timeout", tc.val)
+			if err := p.Validate(args); err != nil {
+				t.Fatalf("Validate(%#v) failed: %v", tc.val, err)
+			}
+			if err := p.ValidateRendered(args); err != nil {
+				t.Fatalf("ValidateRendered(%#v) failed: %v", tc.val, err)
+			}
+			conn, cmds := newMockSSHServer(t, func(cmd string) (string, string, int) {
+				if strings.Contains(cmd, "[ -d") || strings.Contains(cmd, "[ -f") {
+					return "", "", 1
+				}
+				return "", "", 0
+			})
+			res, w, err := p.ExecuteWithWriteOutcome(t.Context(), conn, args)
+			if err != nil || res.Status != plugin.StatusChanged || w != (plugin.WriteOutcome{Applied: true}) {
+				t.Fatalf("Execute(%#v): res=%+v writes=%+v err=%v", tc.val, res, w, err)
+			}
+			found := false
+			for _, c := range *cmds {
+				if strings.Contains(c, "curl -fsSL -m "+tc.want+" ") && strings.Contains(c, "wget -q -T "+tc.want+" ") {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected timeout %s in command, got %v", tc.want, *cmds)
+			}
+		})
+	}
+
+	validHeaders := []struct {
+		name string
+		val  any
+		want string
+	}{
+		{"map", map[string]any{"X-Test": "ok"}, "X-Test: ok"},
+		{"string", "X-Custom: ok", "X-Custom: ok"},
+		{"empty string", "", ""},
+	}
+	for _, tc := range validHeaders {
+		t.Run("valid headers "+tc.name, func(t *testing.T) {
+			args := base("headers", tc.val)
+			if err := p.Validate(args); err != nil {
+				t.Fatalf("Validate(%#v) failed: %v", tc.val, err)
+			}
+			if err := p.ValidateRendered(args); err != nil {
+				t.Fatalf("ValidateRendered(%#v) failed: %v", tc.val, err)
+			}
+			conn, cmds := newMockSSHServer(t, func(cmd string) (string, string, int) {
+				if strings.Contains(cmd, "[ -d") || strings.Contains(cmd, "[ -f") {
+					return "", "", 1
+				}
+				return "", "", 0
+			})
+			res, w, err := p.ExecuteWithWriteOutcome(t.Context(), conn, args)
+			if err != nil || res.Status != plugin.StatusChanged || w != (plugin.WriteOutcome{Applied: true}) {
+				t.Fatalf("Execute(%#v): res=%+v writes=%+v err=%v", tc.val, res, w, err)
+			}
+			if tc.want != "" {
+				found := false
+				for _, c := range *cmds {
+					if strings.Contains(c, tc.want) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected header %q in command, got %v", tc.want, *cmds)
+				}
+			}
+		})
+	}
 }
