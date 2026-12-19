@@ -502,7 +502,10 @@ These fields sit at the root of the task object, **level with `name` / `type` / 
 | `always` | `array<Task>` | Cleanup tasks that always run when leaving the block, whether the block and the rescue succeeded or not |
 | `compensate` | `array<Task>` | Rollback steps attached to an ordinary task; if the play fails later, the registered compensations run in LIFO order |
 
-Use booleans for `no_log`, `become` and `run_once`, and nonnegative integer seconds for `async` and `poll`. Only `shell` accepts a positive `async`. Dynamic task and role includes share a depth limit of 64 and reject cycles in the active call chain. Retries publish cached facts and notifications only after final success. Concurrent delegations to the same target each lease an exclusive SSH connection. The pool can reuse it after release.
+- Use booleans for `no_log`, `become`, `run_once` and `ignore_errors`. An explicit `ignore_errors: false` overrides the parent setting. Inline tasks, dynamic includes and static roles accept a positive duration or positive integer seconds for `timeout`.
+- Use integers for `retries` and `delay`. Nonpositive values use the defaults of 3 attempts and 5 seconds, respectively. The maximum delay is 9,223,372,036 seconds. Use nonnegative integer seconds for `async` and `poll`. Only `shell` accepts a positive `async`.
+- Dynamic task and role includes share a depth limit of 64 and reject cycles in the active call chain. Retries publish cached facts and notifications only after final success. A `run_once` block shares committed facts with participating hosts in its batch. Later uncached assignments to the same variable affect only the current play.
+- The SSH pool counts established connections and pending dials toward `max_pool_size`. Each active lease owns one connection until release. A full pool can evict an idle connection. If every slot is in use, acquisition fails immediately.
 
 #### `run_once` and `serial`
 
