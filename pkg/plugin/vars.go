@@ -3,6 +3,7 @@ package plugin
 import (
 	"crypto/sha256"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -126,26 +127,18 @@ type HostVarsSnapshot interface {
 }
 
 // Keep the binding in vars so overrides, deletion and Preserve work as usual.
-// Once exposed to a plugin, the binding must participate in secret scans.
+// Legacy loaders participate in scans after first use. Immutable snapshots
+// need eager scans only when flagged during construction.
 type deferredHostVars struct {
 	load     func() map[string]any
 	snapshot HostVarsSnapshot
 	loaded   atomic.Bool
 }
 
-func (b *deferredHostVars) resolveAll() map[string]any {
-	b.loaded.Store(true)
-	if b.snapshot != nil {
-		return b.snapshot.All()
-	}
-	return cloneValue(b.load()).(map[string]any)
-}
-
 func (b *deferredHostVars) resolvePath(path []string) (any, bool) {
 	if len(path) == 0 {
-		return b.resolveAll(), true
+		return resolveBinding(b), true
 	}
-	b.loaded.Store(true)
 	if b.snapshot != nil {
 		return b.snapshot.Lookup(path)
 	}
@@ -173,6 +166,10 @@ func (vs *VariableStore) SetHostVarsLoader(load func() map[string]any) {
 // eager 为 true 时标记为已激活，使其始终参与动态脱敏与敏感值扫描，
 // 但单主机与嵌套字段读取仍可避免实例化整个 inventory。
 func (vs *VariableStore) SetHostVarsSnapshot(snapshot HostVarsSnapshot, eager bool) {
+	if snapshot == nil {
+		vs.Delete("hostvars")
+		return
+	}
 	binding := &deferredHostVars{snapshot: snapshot}
 	if eager {
 		binding.loaded.Store(true)
@@ -183,7 +180,7 @@ func (vs *VariableStore) SetHostVarsSnapshot(snapshot HostVarsSnapshot, eager bo
 func resolveBinding(value any) any {
 	if binding, ok := value.(*deferredHostVars); ok {
 		if binding.snapshot != nil {
-			return binding.resolveAll()
+			return binding.snapshot.All()
 		}
 		values := binding.load()
 		if values == nil {
@@ -218,6 +215,8 @@ func cloneValue(value any) any {
 		}
 		return out
 	case []string:
+		return slices.Clone(v)
+	case []byte:
 		return slices.Clone(v)
 	case []map[string]any:
 		if v == nil {
@@ -311,27 +310,14 @@ func (vs *VariableStore) getNested(path string) interface{} {
 		return ""
 	}
 
-	// Get the root variable
-	root := parts[0]
-	if binding, ok := vs.vars[root].(*deferredHostVars); ok {
-		current, found := binding.resolvePath(parts[1:])
-		if !found || current == nil {
-			return ""
-		}
-		if str, ok := current.(string); ok && util.IsVaultValue(str) {
-			pass := util.VaultPassword()
-			if decrypted, err := vs.decryptVault(str, pass); err == nil {
-				return decrypted
-			}
-		}
-		return current
+	root := vs.vars[parts[0]]
+	var current any
+	var found bool
+	if binding, ok := root.(*deferredHostVars); ok {
+		current, found = binding.resolvePath(parts[1:])
+	} else {
+		current, found = traversePath(root, parts[1:])
 	}
-	val := resolveBinding(vs.vars[root])
-	if val == nil {
-		return ""
-	}
-
-	current, found := traversePath(val, parts[1:])
 	if !found || current == nil {
 		return ""
 	}
@@ -486,131 +472,41 @@ func (vs *VariableStore) GetAll() map[string]interface{} {
 // VariablesFor supplies a single template or CEL expression. Both syntaxes
 // require a literal root identifier to address the hostvars binding.
 func (vs *VariableStore) VariablesFor(expression string) map[string]any {
-	if !strings.Contains(expression, "hostvars") {
-		values, _ := vs.ActionVariables(false, false)
-		return values
+	host := ""
+	if strings.Contains(expression, "hostvars") {
+		host = singleTemplateHost(expression)
 	}
-	if host, ok := literalHostVarsTemplateHost(expression); ok {
-		return vs.actionVariablesForHost(host)
-	}
-	values, _ := vs.ActionVariables(true, false)
+	values, _ := vs.actionVariables(strings.Contains(expression, "hostvars"), false, host)
 	return values
 }
 
-// actionVariablesForHost 仅在存在不可变快照时按单主机物化 hostvars，
-// 避免简单单主机字面量模板触发全量 inventory 实例化。
-func (vs *VariableStore) actionVariablesForHost(host string) map[string]any {
-	vs.mu.RLock()
-	defer vs.mu.RUnlock()
-	values := make(map[string]any, len(vs.vars))
-	pass := util.VaultPassword()
-	for key, value := range vs.vars {
-		if binding, ok := value.(*deferredHostVars); ok && binding.snapshot != nil {
-			binding.loaded.Store(true)
-			single := make(map[string]any, 1)
-			if item, found := binding.snapshot.Lookup([]string{host}); found {
-				single[host] = item
-			}
-			values[key] = single
-			continue
-		}
-		value = resolveBinding(value)
-		if str, ok := value.(string); ok && util.IsVaultValue(str) {
-			if decrypted, err := vs.decryptVault(str, pass); err == nil {
-				value = decrypted
-			}
-		}
-		values[key] = value
-	}
-	return values
-}
+// Only restrict the inventory when every reference is a literal path to
+// the same host. Dynamic keys, CEL expressions and mixed references need All.
+var hostTemplate = regexp.MustCompile(`\{\{\s*hostvars\.([a-zA-Z0-9_-]+)(?:\.[a-zA-Z0-9_-]+(?:\[[0-9]+\])?)*\s*(?:\|[^{}]*)?\}\}`)
 
-// literalHostVarsTemplateHost 保守识别仅引用单个字面量主机（hostvars.<host> 或 hostvars.<host>.<field>...）
-// 的 {{ ... }} 模板表达式。任何复杂、歧义或非模板表达式均返回 false，回退到全量快照。
-func literalHostVarsTemplateHost(expr string) (string, bool) {
-	if !strings.Contains(expr, "{{") {
-		return "", false
+func singleTemplateHost(expr string) string {
+	matches := hostTemplate.FindAllStringSubmatch(expr, -1)
+	if len(matches) != strings.Count(expr, "hostvars") {
+		return ""
 	}
-	target := ""
-	rest := expr
-	for len(rest) > 0 {
-		start := strings.Index(rest, "{{")
-		if start < 0 {
-			if strings.Contains(rest, "hostvars") {
-				return "", false
-			}
-			break
+	host := ""
+	for _, match := range matches {
+		if host != "" && host != match[1] {
+			return ""
 		}
-		if strings.Contains(rest[:start], "hostvars") {
-			return "", false
-		}
-		rest = rest[start+2:]
-		end := strings.Index(rest, "}}")
-		if end < 0 {
-			return "", false
-		}
-		body := rest[:end]
-		rest = rest[end+2:]
-
-		idx := strings.Index(body, "hostvars")
-		if idx < 0 {
-			continue
-		}
-		// 仅允许形如 `{{ hostvars.<host>(.<field>)* (| filter)? }}` 的单次主机引用。
-		if strings.Contains(body[idx+len("hostvars"):], "hostvars") {
-			return "", false
-		}
-		trimmed := strings.TrimSpace(body)
-		if pipe := strings.IndexByte(trimmed, '|'); pipe >= 0 {
-			trimmed = strings.TrimSpace(trimmed[:pipe])
-		}
-		if !strings.HasPrefix(trimmed, "hostvars.") {
-			return "", false
-		}
-		path := trimmed[len("hostvars."):]
-		host := path
-		if dot := strings.IndexByte(path, '.'); dot >= 0 {
-			host = path[:dot]
-		}
-		if !isSimpleHostToken(host) {
-			return "", false
-		}
-		// 仅允许后续路径由简单标识符、点号或数组下标组成，避免函数调用或复杂表达式。
-		for _, r := range path {
-			isIdent := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == '[' || r == ']'
-			if !isIdent {
-				return "", false
-			}
-		}
-		if target == "" {
-			target = host
-		} else if target != host {
-			return "", false
-		}
+		host = match[1]
 	}
-	if target == "" {
-		return "", false
-	}
-	return target, true
-}
-
-func isSimpleHostToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		isIdent := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-'
-		if !isIdent {
-			return false
-		}
-	}
-	return true
+	return host
 }
 
 // ActionVariables returns execution values and optionally a separately masked
 // debug view. Literal arguments can omit an untouched, deferred inventory.
 // Explicit hostvars overrides always remain visible, including to secret scans.
 func (vs *VariableStore) ActionVariables(includeHostVars, debug bool) (map[string]any, LoggingVariables) {
+	return vs.actionVariables(includeHostVars, debug, "")
+}
+
+func (vs *VariableStore) actionVariables(includeHostVars, debug bool, host string) (map[string]any, LoggingVariables) {
 	vs.mu.RLock()
 	defer vs.mu.RUnlock()
 	values := make(map[string]any, len(vs.vars))
@@ -620,8 +516,17 @@ func (vs *VariableStore) ActionVariables(includeHostVars, debug bool) (map[strin
 	}
 	pass := util.VaultPassword()
 	for key, value := range vs.vars {
-		if binding, ok := value.(*deferredHostVars); ok && !includeHostVars && !binding.loaded.Load() {
-			continue
+		if binding, ok := value.(*deferredHostVars); ok {
+			if !includeHostVars && !binding.loaded.Load() {
+				continue
+			}
+			if host != "" && binding.snapshot != nil {
+				subset := make(map[string]any, 1)
+				if item, ok := binding.snapshot.Lookup([]string{host}); ok {
+					subset[host] = item
+				}
+				value = subset
+			}
 		}
 		value = resolveBinding(value)
 		if debug {

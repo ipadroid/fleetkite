@@ -30,15 +30,25 @@ type playFacts struct {
 // hostVarsSnapshot 为单个 Play 持有的私有不可变主机变量快照，按 label 和 alias 建立索引。
 // 内部 map/slice 在构造后绝不修改，每次对外返回均执行深拷贝和动态脱敏检查。
 type hostVarsSnapshot struct {
-	runner *TaskRunner
-	index  map[string]map[string]any
+	runner  *TaskRunner
+	index   map[string]int
+	entries []hostVarsEntry
+}
+
+type hostVarsEntry struct {
+	label, alias string
+	values       map[string]any
 }
 
 func (s *hostVarsSnapshot) All() map[string]any {
 	hosts := make(map[string]any, len(s.index))
-	for name, values := range s.index {
-		// 每次返回前重新执行动态脱敏与深拷贝，确保调用方修改无法污染快照或其他读取。
-		hosts[name] = s.runner.safeFacts(values)
+	// Preserve the two names for a host within one detached result.
+	for _, entry := range s.entries {
+		values := s.runner.safeFacts(entry.values)
+		hosts[entry.label] = values
+		if entry.alias != "" {
+			hosts[entry.alias] = values
+		}
 	}
 	return hosts
 }
@@ -47,11 +57,11 @@ func (s *hostVarsSnapshot) Lookup(path []string) (any, bool) {
 	if len(path) == 0 {
 		return s.All(), true
 	}
-	host, ok := s.index[path[0]]
+	pos, ok := s.index[path[0]]
 	if !ok {
 		return nil, false
 	}
-	var current any = host
+	var current any = s.entries[pos].values
 	for _, part := range path[1:] {
 		if strings.HasPrefix(part, "[") && strings.HasSuffix(part, "]") {
 			index, err := strconv.Atoi(strings.Trim(part, "[]"))
@@ -172,8 +182,9 @@ func (tr *TaskRunner) snapshotFacts() playFacts {
 	snapshot := playFacts{
 		own: make(map[string]map[string]any, len(tr.config.Servers)),
 		hostvars: &hostVarsSnapshot{
-			runner: tr,
-			index:  make(map[string]map[string]any, len(tr.config.Servers)*2),
+			runner:  tr,
+			index:   make(map[string]int, len(tr.config.Servers)*2),
+			entries: make([]hostVarsEntry, 0, len(tr.config.Servers)),
 		},
 	}
 	names := make(map[string]int)
@@ -186,9 +197,8 @@ func (tr *TaskRunner) snapshotFacts() playFacts {
 		facts := tr.safeFacts(tr.facts.values[key])
 		snapshot.own[key] = facts
 		host := tr.safeFacts(tr.config.TargetVars(effective))
-		// Local bindings may expose mutable values from own. Keep the shared
-		// snapshot for hostvars independent of those bindings.
-		host["facts"] = tr.safeFacts(facts)
+		// Both local bindings and inventory readers detach facts on access.
+		host["facts"] = facts
 		host["inventory_hostname"] = effective.IP
 		host["port"] = effective.Port
 		label := effective.IP
@@ -198,9 +208,11 @@ func (tr *TaskRunner) snapshotFacts() playFacts {
 		} else {
 			alias = effective.User + "@" + net.JoinHostPort(effective.IP, strconv.Itoa(effective.Port))
 		}
-		snapshot.hostvars.index[label] = host
+		pos := len(snapshot.hostvars.entries)
+		snapshot.hostvars.entries = append(snapshot.hostvars.entries, hostVarsEntry{label, alias, host})
+		snapshot.hostvars.index[label] = pos
 		if alias != "" {
-			snapshot.hostvars.index[alias] = host
+			snapshot.hostvars.index[alias] = pos
 		}
 		// A sensitive inventory name or an "answer" field can make otherwise
 		// safe facts contribute to redaction. Preserve eager scanning in that case.

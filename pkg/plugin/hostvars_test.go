@@ -160,6 +160,9 @@ func TestHostVarsSnapshotLookupAndTemplateFastPath(t *testing.T) {
 			t.Fatalf("template %q unexpected hostvars: %#v", tpl, hv)
 		}
 	}
+	if vars, _ := vs.ActionVariables(false, false); vars["hostvars"] != nil {
+		t.Fatal("unrelated action materialized immutable inventory")
+	}
 	if snap.allCalls.Load() != 0 {
 		t.Fatalf("single-host reads unexpectedly called All %d times", snap.allCalls.Load())
 	}
