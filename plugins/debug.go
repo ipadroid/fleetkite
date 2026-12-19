@@ -89,3 +89,4 @@ func (p *DebugPlugin) Execute(ctx context.Context, conn plugin.ServerConnection,
 }
 
 func (p *DebugPlugin) SupportsCheckMode() bool { return true }
+func (p *DebugPlugin) SupportsLocalMode() bool { return true }

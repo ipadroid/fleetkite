@@ -191,6 +191,7 @@ func (p *StatPlugin) getChecksum(session interface{ CombinedOutput(string) ([]by
 }
 
 func (p *StatPlugin) SupportsCheckMode() bool { return true }
+func (p *StatPlugin) SupportsLocalMode() bool { return true }
 
 func (p *StatPlugin) getRemoteChecksum(conn plugin.ServerConnection, path, algo string) (string, error) {
 	session, err := conn.NewSession()

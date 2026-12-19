@@ -376,3 +376,4 @@ func getBoolFromArgs(args map[string]interface{}, key string, def bool) bool {
 }
 
 func (p *LineInFilePlugin) SupportsCheckMode() bool { return true }
+func (p *LineInFilePlugin) SupportsLocalMode() bool { return true }

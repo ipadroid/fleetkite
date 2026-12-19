@@ -238,3 +238,4 @@ func (p *TemplatePlugin) getFileMode(conn plugin.ServerConnection, remotePath st
 }
 
 func (p *TemplatePlugin) SupportsCheckMode() bool { return true }
+func (p *TemplatePlugin) SupportsLocalMode() bool { return true }

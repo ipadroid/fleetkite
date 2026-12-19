@@ -26,6 +26,7 @@ func init() { plugin.Register(&HTTPPlugin{}) }
 
 func (*HTTPPlugin) Name() string            { return "http" }
 func (*HTTPPlugin) SupportsCheckMode() bool { return true }
+func (*HTTPPlugin) SupportsLocalMode() bool { return true }
 
 type httpOptions struct {
 	url, method, location, format string

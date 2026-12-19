@@ -191,3 +191,4 @@ func waitForDelay(ctx context.Context, delay time.Duration) error {
 	}
 }
 func (p *WaitForPlugin) SupportsCheckMode() bool { return true }
+func (p *WaitForPlugin) SupportsLocalMode() bool { return true }

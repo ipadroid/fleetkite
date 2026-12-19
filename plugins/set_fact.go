@@ -102,3 +102,4 @@ func (p *SetFactPlugin) renderValue(value interface{}, vs *plugin.VariableStore)
 }
 
 func (p *SetFactPlugin) SupportsCheckMode() bool { return true }
+func (p *SetFactPlugin) SupportsLocalMode() bool { return true }

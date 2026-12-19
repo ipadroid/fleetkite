@@ -181,3 +181,5 @@ func shellOutput(out []byte, err error) (plugin.Result, error) {
 		},
 	}, nil
 }
+
+func (p *ShellPlugin) SupportsLocalMode() bool { return true }

@@ -146,3 +146,4 @@ func (p *AssertPlugin) Execute(ctx context.Context, conn plugin.ServerConnection
 }
 
 func (p *AssertPlugin) SupportsCheckMode() bool { return true }
+func (p *AssertPlugin) SupportsLocalMode() bool { return true }

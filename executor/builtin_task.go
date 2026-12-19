@@ -9,14 +9,6 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
-func localPluginSupported(name string) bool {
-	switch name {
-	case "setup", "shell", "assert", "debug", "fail", "set_fact", "http", "file", "stat", "template", "lineinfile", "wait_for", "get_url", "unarchive":
-		return true
-	}
-	return false
-}
-
 func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.SSHClient, server config.Server, task config.Task, vs *plugin.VariableStore) actionExecution {
 	p, ok := plugin.GetPlugin(task.Type)
 	if !ok {
@@ -40,7 +32,7 @@ func (tr *TaskRunner) executeBuiltinPlugin(ctx context.Context, sshClient *util.
 		if plugin.GetBecomeConfigFromArgs(renderedArgs).Enabled {
 			return actionExecution{engineError: fmt.Errorf("connection: local does not support become; set become: false for this task")}
 		}
-		if !localPluginSupported(task.Type) {
+		if !plugin.SupportsLocalMode(p) {
 			return actionExecution{engineError: fmt.Errorf("%s requires connection: ssh", task.Type)}
 		}
 		call.local = &plugin.LocalConnection{Directory: base}

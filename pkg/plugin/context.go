@@ -111,3 +111,13 @@ func SupportsCheckMode(p Plugin) bool {
 	capability, ok := p.(CheckModePlugin)
 	return ok && capability.SupportsCheckMode()
 }
+
+// LocalModePlugin 显式声明插件支持在 connection: local 下执行。
+// 未实现或返回 false 的插件默认被执行器拒绝。
+type LocalModePlugin interface{ SupportsLocalMode() bool }
+
+// SupportsLocalMode 返回插件是否显式支持本地执行模式，未声明时默认返回 false。
+func SupportsLocalMode(p Plugin) bool {
+	capability, ok := p.(LocalModePlugin)
+	return ok && capability.SupportsLocalMode()
+}

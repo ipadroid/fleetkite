@@ -196,3 +196,4 @@ func removeRemoteFile(conn plugin.ServerConnection, path string) error {
 }
 
 func (p *UnarchivePlugin) SupportsCheckMode() bool { return true }
+func (p *UnarchivePlugin) SupportsLocalMode() bool { return true }

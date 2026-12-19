@@ -281,3 +281,4 @@ func parseDefaultIPv4(routeOut, hostIOut string) map[string]interface{} {
 }
 
 func (p *SetupPlugin) SupportsCheckMode() bool { return true }
+func (p *SetupPlugin) SupportsLocalMode() bool { return true }

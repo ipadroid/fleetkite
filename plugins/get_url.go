@@ -239,6 +239,7 @@ func parseChecksum(s string) (algo string, hashVal string) {
 }
 
 func (p *GetUrlPlugin) SupportsCheckMode() bool { return true }
+func (p *GetUrlPlugin) SupportsLocalMode() bool { return true }
 
 func validateDownloadURL(raw string) error {
 	u, err := url.Parse(raw)

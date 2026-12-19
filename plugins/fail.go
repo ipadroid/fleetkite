@@ -65,3 +65,4 @@ func (p *FailPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 }
 
 func (p *FailPlugin) SupportsCheckMode() bool { return true }
+func (p *FailPlugin) SupportsLocalMode() bool { return true }

@@ -202,3 +202,4 @@ func (p *FilePlugin) runCommands(conn plugin.ServerConnection, cmds []string) (p
 }
 
 func (p *FilePlugin) SupportsCheckMode() bool { return true }
+func (p *FilePlugin) SupportsLocalMode() bool { return true }
