@@ -375,3 +375,30 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=10 -run 'Goja|Invocation|MissingPlugin
 - `TestContainerReplacementRecovery` 在两种引擎的模拟 SSH 上覆盖创建回复丢失、改名、停止、切换、回滚、清理、名称冲突和 ID 不符。`TestContainerRecoveryLockAndCorruption` 验证等待取消和损坏记录无远端写入。容器专项通过 2 轮竞态检测。
 - 在 Rocky Linux 10 临时克隆 `fleetkite-test-health-1219-1` 内安装 Podman 6.1.4，以本地最小镜像和测试 SSH 通道转发真实容器命令。停止旧容器后取消，下一次调用成功恢复。故障镜像触发回滚，健康镜像通过切换，再次执行返回 `ok`。实测发现并兼容 Podman 带双引号的容器缺失诊断。测试克隆已删除。Docker 仅做模拟 SSH 验证。
 - `TestPlayHostvarsImmutableSameStoreCrossStoreExternalAndConcurrent` 和 `TestHostVarsSnapshotLookupAndTemplateFastPath` 覆盖可变值隔离、并发、延迟脱敏和按需读取。根模块七个核心包、SDK 和插件 SDK 的竞态测试及静态检查通过。macOS 打包和严格签名验证、Linux 和 Windows amd64 CLI 交叉编译、双语文档生产构建通过。
+
+<a id="p2-modules-soak"></a>
+
+## 配置与插件仓库职责拆分、持续负载和故障注入
+
+基线为 `25616f6`，代码验收版本为 `b9df91a`。原位置均指基线。此次保留配置入口、授权时点、错误语义和磁盘格式。
+
+| 项目 | 原位置与风险 | 实现与验收 |
+| --- | --- | --- |
+| D37 · P2 配置装配职责集中 | `config/config.go:231–837` 混合解析、角色合并、校验和执行策略，顶层与 Play 各自循环装配角色。 | `load.go` 读取和解析，`assemble.go` 按既有顺序应用默认值、加载变量、解析目标与路径，`role_loader.go` 统一加载角色。插件绑定、通用校验、主机默认值、批次计算分别见 `plugins.go`、`validation.go`、`server_policy.go`、`serial.go`。以上文件均位于 `config/`。 |
+| D38 · P2 存储、授权与解析耦合 | `pkg/extension/store.go:216–710` 同时管理项目锁、审批、解析和持久化。授权查询有两条校验路径，批准和撤销各自加锁读写。 | `pkg/extension/` 下的 `store.go` 保留插件包管理，`project_lock.go` 管理版本固定，`resolver.go` 持有一次运行的快照，`trust.go` 统一授权检查与加锁更新，`persistence.go` 负责文件锁、严格解码和原子写入。批准先持有包锁再取授权锁。撤销不改变已有运行的快照。 |
+| D39 · P2 缺少持续故障恢复验证 | `pkg/extension/goja_process.go:96–193` 与 `executor/conn_pool.go:99–211` 在请求中断时需要回收工作进程和连接名额。 | `TestGojaWorkerLostWriteReply` 在模拟写入后杀掉真实工作进程，检查写入仅发生一次、返回失败、进程已回收且同池下一次调用成功。`TestSSHLeaseDisconnectDuringCommand` 在本机 SSH 服务接收命令后断开 TCP，验证原命令失败、另一租约可用和原槽位重建，竞态检测连续通过 100 轮。 |
+
+### 兼容验证与复跑方法
+
+- Go 语法树对比确认配置包 63 项、插件扩展包 144 项公开声明不变。开发版 CLI 与上轮 `a575315` 对照，角色及区间展开、缺失角色、逆序区间、内联验证四例的输出和退出码一致。
+- 用 `25616f6` 与 `b9df91a` 两份插件库交叉读写临时仓库。双方分别安装、固定并批准同一示例插件，另一方读回授权根并撤销，原版本仍可验证配置且拒绝执行。损坏的授权文件在批准和撤销失败后保持逐字节不变。
+- `TestGojaWorkerSoak` 默认执行一批，调用数为工作池容量的两倍。指定时长后持续运行，每 512 次调用注入一次取消和一次宿主错误。逐次核对状态隔离，每批检查名额归还和空闲数上限，停止负载后等待生产空闲定时器清空池。长测需要额外留出回收和构建时间。
+
+```sh
+GOTOOLCHAIN=go1.26.0 FLEETKITE_TEST_GOJA_SOAK=3m go test -race -v -timeout 6m -count=1 -run '^TestGojaWorkerSoak$' ./pkg/extension
+GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDisconnectDuringCommand$' ./executor
+```
+
+### 验收结果
+
+2026-12-19 已完成开发版验收。合入后在竞态检测下持续 3 分钟，4 个工作槽、每批 8 个调用，共 54,848 次，成功 54,632 次，预期取消和宿主错误各 108 次。恢复探针成功，空闲池约 30 秒后清空。七个核心包、SDK 和插件 SDK 的测试与静态检查通过。长测使用本机进程与模拟宿主，未覆盖跨日运行或真实远端持续负载。
