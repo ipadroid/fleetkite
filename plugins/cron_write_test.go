@@ -107,3 +107,83 @@ func TestCronPreWriteFailuresLeaveNoWriteOutcome(t *testing.T) {
 	cancel()
 	checkMutation(t, ctx, &CronPlugin{}, args, plugin.StatusFailed, plugin.WriteOutcome{})
 }
+
+func TestCronArgumentValidation(t *testing.T) {
+	const secret = "secret-value"
+	base := func(key string, val any) map[string]any {
+		args := map[string]any{"name": "backup", "job": "true"}
+		args[key] = val
+		return args
+	}
+
+	// 9 个字符串字段：错类型、nil、换行/回车/NUL 均应拒绝，含字段名且不回显值
+	for _, field := range []string{"name", "job", "user", "state", "minute", "hour", "day", "month", "weekday"} {
+		for _, tc := range []struct {
+			name string
+			val  any
+		}{
+			{"wrong type", 123},
+			{"null", nil},
+			{"newline", secret + "\nline2"},
+			{"cr", secret + "\rline2"},
+			{"nul", secret + "\x00tail"},
+		} {
+			t.Run(field+"/"+tc.name, func(t *testing.T) {
+				args := base(field, tc.val)
+				p := &CronPlugin{}
+				if err := p.Validate(args); err == nil || !strings.Contains(err.Error(), field) || strings.Contains(err.Error(), secret) {
+					t.Fatalf("Validate(%s=%v) err=%v", field, tc.val, err)
+				}
+				// conn 为 nil 以验证失败前不发起连接、零写
+				res, w, err := p.ExecuteWithWriteOutcome(t.Context(), nil, args)
+				if err == nil || res.Status != plugin.StatusFailed || w != (plugin.WriteOutcome{}) || !strings.Contains(err.Error(), field) || strings.Contains(err.Error(), secret) {
+					t.Fatalf("Execute(%s=%v) res=%+v writes=%+v err=%v", field, tc.val, res, w, err)
+				}
+			})
+		}
+	}
+
+	// state / disabled / 模板行为
+	cases := []struct {
+		name        string
+		args        map[string]any
+		wantField   string
+		validateOK  bool
+		executeOK   bool
+		noEchoValue string
+	}{
+		{"invalid state no echo", base("state", secret), "state", false, false, secret},
+		{"present missing job", map[string]any{"name": "backup"}, "job", false, false, ""},
+		{"absent without job", map[string]any{"name": "backup", "state": "absent"}, "", true, true, ""},
+		{"disabled wrong type", base("disabled", 1), "disabled", false, false, ""},
+		{"disabled null", base("disabled", nil), "disabled", false, false, ""},
+		{"disabled invalid string", base("disabled", secret), "disabled", false, false, secret},
+		{"disabled valid string", base("disabled", "YES"), "", true, true, ""},
+		{"disabled false string", base("disabled", "0"), "", true, true, ""},
+		{"templated state", map[string]any{"name": "backup", "state": "{{ state }}"}, "state", true, false, "{{ state }}"},
+		{"templated disabled", base("disabled", "{{ disabled }}"), "disabled", true, false, "{{ disabled }}"},
+	}
+
+	p := &CronPlugin{}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := p.Validate(tc.args)
+			if tc.validateOK && err != nil {
+				t.Fatalf("Validate unexpected err: %v", err)
+			}
+			if !tc.validateOK && (err == nil || !strings.Contains(err.Error(), tc.wantField) || (tc.noEchoValue != "" && strings.Contains(err.Error(), tc.noEchoValue))) {
+				t.Fatalf("Validate err=%v, want field %q without %q", err, tc.wantField, tc.noEchoValue)
+			}
+			if tc.executeOK {
+				if _, err := parseCronArgs(tc.args, false); err != nil {
+					t.Fatalf("parseCronArgs(false) unexpected err: %v", err)
+				}
+				return
+			}
+			res, w, err := p.ExecuteWithWriteOutcome(t.Context(), nil, tc.args)
+			if err == nil || res.Status != plugin.StatusFailed || w != (plugin.WriteOutcome{}) || !strings.Contains(err.Error(), tc.wantField) || (tc.noEchoValue != "" && strings.Contains(err.Error(), tc.noEchoValue)) {
+				t.Fatalf("Execute res=%+v writes=%+v err=%v", res, w, err)
+			}
+		})
+	}
+}

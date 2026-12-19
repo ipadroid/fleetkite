@@ -26,23 +26,81 @@ func (p *CronPlugin) Name() string {
 	return "cron"
 }
 
-func (p *CronPlugin) Validate(args map[string]interface{}) error {
-	name, _ := config.GetStringArg(args, "name", "")
-	if name == "" {
-		return fmt.Errorf("name is required for cron plugin")
+type cronArgs struct {
+	name, job, user, state             string
+	minute, hour, day, month, weekday  string
+	disabled                           bool
+}
+
+func parseCronStringArg(args map[string]any, key, defaultValue string) (string, error) {
+	value, err := config.GetStringArg(args, key, defaultValue)
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsAny(value, "\r\n\x00") {
+		return "", fmt.Errorf("argument '%s' must not contain newline, carriage return, or NUL", key)
+	}
+	return value, nil
+}
+
+// parseCronArgs 解析并校验 cron 参数；仅在静态 Validate 阶段容许模板化的 state 和 disabled。
+func parseCronArgs(args map[string]any, allowTemplates bool) (cronArgs, error) {
+	var spec cronArgs
+	var err error
+
+	if spec.name, err = parseCronStringArg(args, "name", ""); err != nil {
+		return spec, err
+	}
+	if spec.name == "" {
+		return spec, fmt.Errorf("name is required for cron plugin")
+	}
+	if spec.state, err = parseCronStringArg(args, "state", "present"); err != nil {
+		return spec, err
+	}
+	if spec.job, err = parseCronStringArg(args, "job", ""); err != nil {
+		return spec, err
+	}
+	if spec.user, err = parseCronStringArg(args, "user", ""); err != nil {
+		return spec, err
+	}
+	if spec.minute, err = parseCronStringArg(args, "minute", "*"); err != nil {
+		return spec, err
+	}
+	if spec.hour, err = parseCronStringArg(args, "hour", "*"); err != nil {
+		return spec, err
+	}
+	if spec.day, err = parseCronStringArg(args, "day", "*"); err != nil {
+		return spec, err
+	}
+	if spec.month, err = parseCronStringArg(args, "month", "*"); err != nil {
+		return spec, err
+	}
+	if spec.weekday, err = parseCronStringArg(args, "weekday", "*"); err != nil {
+		return spec, err
 	}
 
-	state, _ := config.GetStringArg(args, "state", "present")
-	if state == "present" {
-		job, _ := config.GetStringArg(args, "job", "")
-		if job == "" {
-			return fmt.Errorf("job is required when state is present")
+	switch spec.state {
+	case "present":
+		if spec.job == "" {
+			return spec, fmt.Errorf("job is required when state is present")
 		}
-	} else if state != "absent" {
-		return fmt.Errorf("invalid state '%s': must be present or absent", state)
+	case "absent":
+	default:
+		if !allowTemplates || !strings.Contains(spec.state, "{{") {
+			return spec, fmt.Errorf("argument 'state' must be present or absent")
+		}
 	}
 
-	return nil
+	if spec.disabled, err = parseBoolOption(args, "disabled", allowTemplates); err != nil {
+		return spec, err
+	}
+
+	return spec, nil
+}
+
+func (p *CronPlugin) Validate(args map[string]interface{}) error {
+	_, err := parseCronArgs(args, true)
+	return err
 }
 
 func (p *CronPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -53,29 +111,13 @@ func (p *CronPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 // ExecuteWithWriteOutcome 执行 crontab 变更并单独返回远端写入证据。
 func (p *CronPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
-	if err := p.Validate(args); err != nil {
+	spec, err := parseCronArgs(args, false)
+	if err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-	name, _ := config.GetStringArg(args, "name", "")
-	job, _ := config.GetStringArg(args, "job", "")
-	minute, _ := config.GetStringArg(args, "minute", "*")
-	hour, _ := config.GetStringArg(args, "hour", "*")
-	day, _ := config.GetStringArg(args, "day", "*")
-	month, _ := config.GetStringArg(args, "month", "*")
-	weekday, _ := config.GetStringArg(args, "weekday", "*")
-	user, _ := config.GetStringArg(args, "user", "")
-	state, _ := config.GetStringArg(args, "state", "present")
-
-	disabled := false
-	if v, exists := args["disabled"]; exists {
-		switch val := v.(type) {
-		case bool:
-			disabled = val
-		case string:
-			lower := strings.ToLower(val)
-			disabled = (lower == "yes" || lower == "true" || lower == "1")
-		}
-	}
+	name, job, user, state := spec.name, spec.job, spec.user, spec.state
+	minute, hour, day, month, weekday := spec.minute, spec.hour, spec.day, spec.month, spec.weekday
+	disabled := spec.disabled
 
 	if err := ctx.Err(); err != nil {
 		return plugin.Result{Status: plugin.StatusFailed}, writes, err
