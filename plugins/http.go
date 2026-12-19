@@ -37,7 +37,7 @@ type httpOptions struct {
 	returnContent                 bool
 }
 
-func parseHTTPOptions(args map[string]any) (httpOptions, error) {
+func parseHTTPOptions(args map[string]any, allowTemplates bool) (httpOptions, error) {
 	var opts httpOptions
 	opts.url, _ = config.GetStringArg(args, "url", "")
 	parsed, err := url.Parse(opts.url)
@@ -63,9 +63,9 @@ func parseHTTPOptions(args map[string]any) (httpOptions, error) {
 	if err != nil || (opts.format != "text" && opts.format != "json") {
 		return opts, fmt.Errorf("http.body_format must be text or json")
 	}
-	seconds, err := config.GetIntArg(args, "timeout", 10)
-	if err != nil || seconds < 1 || seconds > 600 {
-		return opts, fmt.Errorf("http.timeout must be 1 to 600 seconds")
+	seconds, err := parseHTTPTimeout(args, allowTemplates)
+	if err != nil {
+		return opts, err
 	}
 	opts.timeout = time.Duration(seconds) * time.Second
 	opts.returnContent, err = config.GetBoolArg(args, "return_content", false)
@@ -103,35 +103,65 @@ func parseHTTPOptions(args map[string]any) (httpOptions, error) {
 	return opts, nil
 }
 
+func parseHTTPTimeout(args map[string]any, allowTemplates bool) (int, error) {
+	raw, exists := args["timeout"]
+	if !exists {
+		return 10, nil
+	}
+	if text, _ := raw.(string); allowTemplates && strings.Contains(text, "{{") {
+		return 10, nil
+	}
+	seconds, ok := unsignedDecimal(raw)
+	if !ok || seconds < 1 || seconds > 600 {
+		return 0, fmt.Errorf("http.timeout must be 1 to 600 seconds")
+	}
+	return int(seconds), nil
+}
+
 func httpStatusCodes(args map[string]any) ([]int, error) {
 	value, exists := args["status_code"]
 	if !exists {
 		return []int{200}, nil
 	}
-	var statuses []int
 	switch v := value.(type) {
-	case int:
-		statuses = []int{v}
 	case []int:
-		statuses = v
+		if len(v) < 1 || len(v) > 100 {
+			return nil, fmt.Errorf("http.status_code expects one to 100 status codes")
+		}
+		statuses := make([]int, len(v))
+		for i, status := range v {
+			if status < 100 || status > 599 {
+				return nil, fmt.Errorf("http.status_code must be in the range 100–599")
+			}
+			statuses[i] = status
+		}
+		return statuses, nil
 	case []any:
-		for _, item := range v {
-			status, ok := item.(int)
+		if len(v) < 1 || len(v) > 100 {
+			return nil, fmt.Errorf("http.status_code expects one to 100 status codes")
+		}
+		statuses := make([]int, len(v))
+		for i, item := range v {
+			status, ok := unsignedDecimal(item)
 			if !ok {
 				return nil, fmt.Errorf("http.status_code expects integers")
 			}
-			statuses = append(statuses, status)
+			if status < 100 || status > 599 {
+				return nil, fmt.Errorf("http.status_code must be in the range 100–599")
+			}
+			statuses[i] = int(status)
 		}
-	}
-	if len(statuses) < 1 || len(statuses) > 100 {
-		return nil, fmt.Errorf("http.status_code expects one to 100 status codes")
-	}
-	for _, status := range statuses {
+		return statuses, nil
+	default:
+		status, ok := unsignedDecimal(value)
+		if !ok {
+			return nil, fmt.Errorf("http.status_code expects integers")
+		}
 		if status < 100 || status > 599 {
 			return nil, fmt.Errorf("http.status_code must be in the range 100–599")
 		}
+		return []int{int(status)}, nil
 	}
-	return statuses, nil
 }
 
 func (opts httpOptions) readOnly() bool {
@@ -143,12 +173,12 @@ func (*HTTPPlugin) Validate(args map[string]any) error {
 	if value, _ := draft["url"].(string); strings.Contains(value, "{{") {
 		draft["url"] = "https://example.invalid"
 	}
-	_, err := parseHTTPOptions(draft)
+	_, err := parseHTTPOptions(draft, true)
 	return err
 }
 
 func (*HTTPPlugin) ValidateRendered(args map[string]any) error {
-	_, err := parseHTTPOptions(args)
+	_, err := parseHTTPOptions(args, false)
 	return err
 }
 
@@ -159,7 +189,7 @@ func (p *HTTPPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, 
 
 func (*HTTPPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]any) (plugin.Result, plugin.WriteOutcome, error) {
 	var writes plugin.WriteOutcome
-	opts, err := parseHTTPOptions(args)
+	opts, err := parseHTTPOptions(args, false)
 	failed := plugin.Result{Status: plugin.StatusFailed}
 	if err != nil {
 		return failed, writes, err
