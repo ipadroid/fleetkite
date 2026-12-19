@@ -626,8 +626,11 @@ func processConfig(cfg *Config, configDir, roleWorkspace string) (*Config, error
 func (cfg *Config) resolveTargets() error {
 	// Expand IP ranges in the Servers list.
 	var expandedServers []Server
-	for _, s := range cfg.Servers {
-		expandedIPs := expandIPRange(s.IP)
+	for i, s := range cfg.Servers {
+		expandedIPs, err := expandIPRange(s.IP)
+		if err != nil {
+			return fmt.Errorf("servers[%d].ip: %w", i, err)
+		}
 		for _, ip := range expandedIPs {
 			newServer := s
 			newServer.IP = ip

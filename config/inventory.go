@@ -318,26 +318,57 @@ func parseNewInventoryFormat(data map[string]interface{}) (Inventory, error) {
 	return inventory, nil
 }
 
+const maxInventoryRangeHosts = 65536 // 单个 IPv4 区间最多展开的地址数（保留 /16）
+
+var (
+	shortIPRangeRe = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+-\d+$`)
+	fullIPRangeRe  = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+-\d+\.\d+\.\d+\.\d+$`)
+)
+
+type ipRangeSpec struct {
+	start uint32
+	end   uint32
+}
+
 // ExpandInventoryHosts expands hosts in an inventory group, handling:
 // - Single IPs
 // - IP ranges with - separator (e.g., "192.168.1.10-255")
 // - Group references (returns as-is for later resolution)
+// 遇到非法区间时安全返回 nil，避免返回部分展开结果。
 func ExpandInventoryHosts(hosts []string) []string {
+	result, err := expandInventoryHosts(hosts)
+	if err != nil {
+		return nil
+	}
+	return result
+}
+
+func expandInventoryHosts(hosts []string) ([]string, error) {
+	// 先校验所有区间项，再进行内存分配与展开。
+	parsedRanges := make(map[int]ipRangeSpec)
+	for i, h := range hosts {
+		if isIPRange(h) {
+			spec, err := parseIPRange(h)
+			if err != nil {
+				return nil, fmt.Errorf("hosts[%d]: %w", i, err)
+			}
+			parsedRanges[i] = spec
+		}
+	}
+
 	var result []string
 	seen := make(map[string]bool)
 
-	for _, h := range hosts {
-		// Check if it's an IP range with - separator
-		if isIPRange(h) {
-			expanded := expandPlainIPRange(h)
-			for _, ip := range expanded {
+	for i, h := range hosts {
+		if spec, ok := parsedRanges[i]; ok {
+			for _, ip := range expandIPRangeSpec(spec) {
 				if !seen[ip] {
 					seen[ip] = true
 					result = append(result, ip)
 				}
 			}
 		} else {
-			// Single IP or group reference
+			// Single IP, hostname, IPv6, or group reference
 			if !seen[h] {
 				seen[h] = true
 				result = append(result, h)
@@ -345,80 +376,93 @@ func ExpandInventoryHosts(hosts []string) []string {
 		}
 	}
 
-	return result
+	return result, nil
 }
 
 // isIPRange checks if a string is an IP range (contains - but not in group context)
 func isIPRange(s string) bool {
-	// Contains - and looks like an IP
-	return strings.Contains(s, "-") && (regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+-\d+$`).MatchString(s) ||
-		regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+-\d+\.\d+\.\d+\.\d+$`).MatchString(s))
+	return strings.Contains(s, "-") && (shortIPRangeRe.MatchString(s) || fullIPRangeRe.MatchString(s))
+}
+
+func parseIPv4Octet(oct string) (uint32, error) {
+	if len(oct) == 0 || (len(oct) > 1 && oct[0] == '0') {
+		return 0, fmt.Errorf("invalid IPv4 octet %q", oct)
+	}
+	o, err := strconv.Atoi(oct)
+	if err != nil || o < 0 || o > 255 {
+		return 0, fmt.Errorf("invalid IPv4 octet %q", oct)
+	}
+	return uint32(o), nil
+}
+
+func parseIPv4Uint32(addr string) (uint32, error) {
+	octets := strings.Split(addr, ".")
+	if len(octets) != 4 {
+		return 0, fmt.Errorf("invalid IPv4 address %q", addr)
+	}
+	var val uint32
+	for _, oct := range octets {
+		o, err := parseIPv4Octet(oct)
+		if err != nil {
+			return 0, fmt.Errorf("invalid IPv4 address %q: %w", addr, err)
+		}
+		val = (val << 8) | o
+	}
+	return val, nil
+}
+
+func parseIPRange(ipRange string) (ipRangeSpec, error) {
+	parts := strings.Split(ipRange, "-")
+	if len(parts) != 2 {
+		return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q", ipRange)
+	}
+
+	startAddr, err := parseIPv4Uint32(parts[0])
+	if err != nil {
+		return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q: %w", ipRange, err)
+	}
+
+	var endAddr uint32
+	if strings.Contains(parts[1], ".") {
+		endAddr, err = parseIPv4Uint32(parts[1])
+		if err != nil {
+			return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q: %w", ipRange, err)
+		}
+	} else {
+		endOctet, err := parseIPv4Octet(parts[1])
+		if err != nil {
+			return ipRangeSpec{}, fmt.Errorf("invalid IPv4 range %q: %w", ipRange, err)
+		}
+		endAddr = (startAddr & 0xffffff00) | endOctet
+	}
+
+	if startAddr > endAddr {
+		return ipRangeSpec{}, fmt.Errorf("reversed IPv4 range %q", ipRange)
+	}
+	if uint64(endAddr)-uint64(startAddr) >= maxInventoryRangeHosts {
+		return ipRangeSpec{}, fmt.Errorf("IPv4 range %q exceeds maximum of %d hosts", ipRange, maxInventoryRangeHosts)
+	}
+	return ipRangeSpec{start: startAddr, end: endAddr}, nil
+}
+
+func expandIPRangeSpec(spec ipRangeSpec) []string {
+	diff := uint64(spec.end) - uint64(spec.start)
+	results := make([]string, 0, int(diff)+1)
+	for i := uint64(0); i <= diff; i++ {
+		addr := uint32(uint64(spec.start) + i)
+		results = append(results, fmt.Sprintf("%d.%d.%d.%d",
+			addr>>24, (addr>>16)&0xff, (addr>>8)&0xff, addr&0xff))
+	}
+	return results
 }
 
 // expandPlainIPRange expands IP range like "192.168.1.10-15" to individual IPs
-func expandPlainIPRange(ipRange string) []string {
-	// Format: "192.168.1.10-15" or "192.168.1.10-192.168.1.15"
-	parts := strings.Split(ipRange, "-")
-	if len(parts) != 2 {
-		return []string{ipRange}
+func expandPlainIPRange(ipRange string) ([]string, error) {
+	spec, err := parseIPRange(ipRange)
+	if err != nil {
+		return nil, err
 	}
-
-	startIP := parts[0]
-	endPart := parts[1]
-
-	// Split start IP into octets
-	startOctets := strings.Split(startIP, ".")
-	if len(startOctets) != 4 {
-		return []string{ipRange}
-	}
-
-	// Determine format of end part
-	var start, end int
-	var startMain string
-	var useShortFormat bool
-
-	if _, err := strconv.Atoi(endPart); err == nil {
-		// Short format: "192.168.1.10-15" means 192.168.1.10 to 192.168.1.15
-		useShortFormat = true
-		startMain = strings.Join(startOctets[:3], ".")
-		start, _ = strconv.Atoi(startOctets[3])
-		end, _ = strconv.Atoi(endPart)
-	} else {
-		// Full format: "192.168.1.10-192.168.1.15"
-		useShortFormat = false
-		startMain = startIP
-		endOctets := strings.Split(endPart, ".")
-		if len(endOctets) != 4 {
-			return []string{ipRange}
-		}
-		start = 0
-		end = 0
-		for _, oct := range endOctets {
-			o, _ := strconv.Atoi(oct)
-			end = end*256 + o
-		}
-		for _, oct := range startOctets {
-			o, _ := strconv.Atoi(oct)
-			start = start*256 + o
-		}
-	}
-
-	var results []string
-	for i := start; i <= end; i++ {
-		if useShortFormat {
-			// Short format: build IP with first 3 octets from startMain + last octet
-			results = append(results, fmt.Sprintf("%s.%d", startMain, i))
-		} else {
-			// Long format: calculate all 4 octets
-			oct4 := i % 256
-			oct3 := (i / 256) % 256
-			oct2 := (i / 256 / 256) % 256
-			oct1 := i / 256 / 256 / 256
-			results = append(results, fmt.Sprintf("%d.%d.%d.%d", oct1, oct2, oct3, oct4))
-		}
-	}
-
-	return results
+	return expandIPRangeSpec(spec), nil
 }
 
 // ResolveServersFromInventory resolves group membership and inventory defaults.
@@ -441,7 +485,11 @@ func (c *Config) ResolveServersFromInventory() error {
 		}
 		visiting[group] = true
 		hosts := make(map[string]bool)
-		for _, host := range ExpandInventoryHosts(c.Inventory[group].Hosts) {
+		expandedHosts, err := expandInventoryHosts(c.Inventory[group].Hosts)
+		if err != nil {
+			return nil, fmt.Errorf("inventory.%s.%w", group, err)
+		}
+		for _, host := range expandedHosts {
 			if _, nested := c.Inventory[host]; !nested {
 				hosts[host] = true
 				continue
