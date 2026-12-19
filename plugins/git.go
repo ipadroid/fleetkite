@@ -21,14 +21,48 @@ func (p *GitPlugin) Name() string {
 	return "git"
 }
 
+type gitOptions struct {
+	repo    string
+	dest    string
+	version string
+	force   bool
+}
+
+// parseGitOptions 校验并解析 git 插件参数；仅在 Validate 阶段允许未渲染的布尔模板。
+func parseGitOptions(args map[string]any, allowTemplates bool) (gitOptions, error) {
+	var opts gitOptions
+	var err error
+
+	if opts.repo, err = config.GetStringArg(args, "repo", ""); err != nil {
+		return gitOptions{}, err
+	}
+	if opts.repo == "" {
+		return gitOptions{}, fmt.Errorf("repo is required")
+	}
+	if opts.dest, err = config.GetStringArg(args, "dest", ""); err != nil {
+		return gitOptions{}, err
+	}
+	if opts.dest == "" {
+		return gitOptions{}, fmt.Errorf("dest is required")
+	}
+	if opts.version, err = config.GetStringArg(args, "version", "HEAD"); err != nil {
+		return gitOptions{}, err
+	}
+	if opts.force, err = parseBoolOption(args, "force", allowTemplates); err != nil {
+		return gitOptions{}, err
+	}
+	return opts, nil
+}
+
 func (p *GitPlugin) Validate(args map[string]interface{}) error {
-	if value, err := config.GetStringArg(args, "repo", ""); err != nil || value == "" {
-		return fmt.Errorf("repo is required")
-	}
-	if value, err := config.GetStringArg(args, "dest", ""); err != nil || value == "" {
-		return fmt.Errorf("dest is required")
-	}
-	return nil
+	_, err := parseGitOptions(args, true)
+	return err
+}
+
+// ValidateRendered 严格校验模板渲染后的 git 插件参数，拒绝未解析的布尔模板。
+func (p *GitPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseGitOptions(args, false)
+	return err
 }
 
 func (p *GitPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -41,13 +75,11 @@ func (p *GitPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.Ser
 	if plugin.IsCheckMode(ctx) {
 		return plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] git mutation skipped"}, writes, nil
 	}
-	repo, _ := config.GetStringArg(args, "repo", "")
-	dest, _ := config.GetStringArg(args, "dest", "")
-	if repo == "" || dest == "" {
-		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("repo and dest are required")
+	opts, err := parseGitOptions(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-	version, _ := config.GetStringArg(args, "version", "HEAD")
-	force, _ := config.GetBoolArg(args, "force", false)
+	repo, dest, version, force := opts.repo, opts.dest, opts.version, opts.force
 	prefix := "cd " + util.ShellEscape(dest) + " && "
 	exists, err := queryRemote(conn, "test -d "+util.ShellEscape(dest+"/.git")+" && echo exists")
 	cloned := hasRemoteExitStatus(err, 1) && exists == ""
