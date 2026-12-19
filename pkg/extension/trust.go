@@ -38,16 +38,13 @@ type trustFile struct {
 	Approvals map[string]map[string]Approval `json:"approvals"`
 }
 
-// approval 从信任快照中读取并校验指定插件包的授权。
+// Distinguish a missing grant from a recorded but invalid approval.
 func (t trustFile) approval(bundle VerifiedBundle) (Approval, bool, error) {
 	approval, ok := t.Approvals[bundle.Manifest.ID][bundle.Digest]
 	if !ok {
 		return Approval{}, false, nil
 	}
-	if err := validateApproval(bundle, approval); err != nil {
-		return approval, true, err
-	}
-	return approval, true, nil
+	return approval, true, validateApproval(bundle, approval)
 }
 
 // Approvals returns valid approvals for the supplied packages, indexed by digest.
@@ -191,22 +188,29 @@ func (s Store) ApproveWithScopes(bundle VerifiedBundle, scopes ApprovalScopes) e
 		if _, err := s.Select(bundle.Manifest.ID, bundle.Manifest.Version, bundle.Digest); err != nil {
 			return err
 		}
-		filename := filepath.Join(s.directory(), "trust.json")
-		return withFileLock(filename, func() error {
-			trust, err := s.approvals()
-			if err != nil {
-				return err
+		return s.updateTrust(func(trust trustFile) {
+			id := bundle.Manifest.ID
+			if trust.Approvals[id] == nil {
+				trust.Approvals[id] = map[string]Approval{}
 			}
-			if trust.Approvals[bundle.Manifest.ID] == nil {
-				trust.Approvals[bundle.Manifest.ID] = map[string]Approval{}
-			}
-			trust.Approvals[bundle.Manifest.ID][bundle.Digest] = approval
-			return atomicJSON(filename, trust)
+			trust.Approvals[id][bundle.Digest] = approval
 		})
 	})
 }
 
 func (s Store) Revoke(bundle VerifiedBundle) error {
+	return s.updateTrust(func(trust trustFile) {
+		id := bundle.Manifest.ID
+		delete(trust.Approvals[id], bundle.Digest)
+		if len(trust.Approvals[id]) == 0 {
+			delete(trust.Approvals, id)
+		}
+	})
+}
+
+// Callers that also need the package lock must take it first. Always reload
+// under the trust lock so concurrent changes to other digests survive.
+func (s Store) updateTrust(update func(trustFile)) error {
 	if s == "" {
 		return fmt.Errorf("FleetKite data directory is unavailable")
 	}
@@ -216,10 +220,7 @@ func (s Store) Revoke(bundle VerifiedBundle) error {
 		if err != nil {
 			return err
 		}
-		delete(trust.Approvals[bundle.Manifest.ID], bundle.Digest)
-		if len(trust.Approvals[bundle.Manifest.ID]) == 0 {
-			delete(trust.Approvals, bundle.Manifest.ID)
-		}
+		update(trust)
 		return atomicJSON(filename, trust)
 	})
 }

@@ -174,3 +174,39 @@ func TestInvalidApprovalSkippedByApprovalsButRejectedOnExecution(t *testing.T) {
 		t.Fatalf("validation-only resolve failed with invalid approval entry: %v", err)
 	}
 }
+
+func TestTrustUpdatesPreserveOtherEntriesAndCorruptFile(t *testing.T) {
+	store := Store(t.TempDir())
+	a := installNamedPlugin(t, store, "acme/a", FactsRead)
+	b := installNamedPlugin(t, store, "acme/b", FactsRead)
+	if err := store.Approve(a, nil); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	go func() { errs <- store.Revoke(a) }()
+	go func() { errs <- store.Approve(b, nil) }()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	approved, err := store.Approvals([]VerifiedBundle{a, b})
+	if _, ok := approved[b.Digest]; err != nil || !ok || len(approved) != 1 {
+		t.Fatalf("concurrent updates: %+v, %v", approved, err)
+	}
+
+	filename := filepath.Join(store.directory(), "trust.json")
+	const corrupt = "{invalid"
+	if err := os.WriteFile(filename, []byte(corrupt), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Approve(a, nil); err == nil {
+		t.Fatal("approve ignored corrupt trust file")
+	}
+	if err := store.Revoke(b); err == nil {
+		t.Fatal("revoke ignored corrupt trust file")
+	}
+	if data, err := os.ReadFile(filename); err != nil || string(data) != corrupt {
+		t.Fatalf("trust file changed: %q, %v", data, err)
+	}
+}
