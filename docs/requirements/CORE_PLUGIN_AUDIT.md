@@ -497,3 +497,20 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 **执行器验收**　`TestBuiltinWriteRetryLostReceipt` 扩展至 14 个插件，每个插件的变更命令仅发出一次。`TestBuiltinWriteRetryAfterConfirmedStep` 核对服务重载和 Git 拉取后的查询错误。两项在竞态检测下连续通过 10 轮。`TestBuiltinWriteRetryPolling` 确认软件包与文件的首次只读探测丢回执后仍可重试。Ubuntu 测试机上以回环 SSH、临时文件和命令桩复验，没有修改真实账户、服务或软件包。未执行长稳测试。
 
 **使用边界**　此保护仅针对一次任务内的自动重试。变更成功而 `until` 仍为假时，执行器可以再次执行该动作。对重启等不可重复操作，请把写入和只读轮询拆成两个任务。
+
+<a id="file-cron-retry-boundaries"></a>
+
+## 文件和定时任务重试保护
+
+基线 `b25b949`，开发版核心提交 `d571dbd`。在基线上，`lineinfile`、`cron` 和 `unarchive` 丢失回执时，配置三次尝试会发出三次目标变更。现在执行器收到 `WriteOutcome` 后，已写入再报错或无法确认变更结果时停止重试。只读失败、预览、单文件暂存失败均不算目标写入。同一次外置插件调用中，先前的写入记录会保留。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D63 · 行编辑 | 远程探测异常时停止。读取时排除标准错误。本地或提权备份成功后替换失败仍记作已写入。普通远程组合命令失败时无法区分已完成步骤，按结果不明处理。 | `TestLineInFileWriteOutcome`、`TestLineInFileLocalWriteOutcome`、`TestLineInFilePrivilegedWriteOutcome` |
+| D64 · 定时任务 | 分开读取标准输出和诊断。读取失败时仅接受退出码 1、空输出且诊断为目标用户的单行 `no crontab for USER`。发出提交命令后丢失回执不重放。 | `TestCronWriteOutcomes`、`TestCronPreWriteFailuresLeaveNoWriteOutcome` |
+| D65 · 解压 | `creates` 仅接受空输出及状态 0 或 1。上传失败不执行解压。本地逐项累计已落地的目录和文件，远程组合命令失败不推断完成进度。 | `TestUnarchiveWriteOutcomeRemote`、`TestUnarchiveWriteOutcomeLocal` |
+| D66 · 外置文件 | `fs.mkdir`、`fs.absent`、`fs.symlink` 须收到完整的 `changed` 或 `unchanged` 单行回执。`fs.write`、`archive.extract` 与提权 `text.ensure` 区分建会话失败与写命令发出后失败。普通 `text.ensure` 以 SFTP 重命名为提交点。 | `TestExtensionManageFileReceiptsAndOutcomes`、`TestExtensionFileDispatch`、`TestExtensionTextSFTPCommit` |
+
+**执行器验收**　`TestBuiltinWriteRetryLostReceipt` 覆盖 17 个插件，竞态检测下连续 10 轮验证目标变更各发出一次、失败状态写回注册变量且不通知处理器。`TestBuiltinWriteRetryPolling` 验证首次只读探测失败后可恢复。另在 Ubuntu 测试机 `fleetkite-test-noble` 临时目录复验回环 SSH、SFTP 和本地文件用例。未修改系统定时任务，未进行长稳测试。
+
+**使用边界**　确认成功而 `until` 仍为假时，动作可以再次执行。失败不会自动撤销已解压的文件、备份或其他先前变更。对不宜重复的动作，应单独写入并通过只读任务轮询。
