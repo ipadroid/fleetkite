@@ -118,7 +118,7 @@ FleetKite protects credentials in several layers:
    - exact key names: `password`, `root_password`, `secret`, `api_key`, `token`, `private_key`, `auth` (plus whatever `global.sensitive.keywords` adds);
    - fuzzy substring matches: any variable name containing `password`, `secret`, `token`, `key`, `auth`, `credential`, `passphrase` or `cookie` (plus `global.sensitive.patterns`).
 2. **Masked output versus safe retrieval**:
-   - the executor's runtime logs, error messages and the `debug` plugin's plain template view replace sensitive keys with `***MASKED***`; reading an exact sensitive key directly returns an empty string.
+   - the executor's runtime logs, error messages and the `debug` plugin's plain template view replace sensitive keys with `***MASKED***`; reading an exact sensitive key directly returns an empty string. In the development build, `debug` evaluates templates against a redacted copy to prevent nested credentials from leaking.
    - the `template`, `expect`, `transfer_file` and `http` plugins, when they render a target file or a credential header, take the **real plaintext out of the Vault** through a safe resolver in memory, and immediately register that plaintext with the log redactor so it cannot leak into a log or a diff.
 3. **Vault encryption**: `fleetkite vault encrypt` with `FLEETKITE_VAULT_PASS` in the environment produces a `$FLEETKITEVAULT$...` value that is safe to store in a playbook, an inventory or `group_vars`.
 
@@ -156,11 +156,15 @@ Setting `args.engine: gotmpl` (with the optional `delimiters: ["[[", "]]"]` to a
 `when`, `assert.that`, `failed_when`, `changed_when` and `until` are all evaluated by the **CEL (Common Expression Language)** engine:
 
 - **Flattened attributes are referenced directly**: nested mappings are injected into the environment as dotted paths, so `when: "fleetkite_os_family == 'Debian' && fleetkite_processor_vcpus >= 2"` and `assert.that: ["probe.status_code == 200", "file_stat.exists"]` both work.
-- **Built-in substring sugar**: alongside CEL's own functions (`.contains(...)`, `.startsWith(...)`, `.endsWith(...)`, `size(...)`), the evaluator rewrites `'substr' in var` and `var contains 'substr'` into a safe substring lookup.
+- **Membership tests and substring matching (development build)**:
+  - lists and maps use native CEL membership: `'worker' in group_names` checks list membership, and `'owner' in labels` checks map keys;
+  - if `result.stdout` is a string, use `'error' in result.stdout`, `result.stdout contains 'error'` or `result.stdout.contains('error')` to check for a substring.
+  - text inside string literals and comments is left untouched.
+- **Nested field precedence (development build)**: when a nested field (such as `app.port`) and a flat dotted variable share the same name, the nested field takes precedence while non-conflicting dotted variables remain available.
 - **`failed_when` and `changed_when` get their own context**: the current task's not-yet-committed result is available directly, in two forms:
   1. as object properties: `result.rc != 0`, `"'ERROR' in result.stdout"`, `result.status == 'failed'`;
   2. as underscore shorthands: `result_rc != 0`, `result_msg`, `result_status`, `"'FATAL' in result_stdout"`.
-- **`until` variables**: when `until` is used without a `register`, the executor registers the result under the default name `result`; the condition may then use `health.status_code == 200` or reach the top-level keys of the current attempt directly (such as `rc == 0` or `exists`).
+- When evaluating `until`, use `health.status_code == 200` with `register: health` or `result.status_code == 200` without it. Top-level fields from the current attempt, such as `rc` and `exists`, are also available directly. Set `register` to keep the result for later tasks.
 
 ## Next steps
 

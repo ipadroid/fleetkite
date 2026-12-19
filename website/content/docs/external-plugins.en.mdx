@@ -160,8 +160,16 @@ plays:
 ```
 
 <Callout title="How external plugins are constrained">
-External plugin tasks currently run only under `connection: ssh`; `connection: local` is refused by the executor. If a plugin contains a target file that was not pre-approved, or an argument that exceeds its limits, the run is refused before it starts.
+External plugin tasks currently run only under `connection: ssh`; `connection: local` is refused by the executor. If a plugin contains a target file that was not pre-approved, or an argument that exceeds its limits, the run is refused before it starts. Every external plugin invocation is bounded by a 60-second duration cap (a shorter parent deadline takes precedence).
 </Callout>
+
+### Goja limits in development builds
+
+Each invocation allows up to **256 host calls**. Prefetching facts counts as one call. Individual capability limits still apply. The 257th call fails, and the count resets on the next invocation. A successful return value cannot override a host error caught with `try/catch`. Direct Goja calls also check the runtime type, approval and input arguments.
+
+Throw `new Error("reason for failure")` to supply a useful message. Within the invocation deadline, FleetKite copies a thrown string or the object's own string message, up to 4096 UTF-16 code units, and keeps the first available stack frame. Host calls are disabled during extraction. Unreadable messages fall back to a generic error.
+
+Script exceptions produce a `ScriptError`. Output encoding failures remain engine errors. Goja still runs in the host process without a separate hard limit on the JavaScript heap.
 
 ## Next steps
 

@@ -89,6 +89,8 @@ plays:
 
 `connection_pool` holds `max_idle_time` (default `"5m"`), `max_pool_size` (default `100`) and `cleanup_interval` (default `"1m"`).
 
+> **Development build**: `max_pool_size` now bounds both established connections and in-flight dials. Each active lease owns one connection until released and returned for reuse; when the pool is full, idle connections are evicted first, and acquisition fails immediately if every slot is in use. For playbooks with concurrent `delegate_to` calls targeting the same host, size `max_pool_size` for the peak number of simultaneous leases.
+
 ## The inventory
 
 ### `servers[]` fields
@@ -203,6 +205,23 @@ roles/nginx_proxy/
 
 ## Task fields (`tasks` / `handlers`)
 
+<Callout type="warn" title="Check retry conditions before switching to a development build">
+To run an action once, **omit the `until` field**. Inline tasks, static roles and dynamic includes all treat `until: false` as a condition that never succeeds. Even a successful action may run again until the attempt limit set by `retries` is reached.
+</Callout>
+
+**Validation in development builds.** Run `fleetkite validate --config playbook.yml` to check the main playbook and visible static tasks. Errors identify the location, for example `plays[0].tasks[1].tags`.
+
+- Each entry in `tasks` and `handlers` must be an object. Use a string list for `roles`, `tags` and `notify` even for one value, such as `tags: [deploy]`.
+- Use booleans for `no_log`, `become`, `run_once` and `ignore_errors`. An explicit `ignore_errors: false` overrides the parent setting.
+- Use integers for `retries` and `delay`. Nonpositive values default to 3 attempts and 5 seconds respectively. The maximum `delay` is 9,223,372,036 seconds.
+- Use nonnegative integer seconds for `async` and `poll`. Only `shell` accepts a positive `async`. Set `timeout` to positive integer seconds or a positive duration such as `500ms` or `2m`.
+
+**Dynamic includes.** Development builds read each file when execution reaches `include_tasks` or `include_role`. Before the first action, FleetKite checks the entire file's structure, execution controls, connection settings, include arguments and compensation limits. Both directives share a limit of 64 levels per call chain and stop on cycles. Default role entries use `main.yml`, falling back to `main.yaml` only if the first file is missing.
+
+FleetKite merges role variables and registers handlers only after the files pass these checks and the task is still active. Plugin resolution, argument rendering and nested file loading can still fail during execution. Earlier actions are not automatically rolled back.
+
+**Retries and batches.** Development builds publish cached facts only after final success and notify handlers only when the final status is `changed`. Facts cached inside a `run_once` block are shared with participating hosts in the batch. Later uncached assignments to the same variable affect only the current play.
+
 These fields sit at the root of the task object, **level with `name` / `type` / `args`, not inside `args`**:
 
 | Field | Type | Description |
@@ -210,15 +229,15 @@ These fields sit at the root of the task object, **level with `name` / `type` / 
 | `name` | `string` | The task's description, shown in logs and reports; handlers match `notify` by this name |
 | `type` | `string` | A plugin name (such as `shell`, `file` or `publisher/tls-check`) or an include directive (`include_tasks` / `include_vars` / `include_role`); omitted inside a `block` |
 | `args` | `object` | The arguments passed to the plugin or directive |
-| `when` | `string` / `array<string>` | A CEL condition or a list of conditions (list items are combined with `AND`) |
+| `when` | `string` / `boolean` / `array` | A CEL condition, a boolean, or a list of conditions (list items are combined with `AND`) |
 | `tags` | `array<string>` | Task tags; the built-in special tags are `always` (still runs under a normal `--tags`, unless `--skip-tags always`) and `never` (runs only when selected explicitly) |
 | `loop` | `array` / `object` / `string` | A list, a mapping, or a template string naming a list or mapping variable (such as `"{{ sites }}"`) |
 | `loop_control` | `object` | `{ indexed_items: true, label: "..." }`. With `indexed_items` on, `index` and `value` are available |
 | `register` | `string` | The variable name the task's result is registered under |
 | `ignore_errors` | `boolean` | When `true`, a failure of this task does not stop the play (a warning is printed) |
-| `changed_when` | `string` | A CEL expression overriding the `changed` / `ok` reporting (such as `changed_when: "false"`) |
-| `failed_when` | `string` | A CEL expression overriding the failure decision (may use `result.*` and `result_<field>`) |
-| `until` | `string` | The CEL condition a retry loop waits for; used with `retries` and `delay` |
+| `changed_when` | `string` / `boolean` | A CEL expression or boolean overriding the `changed` / `ok` reporting (such as `changed_when: "false"`) |
+| `failed_when` | `string` / `boolean` | A CEL expression or boolean overriding the failure decision (may use `result.*` and `result_<field>`) |
+| `until` | `string` / `boolean` | The CEL condition or boolean a retry loop waits for; used with `retries` and `delay`. Omit it to disable retries |
 | `retries` | `integer` | The maximum number of attempts with `until` (default `3`) |
 | `delay` | `integer` | The seconds between retries with `until` (default `5`) |
 | `async` | `integer` | The timeout of the remote background task in seconds (`> 0` enables it; currently for `shell` tasks with a `command`); skipped in `--check` mode |
