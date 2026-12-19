@@ -440,6 +440,24 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 | D46 · P2 多主机快照 | `VariablesFor` 对静态点路径模板内引用的主机去重，每台只执行一次 `Lookup`。动态键、混合表达式及普通 CEL 继续全量读取。 | `TestHostVarsSnapshotMultiHostTemplateFastPath`。256 主机、两个不同主机名、三处引用的准备基准各跑三轮。临时覆盖旧版 vars.go 并按旧版校验完整清单长度，分配量由 66344514 降为 1332733 B/op。此测量不包含远端执行。 |
 | D47 · P2 日志脱敏值累积 | 共享父日志器时，创建执行器后可登记 `defer runner.ReleaseSecretScope()`，最后一次运行及错误报告完成后释放。CLI 和 SDK 已接入。父级显式值、其他活跃作用域的同值、未释放的嵌套作用域仍受保护。释放后的执行器保留自身脱敏能力。 | `TestRunnerReleaseSecretScope`、`TestReleaseSecretScopeConcurrent`、`TestReleaseSecretScopeClearsBackingArray`。父级列表批量压缩并清除数组尾部引用。 |
 
-**使用限制**　成功执行后若 `until` 仍为假，执行器会按配置再次运行整个动作。非幂等写入应与状态查询分成两个任务。没有跨进程去重或自动撤销已发生写入的保证。Linux 进程限制只适用于 Goja 工作进程。
+**使用限制**　写入结果不明时的规则见下节。已确认成功的写入执行后若 `until` 仍为假，执行器会按配置再次运行整个动作。非幂等写入应与状态查询分成两个任务。没有跨进程去重或自动撤销已发生写入的保证。Linux 进程限制只适用于 Goja 工作进程。
 
 **验收范围**　Go 1.26.0 下完成八个核心包、SDK 和插件 SDK 的竞态测试和静态检查。Node 26 完成双语官网构建，核对两种语言的 playbook 和 external-plugins 产物。macOS CLI 和应用构建通过，应用通过严格签名验证。未重启长时间稳定性测试。
+
+<a id="write-outcomes-and-hostvars"></a>
+
+## 写入结果、按需读取与插件运行指标
+
+基线 `64f99bc`，开发版核心提交 `23040d4`。本轮沿用现有任务配置、JSON 报告和外置插件线协议。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D48 · P1 外置写入 | 使用宿主记录的 `WriteOutcome`。写入后出错立即停止。即使外置脚本把非 2xx 响应处理成成功，若写入结果不明且 `until` 为假，也返回 `actionWriteError` 并发布失败状态。未设置条件或已满足时保留脚本成功结果。 | `TestExtensionPostStopsAfterWriteFailure` 通过真实 Goja、本地 SSH 测试服务与 HTTP 接收端复现。设置三次尝试，处理 503 且条件不满足的 POST 从三次降到一次。丢失响应、脚本抛错、条件满足及无条件均各收到一次。 |
+| D49 · P1 内置动作 | 新增可选接口 `WriteAwarePlugin`，保持 `Plugin.Execute` 兼容。内置 `http` 在调用 HTTP 客户端前标记写入结果待确认，收到 2xx 后标记已执行。状态码白名单独立于写入证据。 | `TestBuiltinHTTPRetryBoundary` 覆盖 POST 断流、PATCH 503、DELETE 接受 503、PUT 成功后解析失败，均仅请求一次。GET 遇到 503 后仍可重试成功。 |
+| D50 · P1 动作参数 | 内置动作、外置动作、异步 shell 以及动态角色参数共用静态模板主机选择。参数和提权字段去重，动态引用、已激活快照以及需要二次解析的 debug 保留完整读取。 | `TestPrepareBuiltinArgsHostVarsLazyLoading` 和 `TestActionVariablesForArgsOverrideAndEager` 验证按需加载、显式覆盖及敏感值扫描。 |
+| D51 · P2 CEL | `when`、`failed_when`、`changed_when`、`until` 通过 CEL 语法树识别静态主机。点路径保留可能含点的主机名前缀。动态索引、整表、绝对名称、超过 16 段的点路径与解析失败回退完整读取。 | `TestHostVarsConditionReadPaths` 检查四处调用。`TestVariablesForCELEquivalence` 对照全量求值，涵盖 IP、带点别名、作用域和成员测试。 |
+| D52 · P2 运行指标 | `RuntimeMetricsSnapshot` 在同一个锁下读取 Goja 与 Wasm 的执行数、在途、失败和限制退出计数。排队取消不计数。完成运行时仅调试日志输出 `PLUGIN_RUNTIME scope=process`。 | `TestRuntimeMetrics` 系列验证两个运行时并发执行和取消。`TestDebugMetricsStayOutOfJSON` 验证输出位置。在 `fleetkite-test-noble` 运行 Goja 指标、堆预算退出及限制继承测试，子进程地址空间软硬上限均为 1848549376 字节，父进程保持无限制。 |
+
+**性能复核**　使用 Go 1.26.0 在 darwin/amd64 运行 `BenchmarkActionInputHostvars256/literal-multi-dedup`，每轮为 256 台主机准备 debug 参数，三处引用涉及两台主机。通过 Go overlay 切换基线版本的 `executor/builtin_task.go` 与现实现，各跑三次，参数 `-benchmem -benchtime=250ms -count=3`。分配量中位数由 179396248 降至 1783925 B/op。基准包含参数渲染与脱敏，不包含远端执行或主机初始化。
+
+**适用范围**　`http` 以调用客户端为保守边界，连接建立期间的错误也可能阻止重试。其他未声明写入结果的内置动作仍按原有规则重试。已确认写入成功且条件仍为假时，仍会重复整个动作。非幂等写入应单次执行并另设只读查询。平台策略开关只描述构建目标，设置失败计数不代表物理内存耗尽次数。
