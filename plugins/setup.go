@@ -3,7 +3,9 @@ package plugins
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,13 +22,35 @@ func (p *SetupPlugin) Name() string {
 	return "setup"
 }
 
-func (p *SetupPlugin) Validate(args map[string]interface{}) error {
+// validateSetupArgs 拒绝用户传入的额外参数，同时保留执行器注入的 become 内部字段。
+// 错误信息仅报告参数名，不回显参数值。
+func validateSetupArgs(args map[string]any) error {
+	for _, key := range slices.Sorted(maps.Keys(args)) {
+		switch key {
+		case "_become_enabled", "_become_method", "_become_user", "_become_password":
+			continue
+		default:
+			return fmt.Errorf("setup does not accept argument '%s'", key)
+		}
+	}
 	return nil
 }
 
+func (p *SetupPlugin) Validate(args map[string]interface{}) error {
+	return validateSetupArgs(args)
+}
+
+// ValidateRendered 与 Validate 共用无参数校验，拒绝额外用户参数并保留执行器内部 become 参数。
+func (p *SetupPlugin) ValidateRendered(args map[string]any) error {
+	return validateSetupArgs(args)
+}
+
 func (p *SetupPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	if err := validateSetupArgs(args); err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, err
+	}
 	vs, ok := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
-	if !ok {
+	if !ok || vs == nil {
 		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("variable store not found in context")
 	}
 

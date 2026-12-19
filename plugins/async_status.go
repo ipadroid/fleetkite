@@ -30,18 +30,31 @@ func (p *AsyncStatusPlugin) SupportsCheckMode() bool {
 	return true
 }
 
-func (p *AsyncStatusPlugin) Validate(args map[string]interface{}) error {
+// parseAsyncStatusJID 统一校验 async_status 的 jid 参数；
+// 仅在静态 Validate 阶段允许包含 "{{" 的未渲染模板，错误不回显原始值。
+func parseAsyncStatusJID(args map[string]any, allowTemplates bool) (string, error) {
 	jid, err := config.GetStringArg(args, "jid", "")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if jid == "" {
-		return fmt.Errorf("async_status requires 'jid' parameter")
+		return "", fmt.Errorf("async_status requires 'jid' parameter")
 	}
-	if !strings.Contains(jid, "{{") && !asyncJobIDPattern.MatchString(jid) {
-		return fmt.Errorf("invalid async jid: expected fleetkite_async_<nanoseconds>")
+	if (!allowTemplates || !strings.Contains(jid, "{{")) && !asyncJobIDPattern.MatchString(jid) {
+		return "", fmt.Errorf("invalid async jid: expected fleetkite_async_<nanoseconds>")
 	}
-	return nil
+	return jid, nil
+}
+
+func (p *AsyncStatusPlugin) Validate(args map[string]interface{}) error {
+	_, err := parseAsyncStatusJID(args, true)
+	return err
+}
+
+// ValidateRendered 严格校验模板渲染后的 async_status 参数，拒绝未渲染模板与非法 jid。
+func (p *AsyncStatusPlugin) ValidateRendered(args map[string]any) error {
+	_, err := parseAsyncStatusJID(args, false)
+	return err
 }
 
 func (p *AsyncStatusPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
@@ -50,7 +63,7 @@ func (p *AsyncStatusPlugin) Execute(ctx context.Context, conn plugin.ServerConne
 	}
 	failed := plugin.Result{Status: plugin.StatusFailed}
 
-	jid, err := config.GetStringArg(args, "jid", "")
+	jid, err := parseAsyncStatusJID(args, true)
 	if err != nil {
 		return failed, err
 	}

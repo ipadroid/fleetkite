@@ -3,7 +3,6 @@ package plugins
 import (
 	"context"
 	"fmt"
-	"github.com/ipadroid/fleetkite/config"
 	"maps"
 	"slices"
 	"strings"
@@ -24,42 +23,56 @@ func (p *SetFactPlugin) Name() string {
 	return "set_fact"
 }
 
+// parseSetFactArgs 统一校验 set_fact 的 cacheable 布尔参数与可写键列表；
+// 仅在静态 Validate 阶段允许未渲染的 cacheable 模板，并排除 cacheable 与 _become_ 内部字段。
+func parseSetFactArgs(args map[string]any, allowTemplates bool) (bool, []string, error) {
+	cacheable, err := parseBoolOption(args, "cacheable", allowTemplates)
+	if err != nil {
+		return false, nil, err
+	}
+	var keys []string
+	for _, key := range slices.Sorted(maps.Keys(args)) {
+		if key == "cacheable" || strings.HasPrefix(key, "_become_") {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return false, nil, fmt.Errorf("set_fact requires at least one key-value pair")
+	}
+	return cacheable, keys, nil
+}
+
 func (p *SetFactPlugin) Validate(args map[string]interface{}) error {
-	// set_fact requires at least one key-value pair
-	if len(args) == 0 || (len(args) == 1 && args["cacheable"] != nil) {
-		return fmt.Errorf("set_fact requires at least one key-value pair")
-	}
-	value, _ := args["cacheable"].(string)
-	if strings.Contains(value, "{{") {
-		return nil
-	}
-	_, err := config.GetBoolArg(args, "cacheable", false)
+	_, _, err := parseSetFactArgs(args, true)
+	return err
+}
+
+// ValidateRendered 严格校验模板渲染后的 set_fact 参数，拒绝未渲染的 cacheable 模板和空可写键集合。
+func (p *SetFactPlugin) ValidateRendered(args map[string]any) error {
+	_, _, err := parseSetFactArgs(args, false)
 	return err
 }
 
 func (p *SetFactPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	cacheable, keys, err := parseSetFactArgs(args, false)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, err
+	}
+
 	// Get VariableStore from context
 	vs, ok := ctx.Value(plugin.ContextKeyVars).(*plugin.VariableStore)
-	if !ok {
+	if !ok || vs == nil {
 		return plugin.Result{
 			Status: plugin.StatusFailed,
 			Msg:    "VariableStore not found in context",
 		}, fmt.Errorf("variable store not available")
 	}
 
-	// Process each key-value pair
-	cacheable, err := config.GetBoolArg(args, "cacheable", false)
-	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
-	}
-	changes := []string{}
-	for _, key := range slices.Sorted(maps.Keys(args)) {
-		if key == "cacheable" || strings.HasPrefix(key, "_become_") {
-			continue
-		}
-		value := args[key]
+	changes := make([]string, 0, len(keys))
+	for _, key := range keys {
 		// Render the value using existing variables
-		renderedValue := p.renderValue(value, vs)
+		renderedValue := p.renderValue(args[key], vs)
 
 		// Set the fact
 		vs.Set(key, renderedValue)
