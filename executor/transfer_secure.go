@@ -108,6 +108,7 @@ func copyLimited(dst io.Writer, src io.Reader, limit int64) error {
 	}
 	return nil
 }
+
 // TransferFileWithOutcome 上传本地文件到远端并返回最终目标文件的写入证据。
 func TransferFileWithOutcome(ctx context.Context, client *ssh.Client, local, remote string, security *config.TransferSecurityConfig) (plugin.WriteOutcome, error) {
 	if err := validateRemotePath(remote); err != nil {
@@ -167,6 +168,7 @@ func TransferFileWithOutcome(ctx context.Context, client *ssh.Client, local, rem
 	}
 	return commitRemoteTransfer(ftp, temporary, destination)
 }
+
 func TransferFileWithContext(ctx context.Context, client *ssh.Client, local, remote string, security *config.TransferSecurityConfig) error {
 	_, err := TransferFileWithOutcome(ctx, client, local, remote, security)
 	return err
@@ -232,6 +234,7 @@ func DownloadFileWithOutcome(ctx context.Context, client *ssh.Client, remote, lo
 	}
 	return plugin.WriteOutcome{Applied: true}, nil
 }
+
 func DownloadFileWithContext(ctx context.Context, client *ssh.Client, remote, local string, security *config.TransferSecurityConfig) error {
 	_, err := DownloadFileWithOutcome(ctx, client, remote, local, security)
 	return err

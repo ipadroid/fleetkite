@@ -254,7 +254,7 @@ func (p *GetUrlPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.
 // 无法从退出码确认的失败一律视为 Unconfirmed，防止误重放。
 func classifyGetURLWriteOutcome(err error) plugin.WriteOutcome {
 	var exitErr *ssh.ExitError
-	if errors.As(err, &exitErr) {
+	if errors.As(err, &exitErr) && exitErr.Signal() == "" {
 		switch exitErr.ExitStatus() {
 		case getURLPreWriteExitCode:
 			return plugin.WriteOutcome{}

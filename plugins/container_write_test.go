@@ -2,17 +2,13 @@ package plugins
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,104 +33,13 @@ type containerWriteReply struct {
 // newMockSSHServerWithDrop 启动本地回环 SSH 服务，支持模拟丢回执（关闭通道但不发送 exit-status）。
 func newMockSSHServerWithDrop(t *testing.T, cmdHandler func(cmd string) containerWriteReply) (plugin.ServerConnection, *[]string) {
 	t.Helper()
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("Failed to generate private key: %v", err)
-	}
-	signer, err := ssh.NewSignerFromKey(privateKey)
-	if err != nil {
-		t.Fatalf("Failed to create signer: %v", err)
-	}
-	config := &ssh.ServerConfig{NoClientAuth: true}
-	config.AddHostKey(signer)
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Failed to listen: %v", err)
-	}
-
-	var recordedCmds []string
-	var cmdsMu sync.Mutex
-
-	go func() {
-		for {
-			tcpConn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				sshConn, chans, reqs, err := ssh.NewServerConn(c, config)
-				if err != nil {
-					return
-				}
-				defer sshConn.Close()
-				go ssh.DiscardRequests(reqs)
-
-				for newChannel := range chans {
-					if newChannel.ChannelType() != "session" {
-						_ = newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
-						continue
-					}
-					channel, requests, err := newChannel.Accept()
-					if err != nil {
-						return
-					}
-					go func(ch ssh.Channel, in <-chan *ssh.Request) {
-						defer ch.Close()
-						for req := range in {
-							if req.Type != "exec" {
-								_ = req.Reply(false, nil)
-								continue
-							}
-							var payload struct{ Command string }
-							if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
-								_ = req.Reply(false, nil)
-								continue
-							}
-							_ = req.Reply(true, nil)
-
-							cmdsMu.Lock()
-							recordedCmds = append(recordedCmds, payload.Command)
-							cmdsMu.Unlock()
-
-							reply := cmdHandler(payload.Command)
-							if reply.dropReceipt {
-								// 模拟命令已发出但 SSH 通道在返回 exit-status 前中断
-								return
-							}
-							if len(reply.stdout) > 0 {
-								_, _ = ch.Write([]byte(reply.stdout))
-							}
-							if len(reply.stderr) > 0 {
-								_, _ = ch.Stderr().Write([]byte(reply.stderr))
-							}
-							var exitStatus struct{ Status uint32 }
-							exitStatus.Status = uint32(reply.exitCode)
-							_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(&exitStatus))
-							return
-						}
-					}(channel, requests)
-				}
-			}(tcpConn)
+	return newMockSSHServer(t, func(cmd string) (string, string, int) {
+		reply := cmdHandler(cmd)
+		if reply.dropReceipt {
+			return "", "", -1
 		}
-	}()
-
-	clientConfig := &ssh.ClientConfig{
-		User:            "test",
-		Auth:            []ssh.AuthMethod{ssh.Password("test")},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         3 * time.Second,
-	}
-	client, err := ssh.Dial("tcp", listener.Addr().String(), clientConfig)
-	if err != nil {
-		_ = listener.Close()
-		t.Fatalf("Failed to dial mock ssh server: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = client.Close()
-		_ = listener.Close()
+		return reply.stdout, reply.stderr, reply.exitCode
 	})
-	return &testServerConn{client: client}, &recordedCmds
 }
 
 type failNthSessionConn struct {

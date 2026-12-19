@@ -219,22 +219,16 @@ func transferPrivilegedDirectory(ctx context.Context, store *PrivilegedFileStore
 		if !entry.changed {
 			continue
 		}
+		var member plugin.WriteOutcome
+		var err error
 		if entry.dir {
-			changed, err := store.Manage(ctx, entry.remote, "directory", FileAttributes{})
-			if err != nil {
-				// 写入请求可能已发往远端，保留先前成员的 Applied 标志。
-				writes.Unconfirmed = true
-				return 0, writes, err
-			}
-			if changed {
-				writes.Applied = true
-			}
+			_, member, err = store.manage(ctx, entry.remote, "directory", FileAttributes{})
 		} else {
-			if err := store.Write(ctx, entry.remote, entry.prior, FileAttributes{}, entry.data); err != nil {
-				writes.Unconfirmed = true
-				return 0, writes, err
-			}
-			writes.Applied = true
+			member, err = store.WriteWithOutcome(ctx, entry.remote, entry.prior, FileAttributes{}, entry.data)
+		}
+		writes.Merge(member)
+		if err != nil {
+			return 0, writes, err
 		}
 	}
 	return count, writes, nil
@@ -304,8 +298,7 @@ func transferSFTPDirectory(ctx context.Context, conn plugin.ServerConnection, en
 			writes.Applied = true
 		} else {
 			memberWrites, err := uploadDirectoryMember(ftp, entry)
-			writes.Applied = writes.Applied || memberWrites.Applied
-			writes.Unconfirmed = writes.Unconfirmed || memberWrites.Unconfirmed
+			writes.Merge(memberWrites)
 			if err != nil {
 				return 0, writes, err
 			}

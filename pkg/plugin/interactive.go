@@ -63,6 +63,13 @@ func NewInteractiveCommandExecutor(session Session, timeout time.Duration) (*Int
 
 // Execute runs an interactive command with expect pairs and returns the accumulated output
 func (e *InteractiveCommandExecutor) Execute(command string, expectPairs []ExpectPair, endPrompt string) (string, error) {
+	output, _, err := e.ExecuteWithWriteOutcome(command, expectPairs, endPrompt)
+	return output, err
+}
+
+// ExecuteWithWriteOutcome distinguishes setup failures from a command that
+// may already have reached the interactive shell.
+func (e *InteractiveCommandExecutor) ExecuteWithWriteOutcome(command string, expectPairs []ExpectPair, endPrompt string) (string, WriteOutcome, error) {
 	// Request PTY for interactive commands
 	termWidth := 80
 	termHeight := 24
@@ -73,12 +80,12 @@ func (e *InteractiveCommandExecutor) Execute(command string, expectPairs []Expec
 	}
 
 	if err := e.session.RequestPty("xterm", termHeight, termWidth, modes); err != nil {
-		return "", fmt.Errorf("failed to request PTY: %w", err)
+		return "", WriteOutcome{}, fmt.Errorf("failed to request PTY: %w", err)
 	}
 
 	// Start the shell
 	if err := e.session.Shell(); err != nil {
-		return "", fmt.Errorf("failed to start shell: %w", err)
+		return "", WriteOutcome{}, fmt.Errorf("failed to start shell: %w", err)
 	}
 
 	// Buffer to accumulate output
@@ -130,28 +137,30 @@ func (e *InteractiveCommandExecutor) Execute(command string, expectPairs []Expec
 	}
 	defer closeDone()
 
+	// No per-command exit status is available after dispatch, even on EOF.
+	writes := WriteOutcome{Unconfirmed: true}
 	// Send the initial command
 	if _, err := e.stdin.Write([]byte(command + "\n")); err != nil {
-		return "", fmt.Errorf("failed to write command: %w", err)
+		return "", writes, fmt.Errorf("failed to write command: %w", err)
 	}
 
 	// Process expect pairs
 	for _, pair := range expectPairs {
 		if err := e.processExpectPair(pair, &outputBuffer, &bufferMu, readChan, errChan, doneChan); err != nil {
-			return outputBuffer.String(), err
+			return outputBuffer.String(), writes, err
 		}
 	}
 
 	// Wait for end prompt if specified
 	if endPrompt != "" {
 		if err := e.waitForEndPrompt(endPrompt, &outputBuffer, &bufferMu, readChan, errChan, doneChan); err != nil {
-			return outputBuffer.String(), err
+			return outputBuffer.String(), writes, err
 		}
 	}
 
 	// Send exit to close the shell
 	if _, err := e.stdin.Write([]byte("exit\n")); err != nil {
-		return outputBuffer.String(), fmt.Errorf("failed to send exit: %w", err)
+		return outputBuffer.String(), writes, fmt.Errorf("failed to send exit: %w", err)
 	}
 
 	// Wait for shell to exit cleanly or timeout
@@ -163,7 +172,7 @@ func (e *InteractiveCommandExecutor) Execute(command string, expectPairs []Expec
 		case data, ok := <-readChan:
 			if !ok {
 				// stdout closed, shell exited cleanly
-				return outputBuffer.String(), nil
+				return outputBuffer.String(), writes, nil
 			}
 			bufferMu.Lock()
 			outputBuffer.Write(data)
@@ -171,12 +180,12 @@ func (e *InteractiveCommandExecutor) Execute(command string, expectPairs []Expec
 
 		case err := <-errChan:
 			if err == io.EOF {
-				return outputBuffer.String(), nil
+				return outputBuffer.String(), writes, nil
 			}
-			return outputBuffer.String(), fmt.Errorf("error reading stdout: %w", err)
+			return outputBuffer.String(), writes, fmt.Errorf("error reading stdout: %w", err)
 
 		case <-exitTimer.C:
-			return outputBuffer.String(), fmt.Errorf("command execution timed out after %v", e.timeout)
+			return outputBuffer.String(), writes, fmt.Errorf("command execution timed out after %v", e.timeout)
 		}
 	}
 }

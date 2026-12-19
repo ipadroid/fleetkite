@@ -28,8 +28,15 @@ func fileAttrs(args map[string]any) executor.FileAttributes {
 
 func updatePrivilegedFile(ctx context.Context, store *executor.PrivilegedFileStore, dest string,
 	prior executor.FileSnapshot, attrs executor.FileAttributes, data []byte, backup bool) (plugin.Result, error) {
+	result, _, err := updatePrivilegedFileWithOutcome(ctx, store, dest, prior, attrs, data, backup)
+	return result, err
+}
+
+func updatePrivilegedFileWithOutcome(ctx context.Context, store *executor.PrivilegedFileStore, dest string,
+	prior executor.FileSnapshot, attrs executor.FileAttributes, data []byte, backup bool) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	if prior.Exists && prior.MatchesAttributes && bytes.Equal(prior.Contents, data) {
-		return plugin.Result{Status: plugin.StatusOk, Msg: "Privileged file is already up to date"}, nil
+		return plugin.Result{Status: plugin.StatusOk, Msg: "Privileged file is already up to date"}, writes, nil
 	}
 	result := plugin.Result{Status: plugin.StatusChanged, Msg: fmt.Sprintf("Updated privileged file %s", dest)}
 	if plugin.IsDiffMode(ctx) && isDiffText(prior.Contents) && isDiffText(data) {
@@ -40,18 +47,22 @@ func updatePrivilegedFile(ctx context.Context, store *executor.PrivilegedFileSto
 	}
 	if plugin.IsCheckMode(ctx) {
 		result.Msg = fmt.Sprintf("[check mode] would update privileged file %s", dest)
-		return result, nil
+		return result, writes, nil
 	}
 	if backup && prior.Exists && !bytes.Equal(prior.Contents, data) {
 		name := dest + "." + time.Now().UTC().Format("20060102-150405.000000000") + ".bak"
-		if err := store.Write(ctx, name, executor.FileSnapshot{Identity: "missing"}, executor.FileAttributes{Mode: "0600"}, prior.Contents); err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+		var err error
+		writes, err = store.WriteWithOutcome(ctx, name, executor.FileSnapshot{Identity: "missing"}, executor.FileAttributes{Mode: "0600"}, prior.Contents)
+		if err != nil {
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 	}
-	if err := store.Write(ctx, dest, prior, attrs, data); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+	target, err := store.WriteWithOutcome(ctx, dest, prior, attrs, data)
+	writes.Merge(target)
+	if err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
-	return result, nil
+	return result, writes, nil
 }
 
 func isDiffText(data []byte) bool {
@@ -79,4 +90,11 @@ func atomicLocalWrite(ctx context.Context, dest string, data []byte, mode os.Fil
 		return err
 	}
 	return os.Rename(file.Name(), dest)
+}
+
+// localFileOutcome is for single atomic replacements without a backup or
+// post-rename steps. Only a completed rename can change the target.
+func localFileOutcome(ctx context.Context, result plugin.Result, err error) (plugin.Result, plugin.WriteOutcome, error) {
+	applied := !plugin.IsCheckMode(ctx) && err == nil && result.Status == plugin.StatusChanged
+	return result, plugin.WriteOutcome{Applied: applied}, err
 }

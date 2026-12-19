@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -29,6 +30,19 @@ func reviewSSH(t *testing.T, block bool, serveSFTP ...bool) (config.Server, conf
 }
 
 func reviewSSHWithReply(t *testing.T, block bool, reply func(string) string, serveSFTP ...bool) (config.Server, config.GlobalConfig, <-chan struct{}) {
+	return reviewSSHWithExit(t, block, func(cmd string) (string, int) { return reply(cmd), 0 }, serveSFTP...)
+}
+
+// A negative exit code closes the channel without sending a command receipt.
+func reviewSSHWithExit(t *testing.T, block bool, reply func(string) (string, int), serveSFTP ...bool) (config.Server, config.GlobalConfig, <-chan struct{}) {
+	var subsystem func(ssh.Channel) io.ReadWriteCloser
+	if len(serveSFTP) > 0 && serveSFTP[0] {
+		subsystem = func(ch ssh.Channel) io.ReadWriteCloser { return ch }
+	}
+	return reviewSSHFixture(t, block, reply, subsystem)
+}
+
+func reviewSSHFixture(t *testing.T, block bool, reply func(string) (string, int), subsystem func(ssh.Channel) io.ReadWriteCloser) (config.Server, config.GlobalConfig, <-chan struct{}) {
 	t.Helper()
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(key)
@@ -74,9 +88,9 @@ func reviewSSHWithReply(t *testing.T, block bool, reply func(string) string, ser
 					go func() {
 						defer ch.Close()
 						for req := range reqs {
-							if req.Type == "subsystem" && len(serveSFTP) > 0 && serveSFTP[0] {
+							if req.Type == "subsystem" && subsystem != nil {
 								req.Reply(true, nil)
-								server, err := sftp.NewServer(ch)
+								server, err := sftp.NewServer(subsystem(ch))
 								if err == nil {
 									server.Serve()
 									server.Close()
@@ -95,8 +109,12 @@ func reviewSSHWithReply(t *testing.T, block bool, reply func(string) string, ser
 							} else {
 								var payload struct{ Command string }
 								_ = ssh.Unmarshal(req.Payload, &payload)
-								ch.Write([]byte(reply(payload.Command)))
-								ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+								out, status := reply(payload.Command)
+								ch.Write([]byte(out))
+								if status < 0 {
+									return
+								}
+								ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(status)}))
 							}
 							return
 						}

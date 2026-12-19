@@ -46,12 +46,7 @@ LC_ALL=C su --login --shell "$launcher/login" -c "exit 125" -- "$1" "$login_shel
 
 // runPasswordSu executes su in a terminal for PAM and collects its actual
 // exit status. Only output before the trusted launcher boundary can prompt.
-func runPasswordSu(session *ssh.Session, command string, become plugin.BecomeConfig) ([]byte, error) {
-	out, _, err := runPasswordSuWithWriteOutcome(session, command, become)
-	return out, err
-}
-
-func runPasswordSuWithWriteOutcome(session *ssh.Session, command string, become plugin.BecomeConfig) ([]byte, plugin.WriteOutcome, error) {
+func runPasswordSu(session *ssh.Session, command string, become plugin.BecomeConfig) ([]byte, plugin.WriteOutcome, error) {
 	if strings.ContainsAny(become.Password, "\r\n") {
 		return nil, plugin.WriteOutcome{}, fmt.Errorf("su password must be a single line")
 	}

@@ -93,6 +93,9 @@ func runContainerCommandAttempt(ctx context.Context, conn ServerConnection, cmd 
 		}
 	}()
 
+	if err := ctx.Err(); err != nil {
+		return "", "", false, err
+	}
 	err = session.Run(cmd)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {

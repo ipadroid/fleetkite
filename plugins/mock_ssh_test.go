@@ -1,8 +1,8 @@
 package plugins
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/rsa"
 	"net"
 	"sync"
 	"testing"
@@ -38,117 +38,131 @@ func (c *testServerConn) GetClient() *ssh.Client {
 // newMockSSHServer creates an in-memory loopback SSH server that records executed commands
 // and responds according to cmdHandler.
 func newMockSSHServer(t *testing.T, cmdHandler func(cmd string) (stdout string, stderr string, exitCode int)) (plugin.ServerConnection, *[]string) {
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("Failed to generate private key: %v", err)
-	}
+	t.Helper()
+	var commands []string
+	var mu sync.Mutex
+	conn := newShellMockSSH(t, shellTestBehavior{rejectPty: true, rejectShell: true, onExec: func(ch ssh.Channel, cmd string) {
+		mu.Lock()
+		commands = append(commands, cmd)
+		mu.Unlock()
+		stdout, stderr, status := cmdHandler(cmd)
+		if stdout != "" {
+			_, _ = ch.Write([]byte(stdout))
+		}
+		if stderr != "" {
+			_, _ = ch.Stderr().Write([]byte(stderr))
+		}
+		// Negative status simulates losing the reply after dispatch.
+		if status >= 0 {
+			sendSSHExitStatus(ch, uint32(status))
+		}
+	}})
+	return conn, &commands
+}
 
+type shellTestBehavior struct {
+	rejectPty   bool
+	rejectExec  bool
+	rejectShell bool
+	onExec      func(ch ssh.Channel, cmd string)
+	onShell     func(ch ssh.Channel)
+}
+
+func newShellMockSSH(t *testing.T, behavior shellTestBehavior) plugin.ServerConnection {
+	t.Helper()
+	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate host key: %v", err)
+	}
 	signer, err := ssh.NewSignerFromKey(privateKey)
 	if err != nil {
-		t.Fatalf("Failed to create signer: %v", err)
+		t.Fatalf("create signer: %v", err)
 	}
-
-	config := &ssh.ServerConfig{
-		NoClientAuth: true,
-	}
-	config.AddHostKey(signer)
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	cfg.AddHostKey(signer)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("Failed to listen: %v", err)
+		t.Fatalf("listen: %v", err)
 	}
+	t.Cleanup(func() { _ = listener.Close() })
 
-	var recordedCmds []string
-	var cmdsMu sync.Mutex
-
-	serverDone := make(chan struct{})
 	go func() {
-		defer close(serverDone)
 		for {
 			tcpConn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-
 			go func(c net.Conn) {
-				sshConn, chans, reqs, err := ssh.NewServerConn(c, config)
+				sshConn, chans, reqs, err := ssh.NewServerConn(c, cfg)
 				if err != nil {
 					return
 				}
 				defer sshConn.Close()
-
 				go ssh.DiscardRequests(reqs)
 
 				for newChannel := range chans {
 					if newChannel.ChannelType() != "session" {
-						newChannel.Reject(ssh.UnknownChannelType, "unknown channel type")
+						_ = newChannel.Reject(ssh.UnknownChannelType, "unknown")
 						continue
 					}
-
-					channel, requests, err := newChannel.Accept()
+					ch, requests, err := newChannel.Accept()
 					if err != nil {
 						return
 					}
-
 					go func(ch ssh.Channel, in <-chan *ssh.Request) {
 						defer ch.Close()
 						for req := range in {
 							switch req.Type {
+							case "pty-req":
+								_ = req.Reply(!behavior.rejectPty, nil)
 							case "exec":
-								var payload struct {
-									Command string
+								if behavior.rejectExec {
+									_ = req.Reply(false, nil)
+									return
 								}
+								var payload struct{ Command string }
 								if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
-									req.Reply(false, nil)
+									_ = req.Reply(false, nil)
 									continue
 								}
-								req.Reply(true, nil)
-
-								cmdsMu.Lock()
-								recordedCmds = append(recordedCmds, payload.Command)
-								cmdsMu.Unlock()
-
-								stdout, stderr, exitCode := cmdHandler(payload.Command)
-								if len(stdout) > 0 {
-									ch.Write([]byte(stdout))
+								_ = req.Reply(true, nil)
+								if behavior.onExec != nil {
+									behavior.onExec(ch, payload.Command)
 								}
-								if len(stderr) > 0 {
-									ch.Stderr().Write([]byte(stderr))
+								return
+							case "shell":
+								if behavior.rejectShell {
+									_ = req.Reply(false, nil)
+									return
 								}
-
-								var exitStatus struct {
-									Status uint32
+								_ = req.Reply(true, nil)
+								if behavior.onShell != nil {
+									behavior.onShell(ch)
 								}
-								exitStatus.Status = uint32(exitCode)
-								ch.SendRequest("exit-status", false, ssh.Marshal(&exitStatus))
 								return
 							default:
-								req.Reply(false, nil)
+								_ = req.Reply(false, nil)
 							}
 						}
-					}(channel, requests)
+					}(ch, requests)
 				}
 			}(tcpConn)
 		}
 	}()
 
-	clientConfig := &ssh.ClientConfig{
+	client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
 		User:            "test",
-		Auth:            []ssh.AuthMethod{ssh.Password("test")},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         3 * time.Second,
-	}
-
-	client, err := ssh.Dial("tcp", listener.Addr().String(), clientConfig)
-	if err != nil {
-		listener.Close()
-		t.Fatalf("Failed to dial mock ssh server: %v", err)
-	}
-
-	t.Cleanup(func() {
-		client.Close()
-		listener.Close()
+		Timeout:         5 * time.Second,
 	})
+	if err != nil {
+		t.Fatalf("ssh dial: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return &testServerConn{client: client}
+}
 
-	return &testServerConn{client: client}, &recordedCmds
+func sendSSHExitStatus(ch ssh.Channel, status uint32) {
+	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{Status: status}))
 }

@@ -97,7 +97,7 @@ func (s *PrivilegedFileStore) Snapshot(ctx context.Context, dest string, attrs F
 	if err := s.validate(dest, attrs); err != nil {
 		return FileSnapshot{}, err
 	}
-	out, err := s.run(ctx, "read", dest, "", attrs, nil)
+	out, _, err := s.run(ctx, "read", dest, "", attrs, nil)
 	if err != nil {
 		return FileSnapshot{}, err
 	}
@@ -118,45 +118,62 @@ func (s *PrivilegedFileStore) Snapshot(ctx context.Context, dest string, attrs F
 }
 
 func (s *PrivilegedFileStore) Write(ctx context.Context, dest string, prior FileSnapshot, attrs FileAttributes, data []byte) error {
+	_, err := s.WriteWithOutcome(ctx, dest, prior, attrs, data)
+	return err
+}
+
+// WriteWithOutcome distinguishes local validation and session setup errors
+// from failures after the remote helper may have replaced the destination.
+func (s *PrivilegedFileStore) WriteWithOutcome(ctx context.Context, dest string, prior FileSnapshot, attrs FileAttributes, data []byte) (plugin.WriteOutcome, error) {
 	return s.write(ctx, dest, prior, attrs, data, "")
 }
 
-func (s *PrivilegedFileStore) write(ctx context.Context, dest string, prior FileSnapshot, attrs FileAttributes, data []byte, validator string) error {
+func (s *PrivilegedFileStore) write(ctx context.Context, dest string, prior FileSnapshot, attrs FileAttributes, data []byte, validator string) (plugin.WriteOutcome, error) {
 	if validator != "" && validator != "nginx-site" {
-		return fmt.Errorf("unknown staged file validator")
+		return plugin.WriteOutcome{}, fmt.Errorf("unknown staged file validator")
 	}
 	if err := s.validate(dest, attrs); err != nil {
-		return err
+		return plugin.WriteOutcome{}, err
 	}
 	if plugin.IsCheckMode(ctx) {
-		return fmt.Errorf("privileged write disallowed in check mode")
+		return plugin.WriteOutcome{}, fmt.Errorf("privileged write disallowed in check mode")
 	}
 	if int64(len(data)) > transferLimit(s.security) {
-		return fmt.Errorf("privileged file exceeds maximum configured size")
+		return plugin.WriteOutcome{}, fmt.Errorf("privileged file exceeds maximum configured size")
 	}
 	expected := prior.Identity
 	if validator != "" {
 		expected += ":" + validator
 	}
-	_, err := s.run(ctx, "write", dest, expected, attrs, data)
-	return err
+	_, dispatched, err := s.run(ctx, "write", dest, expected, attrs, data)
+	return fileWriteOutcome(dispatched, err), err
 }
 
 func (s *PrivilegedFileStore) Manage(ctx context.Context, dest, state string, attrs FileAttributes) (bool, error) {
+	changed, _, err := s.manage(ctx, dest, state, attrs)
+	return changed, err
+}
+
+func (s *PrivilegedFileStore) manage(ctx context.Context, dest, state string, attrs FileAttributes) (bool, plugin.WriteOutcome, error) {
 	if err := s.validate(dest, attrs); err != nil {
-		return false, err
+		return false, plugin.WriteOutcome{}, err
 	}
 	switch state {
 	case "file", "directory", "touch", "absent":
 	default:
-		return false, fmt.Errorf("unsupported privileged file state %q", state)
+		return false, plugin.WriteOutcome{}, fmt.Errorf("unsupported privileged file state %q", state)
 	}
 	op := "manage"
 	if plugin.IsCheckMode(ctx) {
 		op = "preview"
 	}
-	out, err := s.run(ctx, op, dest, state, attrs, nil)
-	return string(out) == "changed\n", err
+	out, dispatched, err := s.run(ctx, op, dest, state, attrs, nil)
+	changed := string(out) == "changed\n"
+	if err == nil && !changed && string(out) != "unchanged\n" {
+		err = fmt.Errorf("invalid privileged file change receipt")
+	}
+	writes := fileWriteOutcome(dispatched && op == "manage" && (changed || err != nil), err)
+	return changed, writes, err
 }
 
 func (s *PrivilegedFileStore) command(command string) string {
@@ -190,7 +207,7 @@ status=0
 exit "$status"`)
 }
 
-func (s *PrivilegedFileStore) run(ctx context.Context, operation, dest, expected string, attrs FileAttributes, body []byte) ([]byte, error) {
+func (s *PrivilegedFileStore) run(ctx context.Context, operation, dest, expected string, attrs FileAttributes, body []byte) ([]byte, bool, error) {
 	helper := s.helper(operation, dest, expected, attrs)
 	command := s.command(helper)
 	var stdin io.Reader = bytes.NewReader(body)
@@ -220,10 +237,19 @@ printf '%s\n' "$password" | sudo -S -p '' -u root -- ` + helper + ` "$stage"`
 	return runFileSession(ctx, s.conn, operation, command, stdin, transferLimit(s.security)+1024)
 }
 
-func runFileSession(ctx context.Context, conn plugin.ServerConnection, operation, command string, stdin io.Reader, limit int64) ([]byte, error) {
+func fileWriteOutcome(dispatched bool, err error) plugin.WriteOutcome {
+	return plugin.WriteOutcome{Applied: dispatched && err == nil, Unconfirmed: dispatched && err != nil}
+}
+
+// The second return value becomes true at the dispatch boundary. An SSH
+// transport error after that point cannot prove the command never ran.
+func runFileSession(ctx context.Context, conn plugin.ServerConnection, operation, command string, stdin io.Reader, limit int64) ([]byte, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	session, err := conn.NewSession()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer session.Close()
 	session.Stdin = stdin
@@ -231,16 +257,19 @@ func runFileSession(ctx context.Context, conn plugin.ServerConnection, operation
 	stderr := fileSessionOutput{limit: 16 << 10}
 	session.Stdout = &stdout
 	session.Stderr = &stderr
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	if err := session.Run(command); err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, true, ctx.Err()
 		}
-		return nil, fmt.Errorf("remote file %s: %w (%s)", operation, err, strings.TrimSpace(stderr.data.String()))
+		return nil, true, fmt.Errorf("remote file %s: %w (%s)", operation, err, strings.TrimSpace(stderr.data.String()))
 	}
 	if stdout.truncated {
-		return nil, fmt.Errorf("remote file %s exceeded its output limit", operation)
+		return nil, true, fmt.Errorf("remote file %s exceeded its output limit", operation)
 	}
-	return stdout.data.Bytes(), nil
+	return stdout.data.Bytes(), true, nil
 }
 
 type fileSessionOutput struct {

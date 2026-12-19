@@ -1,16 +1,15 @@
 package executor
 
 import (
+	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -155,140 +154,67 @@ func TestIsSFTPOpUnsupported(t *testing.T) {
 	}
 }
 
-// startLocalSFTPServer 启动进程内 SSH+SFTP 服务；可选 dropOnPosixRename 在收到 posix-rename 后直接断开通道模拟丢回执。
-func startLocalSFTPServer(t *testing.T, dropOnPosixRename bool) (*ssh.Client, *atomic.Int32, *atomic.Int32) {
-	t.Helper()
-	var posixCount, renameCount atomic.Int32
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := &ssh.ServerConfig{
-		NoClientAuth: true,
-	}
-	cfg.AddHostKey(signer)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { listener.Close() })
-
-	go func() {
-		for {
-			raw, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				conn, chans, reqs, err := ssh.NewServerConn(raw, cfg)
-				if err != nil {
-					return
-				}
-				defer conn.Close()
-				go ssh.DiscardRequests(reqs)
-				for incoming := range chans {
-					ch, chReqs, err := incoming.Accept()
-					if err != nil {
-						continue
-					}
-					go func() {
-						defer ch.Close()
-						for req := range chReqs {
-							if req.Type != "subsystem" {
-								req.Reply(false, nil)
-								continue
-							}
-							req.Reply(true, nil)
-							if !dropOnPosixRename {
-								server, err := sftp.NewServer(ch)
-								if err == nil {
-									_ = server.Serve()
-									server.Close()
-								}
-								return
-							}
-							// 使用管道拦截客户端发往 SFTP 服务端的报文，计数 rename 并在 posix-rename 时丢回执断开。
-							clientToServerR, clientToServerW := io.Pipe()
-							server, err := sftp.NewServer(struct {
-								io.Reader
-								io.WriteCloser
-							}{
-								Reader:      clientToServerR,
-								WriteCloser: ch,
-							})
-							if err != nil {
-								return
-							}
-							done := make(chan struct{})
-							go func() {
-								defer close(done)
-								_ = server.Serve()
-								server.Close()
-							}()
-							if err := forwardCountingSFTPPackets(ch, clientToServerW, &posixCount, &renameCount); err != nil {
-								_ = clientToServerW.CloseWithError(err)
-							} else {
-								_ = clientToServerW.Close()
-							}
-							_ = ch.Close()
-							<-done
-							return
-						}
-					}()
-				}
-			}()
-		}
-	}()
-
-	client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
-		User:            "test",
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { client.Close() })
-	return client, &posixCount, &renameCount
+// This fixture uses synchronous SFTP requests. Let the server really rename
+// the file, then drop its reply so the client cannot know the commit succeeded.
+type lostRenameReply struct {
+	ssh.Channel
+	packet        []byte
+	posix, rename *atomic.Int32
+	drop          atomic.Bool
 }
 
-func forwardCountingSFTPPackets(src io.Reader, dst io.Writer, posixCount, renameCount *atomic.Int32) error {
-	const (
-		sshFxpRename   = 18
-		sshFxpExtended = 200
-	)
-	lenBuf := make([]byte, 4)
-	for {
-		if _, err := io.ReadFull(src, lenBuf); err != nil {
-			return err
+func (c *lostRenameReply) Read(p []byte) (int, error) {
+	if len(c.packet) == 0 {
+		var prefix [4]byte
+		if _, err := io.ReadFull(c.Channel, prefix[:]); err != nil {
+			return 0, err
 		}
-		pktLen := binary.BigEndian.Uint32(lenBuf)
-		payload := make([]byte, pktLen)
-		if _, err := io.ReadFull(src, payload); err != nil {
-			return err
+		n := binary.BigEndian.Uint32(prefix[:])
+		if n == 0 || n > 1<<20 {
+			return 0, errors.New("invalid SFTP test frame")
 		}
-		if len(payload) > 0 {
-			switch payload[0] {
-			case sshFxpRename:
-				renameCount.Add(1)
-			case sshFxpExtended:
-				if strings.Contains(string(payload), "posix-rename@openssh.com") {
-					posixCount.Add(1)
-					// 模拟服务端在收到 posix-rename 后丢回执并断开连接。
-					return io.ErrUnexpectedEOF
-				}
+		c.packet = make([]byte, n+4)
+		copy(c.packet, prefix[:])
+		body := c.packet[4:]
+		if _, err := io.ReadFull(c.Channel, body); err != nil {
+			return 0, err
+		}
+		switch body[0] {
+		case 18: // SSH_FXP_RENAME
+			c.rename.Add(1)
+		case 200: // SSH_FXP_EXTENDED
+			if len(body) >= 9 && bytes.HasPrefix(body[9:], []byte("posix-rename@openssh.com")) {
+				c.posix.Add(1)
+				c.drop.Store(true)
 			}
 		}
-		if _, err := dst.Write(lenBuf); err != nil {
-			return err
-		}
-		if _, err := dst.Write(payload); err != nil {
-			return err
-		}
 	}
+	n := copy(p, c.packet)
+	c.packet = c.packet[n:]
+	return n, nil
+}
+
+func (c *lostRenameReply) Write(p []byte) (int, error) {
+	if c.drop.Load() {
+		c.Channel.Close()
+		return 0, io.ErrClosedPipe
+	}
+	return c.Channel.Write(p)
+}
+
+func startLocalSFTPServer(t *testing.T, drop bool) (*ssh.Client, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("loopback SFTP uses POSIX paths")
+	}
+	var posix, rename atomic.Int32
+	server, _, _ := reviewSSHFixture(t, false, func(string) (string, int) { return "", 1 }, func(ch ssh.Channel) io.ReadWriteCloser {
+		if !drop {
+			return ch
+		}
+		return &lostRenameReply{Channel: ch, posix: &posix, rename: &rename}
+	})
+	return retryClient(t, server).GetClient(), &posix, &rename
 }
 
 func TestTransferFileWithOutcome_PreCommitFailuresZero(t *testing.T) {
@@ -383,6 +309,9 @@ func TestTransferFileWithOutcome_AppliedAndDroppedReplyNoSecondRename(t *testing
 		}
 		if got != (plugin.WriteOutcome{Unconfirmed: true}) {
 			t.Fatalf("outcome = %+v, want Unconfirmed=true", got)
+		}
+		if data, err := os.ReadFile(dropDest); err != nil || !bytes.Equal(data, content) {
+			t.Fatalf("destination not committed before lost response: %q, %v", data, err)
 		}
 		if posixCount.Load() != 1 || renameCount.Load() != 0 {
 			t.Fatalf("packet counts posix=%d rename=%d, want posix=1 rename=0", posixCount.Load(), renameCount.Load())

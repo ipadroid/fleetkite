@@ -2,20 +2,17 @@ package plugins
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"golang.org/x/crypto/ssh"
@@ -137,6 +134,9 @@ func TestGetUrlPlugin_WriteOutcome_PreflightAndIdempotent(t *testing.T) {
 }
 
 func TestGetUrlPlugin_WriteOutcome_RemoteShellPhases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX shell")
+	}
 	payload := []byte("hello-fleetkite")
 	validSum := fmt.Sprintf("%x", sha256.Sum256(payload))
 	wrongSum := strings.Repeat("0", 64)
@@ -276,76 +276,13 @@ func TestGetUrlPlugin_WriteOutcome_UnknownAndMissingExit(t *testing.T) {
 	})
 
 	t.Run("missing exit status becomes unconfirmed", func(t *testing.T) {
-		privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signer, err := ssh.NewSignerFromKey(privateKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := &ssh.ServerConfig{NoClientAuth: true}
-		cfg.AddHostKey(signer)
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		go func() {
-			for {
-				tc, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				go func(c net.Conn) {
-					sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
-					if err != nil {
-						return
-					}
-					defer sc.Close()
-					go ssh.DiscardRequests(reqs)
-					for nc := range chans {
-						ch, in, err := nc.Accept()
-						if err != nil {
-							return
-						}
-						go func(ch ssh.Channel, in <-chan *ssh.Request) {
-							defer ch.Close()
-							for req := range in {
-								if req.Type == "exec" {
-									var p struct{ Command string }
-									_ = ssh.Unmarshal(req.Payload, &p)
-									_ = req.Reply(true, nil)
-									if strings.Contains(p.Command, "[ -d") || strings.Contains(p.Command, "[ -f") {
-										var status struct{ Status uint32 }
-										status.Status = 1
-										_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(&status))
-									}
-									// 执行下载命令时不发送 exit-status 直接关闭通道
-									return
-								}
-								_ = req.Reply(false, nil)
-							}
-						}(ch, in)
-					}
-				}(tc)
+		conn, _ := newMockSSHServer(t, func(cmd string) (string, string, int) {
+			if strings.HasPrefix(cmd, "[ ") {
+				return "", "", 1
 			}
-		}()
-
-		client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
-			User:            "test",
-			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-			Timeout:         3 * time.Second,
+			return "", "", -1
 		})
-		if err != nil {
-			ln.Close()
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			client.Close()
-			ln.Close()
-		})
-
-		res, writes, err := p.ExecuteWithWriteOutcome(context.Background(), &testServerConn{client: client}, map[string]any{
+		res, writes, err := p.ExecuteWithWriteOutcome(t.Context(), conn, map[string]any{
 			"url":  "https://example.com/a.bin",
 			"dest": "/opt/a.bin",
 		})

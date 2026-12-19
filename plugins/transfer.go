@@ -82,6 +82,12 @@ func transferCompression(args map[string]any, recursive bool) (bool, error) {
 }
 
 func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (p *TransferPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	localPath, _ := config.GetStringArg(args, "local_path", "")
 	remotePath, _ := config.GetStringArg(args, "remote_path", "")
 	direction, _ := config.GetStringArg(args, "direction", "upload")
@@ -113,46 +119,47 @@ func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 
 	store, err := privilegedStore(ctx, conn, args)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	recursive, _ := config.GetBoolArg(args, "recursive", false)
 	compressed, err := transferCompression(args, recursive && direction == "upload")
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	if recursive {
 		excludes, err := config.GetStringSliceArg(args, "exclude")
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 		workspace, _ := ctx.Value(plugin.ContextKeyWorkspace).(string)
-		count, err := executor.TransferDirectory(ctx, conn, store, workspace, localPath, remotePath, excludes, transferSecurity(ctx), compressed)
+		count, writes, err := executor.TransferDirectoryWithOutcome(ctx, conn, store, workspace, localPath, remotePath, excludes, transferSecurity(ctx), compressed)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 		if count == 0 {
-			return plugin.Result{Status: plugin.StatusOk, Msg: "Remote directory is up to date"}, nil
+			return plugin.Result{Status: plugin.StatusOk, Msg: "Remote directory is up to date"}, writes, nil
 		}
 		if plugin.IsCheckMode(ctx) {
-			return plugin.Result{Status: plugin.StatusChanged, Msg: fmt.Sprintf("[check mode] would upload %d directory entries", count)}, nil
+			return plugin.Result{Status: plugin.StatusChanged, Msg: fmt.Sprintf("[check mode] would upload %d directory entries", count)}, writes, nil
 		}
-		return plugin.Result{Status: plugin.StatusChanged, Msg: fmt.Sprintf("Uploaded %d directory entries", count)}, nil
+		return plugin.Result{Status: plugin.StatusChanged, Msg: fmt.Sprintf("Uploaded %d directory entries", count)}, writes, nil
 	}
 
 	if store != nil {
 		if direction == "download" {
-			return privilegedDownload(ctx, store, remotePath, localPath)
+			result, err := privilegedDownload(ctx, store, remotePath, localPath)
+			return localFileOutcome(ctx, result, err)
 		}
 		attrs := fileAttrs(args)
 		prior, err := store.Snapshot(ctx, remotePath, attrs)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 		data, err := readLocalTransferFile(ctx, localPath)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
-		return updatePrivilegedFile(ctx, store, remotePath, prior, attrs, data, false)
+		return updatePrivilegedFileWithOutcome(ctx, store, remotePath, prior, attrs, data, false)
 	}
 
 	var msg string
@@ -171,7 +178,7 @@ func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 			return plugin.Result{
 				Status: plugin.StatusOk,
 				Msg:    fmt.Sprintf("File %s is already up to date", remotePath),
-			}, nil
+			}, writes, nil
 		}
 
 		var diffOutput string
@@ -205,13 +212,13 @@ func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 			if diffOutput != "" {
 				res.Data = map[string]interface{}{"diff": diffOutput}
 			}
-			return res, nil
+			return res, writes, nil
 		}
 
 		// Local -> Remote
-		err = executor.TransferFileWithContext(ctx, conn.GetClient(), localPath, remotePath, transferSecurity(ctx))
+		writes, err = executor.TransferFileWithOutcome(ctx, conn.GetClient(), localPath, remotePath, transferSecurity(ctx))
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 		res := plugin.Result{
 			Status: plugin.StatusChanged,
@@ -220,7 +227,7 @@ func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 		if diffOutput != "" {
 			res.Data = map[string]interface{}{"diff": diffOutput}
 		}
-		return res, nil
+		return res, writes, nil
 
 	case "download":
 		// Check if file needs to be downloaded (idempotency)
@@ -234,35 +241,34 @@ func (p *TransferPlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 			return plugin.Result{
 				Status: plugin.StatusOk,
 				Msg:    fmt.Sprintf("File %s is already up to date", localPath),
-			}, nil
+			}, writes, nil
 		}
 
 		if plugin.IsCheckMode(ctx) {
 			return plugin.Result{
 				Status: plugin.StatusChanged,
 				Msg:    fmt.Sprintf("[check mode] would download file %s to %s", remotePath, localPath),
-			}, nil
+			}, writes, nil
 		}
 
 		// Remote -> Local
-		err = executor.DownloadFileWithContext(ctx, conn.GetClient(), remotePath, localPath, transferSecurity(ctx))
+		writes, err = executor.DownloadFileWithOutcome(ctx, conn.GetClient(), remotePath, localPath, transferSecurity(ctx))
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 		status = plugin.StatusChanged
 		msg = fmt.Sprintf("File downloaded from %s to %s", remotePath, localPath)
 
 	default:
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("invalid direction: %s", direction)
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("invalid direction: %s", direction)
 	}
 
 	return plugin.Result{
 		Status: status,
 		Msg:    msg,
-	}, nil
+	}, writes, nil
 }
 
-// needsUpload checks if local file differs from remote file
 func readLocalTransferFile(ctx context.Context, name string) ([]byte, error) {
 	limit := int64(100 << 20)
 	if security := transferSecurity(ctx); security != nil && security.MaxFileSize > 0 {
@@ -315,6 +321,7 @@ func privilegedDownload(ctx context.Context, store *executor.PrivilegedFileStore
 	return plugin.Result{Status: plugin.StatusChanged, Msg: "Downloaded privileged file"}, nil
 }
 
+// needsUpload checks if local file differs from remote file.
 func (p *TransferPlugin) needsUpload(conn plugin.ServerConnection, localPath, remotePath string) (bool, error) {
 	// Get local file hash
 	localHash, err := util.GetFileHash(localPath)

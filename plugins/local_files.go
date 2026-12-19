@@ -254,10 +254,7 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 	}
 	if info != nil && !force && (checksum == "" || matchesChecksum(old, checksum)) {
 		res, err := localFileChange(ctx, localPath, args, old, old, info, false)
-		if err == nil && res.Status == plugin.StatusChanged && !plugin.IsCheckMode(ctx) {
-			writes.Applied = true
-		}
-		return res, writes, err
+		return localFileOutcome(ctx, res, err)
 	}
 	if _, err := localPermissions(args, 0600); err != nil {
 		return failed, writes, err
@@ -302,10 +299,7 @@ func localGetURL(ctx context.Context, args map[string]any, raw, dest, checksum s
 		return failed, writes, fmt.Errorf("download checksum mismatch")
 	}
 	res, err := localFileChange(ctx, localPath, args, old, data, info, false)
-	if err == nil && res.Status == plugin.StatusChanged && !plugin.IsCheckMode(ctx) {
-		writes.Applied = true
-	}
-	return res, writes, err
+	return localFileOutcome(ctx, res, err)
 }
 
 func matchesChecksum(data []byte, checksum string) bool {

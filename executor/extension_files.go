@@ -89,7 +89,7 @@ func (h *extensionHost) ReadFile(ctx context.Context, method string, req extensi
 }
 
 func statExtensionFile(ctx context.Context, store *PrivilegedFileStore, remote string) (extension.FileStatus, error) {
-	output, err := store.run(ctx, "stat", remote, "", FileAttributes{}, nil)
+	output, _, err := store.run(ctx, "stat", remote, "", FileAttributes{}, nil)
 	if err != nil {
 		return extension.FileStatus{}, err
 	}
@@ -165,7 +165,7 @@ func (h *extensionHost) ManageFile(ctx context.Context, method string, req exten
 		if h.check {
 			operation = "preview-link"
 		}
-		out, linkErr := store.run(ctx, operation, remote, target, FileAttributes{}, nil)
+		out, _, linkErr := store.run(ctx, operation, remote, target, FileAttributes{}, nil)
 		changed, err = string(out) == "changed\n", linkErr
 	default:
 		return empty, fmt.Errorf("unsupported file operation")
@@ -249,7 +249,8 @@ func (h *extensionHost) writeExtensionText(ctx context.Context, store *Privilege
 		return extension.OperationOutcome{}, fmt.Errorf("file exceeds project size limit")
 	}
 	result, err := h.finishText("fs.write", remote, extension.TextRequest{Path: req.Path, Content: *req.Content}, string(prior.Contents), prior.Exists, func() error {
-		return store.write(ctx, remote, prior, FileAttributes{}, []byte(*req.Content), validator)
+		_, err := store.write(ctx, remote, prior, FileAttributes{}, []byte(*req.Content), validator)
+		return err
 	})
 	if err != nil {
 		return extension.OperationOutcome{}, err

@@ -34,6 +34,12 @@ type WriteOutcome struct {
 	Unconfirmed bool
 }
 
+// Merge retains evidence from earlier operations even when a later one fails.
+func (w *WriteOutcome) Merge(next WriteOutcome) {
+	w.Applied = w.Applied || next.Applied
+	w.Unconfirmed = w.Unconfirmed || next.Unconfirmed
+}
+
 // WriteAwarePlugin optionally supplies retry evidence separately from
 // user-visible Result.Data. The executor calls only one execution method.
 type WriteAwarePlugin interface {

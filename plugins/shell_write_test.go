@@ -1,13 +1,13 @@
 package plugins
 
 import (
+	"bufio"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"errors"
-	"net"
+	"io"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,113 +15,6 @@ import (
 	"github.com/ipadroid/fleetkite/pkg/plugin"
 	"golang.org/x/crypto/ssh"
 )
-
-type shellTestBehavior struct {
-	rejectPty   bool
-	rejectExec  bool
-	rejectShell bool
-	onExec      func(ch ssh.Channel, cmd string)
-	onShell     func(ch ssh.Channel)
-}
-
-func newShellMockSSH(t *testing.T, behavior shellTestBehavior) plugin.ServerConnection {
-	t.Helper()
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate host key: %v", err)
-	}
-	signer, err := ssh.NewSignerFromKey(privateKey)
-	if err != nil {
-		t.Fatalf("create signer: %v", err)
-	}
-	cfg := &ssh.ServerConfig{NoClientAuth: true}
-	cfg.AddHostKey(signer)
-
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-
-	go func() {
-		for {
-			tcpConn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				sshConn, chans, reqs, err := ssh.NewServerConn(c, cfg)
-				if err != nil {
-					return
-				}
-				defer sshConn.Close()
-				go ssh.DiscardRequests(reqs)
-
-				for newChannel := range chans {
-					if newChannel.ChannelType() != "session" {
-						_ = newChannel.Reject(ssh.UnknownChannelType, "unknown")
-						continue
-					}
-					ch, requests, err := newChannel.Accept()
-					if err != nil {
-						return
-					}
-					go func(ch ssh.Channel, in <-chan *ssh.Request) {
-						defer ch.Close()
-						for req := range in {
-							switch req.Type {
-							case "pty-req":
-								_ = req.Reply(!behavior.rejectPty, nil)
-							case "exec":
-								if behavior.rejectExec {
-									_ = req.Reply(false, nil)
-									return
-								}
-								var payload struct{ Command string }
-								if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
-									_ = req.Reply(false, nil)
-									continue
-								}
-								_ = req.Reply(true, nil)
-								if behavior.onExec != nil {
-									behavior.onExec(ch, payload.Command)
-								}
-								return
-							case "shell":
-								if behavior.rejectShell {
-									_ = req.Reply(false, nil)
-									return
-								}
-								_ = req.Reply(true, nil)
-								if behavior.onShell != nil {
-									behavior.onShell(ch)
-								}
-								return
-							default:
-								_ = req.Reply(false, nil)
-							}
-						}
-					}(ch, requests)
-				}
-			}(tcpConn)
-		}
-	}()
-
-	client, err := ssh.Dial("tcp", listener.Addr().String(), &ssh.ClientConfig{
-		User:            "test",
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("ssh dial: %v", err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-	return &testServerConn{client: client}
-}
-
-func sendSSHExitStatus(ch ssh.Channel, status uint32) {
-	_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{Status: status}))
-}
 
 func sendSSHExitSignal(ch ssh.Channel, signal string) {
 	_, _ = ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
@@ -230,6 +123,9 @@ func TestShellWriteOutcome_DirectSSH(t *testing.T) {
 }
 
 func TestShellWriteOutcome_Local(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX shell signals")
+	}
 	p := &ShellPlugin{}
 	dir := t.TempDir()
 	ctx := plugin.WithLocalConnection(t.Context(), dir)
@@ -366,7 +262,13 @@ func TestShellWriteOutcome_PasswordSu(t *testing.T) {
 		conn := newShellMockSSH(t, shellTestBehavior{
 			onExec: func(ch ssh.Channel, cmd string) {
 				marker := suMarkerPattern.FindString(cmd)
-				_, _ = ch.Write([]byte("Password: \r\n" + marker + ":uid=0\n"))
+				_, _ = io.WriteString(ch, "Password:")
+				line, err := bufio.NewReader(ch).ReadString('\n')
+				if err != nil || line != "test-password\n" {
+					t.Errorf("mock su did not receive the expected password: %v", err)
+					return
+				}
+				_, _ = io.WriteString(ch, " \r\n"+marker+":uid=0\n")
 				sendSSHExitStatus(ch, 0)
 			},
 		})
@@ -470,7 +372,7 @@ func TestShellWriteOutcome_Interactive(t *testing.T) {
 			onShell: func(ch ssh.Channel) {
 				buf := make([]byte, 256)
 				_, _ = ch.Read(buf)
-				time.Sleep(400 * time.Millisecond)
+				_, _ = io.Copy(io.Discard, ch)
 			},
 		})
 		_, writes, err := p.ExecuteWithWriteOutcome(ctx, conn, args)

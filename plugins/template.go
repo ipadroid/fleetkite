@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -54,6 +55,12 @@ func templateOptions(args map[string]any) (string, []string, error) {
 }
 
 func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, error) {
+	result, _, err := p.ExecuteWithWriteOutcome(ctx, conn, args)
+	return result, err
+}
+
+func (p *TemplatePlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.ServerConnection, args map[string]interface{}) (plugin.Result, plugin.WriteOutcome, error) {
+	var writes plugin.WriteOutcome
 	src, _ := config.GetStringArg(args, "src", "")
 	dest, _ := config.GetStringArg(args, "dest", "")
 	mode, _ := config.GetStringArg(args, "mode", "")
@@ -61,7 +68,7 @@ func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 	// 1. Read local template
 	content, err := readLocalTransferFile(ctx, src)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to read source template %s: %w", src, err)
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to read source template %s: %w", src, err)
 	}
 
 	// 2. Prepare template variables using secure methods
@@ -87,7 +94,7 @@ func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 	// 3. Render content
 	engine, delimiters, err := templateOptions(args)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	var rendered string
 	if engine == "gotmpl" {
@@ -97,26 +104,27 @@ func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 		}
 		rendered, err = util.RenderGoTemplate(string(content), vars, delimiters)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
 	} else {
 		rendered = util.RenderTemplateSecure(string(content), vars, secureResolver)
 	}
 
 	if _, local := plugin.LocalFromContext(ctx); local {
-		return localTemplate(ctx, args, dest, rendered)
+		result, err := localTemplate(ctx, args, dest, rendered)
+		return localFileOutcome(ctx, result, err)
 	}
 	store, err := privilegedStore(ctx, conn, args)
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, err
+		return plugin.Result{Status: plugin.StatusFailed}, writes, err
 	}
 	if store != nil {
 		attrs := fileAttrs(args)
 		prior, err := store.Snapshot(ctx, dest, attrs)
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, err
+			return plugin.Result{Status: plugin.StatusFailed}, writes, err
 		}
-		return updatePrivilegedFile(ctx, store, dest, prior, attrs, []byte(rendered), false)
+		return updatePrivilegedFileWithOutcome(ctx, store, dest, prior, attrs, []byte(rendered), false)
 	}
 
 	// 4. Check if remote file needs to be updated (idempotency)
@@ -133,7 +141,7 @@ func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 		needsModeUpdate = err != nil || currentMode != strings.TrimLeft(mode, "0")
 	}
 	if !remoteNeedsUpdate && !needsModeUpdate {
-		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Template %s is already up to date", dest)}, nil
+		return plugin.Result{Status: plugin.StatusOk, Msg: fmt.Sprintf("Template %s is already up to date", dest)}, writes, nil
 	}
 
 	var diffOutput string
@@ -161,36 +169,37 @@ func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 		if diffOutput != "" {
 			res.Data = map[string]interface{}{"diff": diffOutput}
 		}
-		return res, nil
+		return res, writes, nil
 	}
 
 	// 5. Create a temporary local file with rendered content to use TransferFile
 	tmpFile, err := os.CreateTemp("", "fleetkite-tpl-*")
 	if err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create temp file: %w", err)
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to create temp file: %w", err)
 	}
 	defer os.Remove(tmpFile.Name())
-	defer tmpFile.Close()
 
-	if _, err := tmpFile.WriteString(rendered); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to write to temp file: %w", err)
+	_, writeErr := tmpFile.WriteString(rendered)
+	closeErr := tmpFile.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to write to temp file: %w", err)
 	}
-	tmpFile.Close() // Close before transfer
 
 	// 6. Transfer to remote
-	if err := executor.TransferFileWithContext(ctx, conn.GetClient(), tmpFile.Name(), dest, transferSecurity(ctx)); err != nil {
-		return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to transfer rendered template: %w", err)
+	if writes, err = executor.TransferFileWithOutcome(ctx, conn.GetClient(), tmpFile.Name(), dest, transferSecurity(ctx)); err != nil {
+		return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to transfer rendered template: %w", err)
 	}
 
 	// 7. Set mode if specified
 	if mode != "" {
 		session, err := conn.NewSession()
 		if err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to create session for chmod: %w", err)
+			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to create session for chmod: %w", err)
 		}
 		defer session.Close()
 		if err := session.Run(fmt.Sprintf("chmod %s %s", util.ShellEscape(mode), util.ShellEscape(dest))); err != nil {
-			return plugin.Result{Status: plugin.StatusFailed}, fmt.Errorf("failed to set mode %s on %s: %w", mode, dest, err)
+			writes.Unconfirmed = true
+			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("failed to set mode %s on %s: %w", mode, dest, err)
 		}
 	}
 
@@ -201,7 +210,7 @@ func (p *TemplatePlugin) Execute(ctx context.Context, conn plugin.ServerConnecti
 	if diffOutput != "" {
 		res.Data = map[string]interface{}{"diff": diffOutput}
 	}
-	return res, nil
+	return res, writes, nil
 }
 
 // needsUpdate checks if the remote file content differs from rendered content

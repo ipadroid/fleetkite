@@ -77,6 +77,10 @@ func (p *ShellPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.S
 	if plugin.IsCheckMode(ctx) {
 		return plugin.Result{Status: plugin.StatusSkipped, Msg: "[check mode] unsafe operation skipped"}, writes, nil
 	}
+	if err := ctx.Err(); err != nil {
+		res, err := shellOutput(nil, err)
+		return res, writes, err
+	}
 	command, _ := config.GetStringArg(args, "command", "")
 
 	expectPairsData, _ := config.GetMapSliceArg(args, "expect_pairs")
@@ -103,10 +107,6 @@ func (p *ShellPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.S
 		if len(expectPairs) != 0 {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("expect_pairs requires an SSH session")
 		}
-		if ctx != nil && ctx.Err() != nil {
-			res, err := shellOutput(nil, ctx.Err())
-			return res, writes, err
-		}
 		out, err := local.CommandOutput(ctx, command)
 		res, err := shellOutput(out, err)
 		return res, localWriteOutcome(ctx, err), err
@@ -123,7 +123,7 @@ func (p *ShellPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.S
 		if len(expectPairs) != 0 {
 			return plugin.Result{Status: plugin.StatusFailed}, writes, fmt.Errorf("expect_pairs cannot be used with su password authentication")
 		}
-		out, suWrites, err := runPasswordSuWithWriteOutcome(session, command, become)
+		out, suWrites, err := runPasswordSu(session, command, become)
 		res, err := shellOutput(out, err)
 		return res, suWrites, err
 	}
@@ -149,8 +149,7 @@ func (p *ShellPlugin) ExecuteWithWriteOutcome(ctx context.Context, conn plugin.S
 	}
 	defer exec.Close()
 
-	stdout, err := exec.Execute(command, expectPairs, endPrompt)
-	writes = interactiveWriteOutcome(err)
+	stdout, writes, err := exec.ExecuteWithWriteOutcome(command, expectPairs, endPrompt)
 	rc := getReturnCode(err)
 	if err != nil {
 		return plugin.Result{
@@ -208,14 +207,6 @@ func localWriteOutcome(ctx context.Context, err error) plugin.WriteOutcome {
 	}
 	var pathErr *os.PathError
 	if errors.As(err, &pathErr) {
-		return plugin.WriteOutcome{}
-	}
-	return plugin.WriteOutcome{Unconfirmed: true}
-}
-
-// interactiveWriteOutcome 在交互模式启动前失败时返回零值；命令可能发出后因不等待 SSH exit-status，保守标记为 Unconfirmed。
-func interactiveWriteOutcome(err error) plugin.WriteOutcome {
-	if err != nil && (strings.HasPrefix(err.Error(), "failed to request PTY:") || strings.HasPrefix(err.Error(), "failed to start shell:")) {
 		return plugin.WriteOutcome{}
 	}
 	return plugin.WriteOutcome{Unconfirmed: true}
