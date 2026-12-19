@@ -62,7 +62,8 @@ func (tr *TaskRunner) actionTimeout(task config.Task) time.Duration {
 	return tr.timeout
 }
 
-// NewTaskRunner creates a new task runner
+// NewTaskRunner creates a new task runner. When sharing the parent logger,
+// defer ReleaseSecretScope until all runs and their diagnostics are finished.
 func NewTaskRunner(cfg *config.Config, timeout time.Duration, logger *logger.Logger, maxConcurrency int, tags []string) *TaskRunner {
 	if maxConcurrency <= 0 {
 		maxConcurrency = 5
@@ -100,6 +101,15 @@ func NewTaskRunner(cfg *config.Config, timeout time.Duration, logger *logger.Log
 
 // Redact applies this runner's private redaction registry to an error or message.
 func (tr *TaskRunner) Redact(text string) string { return tr.logger.Redact(text) }
+
+// ReleaseSecretScope removes this runner's contribution to parent log masking.
+// Call only after the last run and after reporting errors to the parent.
+// The runner still redacts its own diagnostics after release.
+func (tr *TaskRunner) ReleaseSecretScope() {
+	if tr != nil {
+		tr.logger.ReleaseSecretScope()
+	}
+}
 
 func (tr *TaskRunner) newConnectionPool() *SSHConnectionPool {
 	// Build pool config from global config

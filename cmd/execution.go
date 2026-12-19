@@ -271,6 +271,7 @@ func (c cli) runPlaybook(ctx context.Context, cfg *config.Config, f *executionFl
 	log := logger.NewLogger(logConfig)
 	defer log.Close()
 	runner := executor.NewTaskRunner(cfg, f.timeout, log, cfg.Concurrency, config.ParseTags(f.tags))
+	defer runner.ReleaseSecretScope()
 	runner.SetTaskTimeout(f.taskTimeout)
 	runner.SetSkipTags(config.ParseTags(f.skipTags))
 	runner.SetJSONSummaryPath(f.jsonSummary)

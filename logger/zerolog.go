@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -317,23 +318,13 @@ func (s *secretValues) decrementChildLocked(value string) bool {
 		s.childCount[value] = count - 1
 	}
 	if !s.inheritable[value] && s.childCount[value] == 0 {
-		s.removeValueLocked(value)
+		delete(s.inheritable, value)
 		if s.reported[value] {
 			delete(s.reported, value)
 			return true
 		}
 	}
 	return false
-}
-
-func (s *secretValues) removeValueLocked(value string) {
-	delete(s.inheritable, value)
-	for i, existing := range s.values {
-		if existing == value {
-			s.values = append(s.values[:i], s.values[i+1:]...)
-			return
-		}
-	}
 }
 
 // ReleaseSecretScope releases sensitive values contributed solely by this
@@ -387,6 +378,7 @@ func (l *Logger) ReleaseSecretScope() {
 		parent.mu.Lock()
 		locked = append(locked, parent)
 
+		before := len(parent.inheritable)
 		var nextDropped []string
 		if detach {
 			if parent.activeChildren > 0 {
@@ -404,6 +396,14 @@ func (l *Logger) ReleaseSecretScope() {
 			}
 		}
 
+		// Compact once per ancestor. DeleteFunc also clears the unused
+		// backing array so released strings are no longer retained by GC.
+		if len(parent.inheritable) != before {
+			parent.values = slices.DeleteFunc(parent.values, func(v string) bool {
+				_, keep := parent.inheritable[v]
+				return !keep
+			})
+		}
 		dropped = nextDropped
 		cur = parent
 	}

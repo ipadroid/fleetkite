@@ -229,6 +229,7 @@ func (r *ExecutionRunner) runTaskRunner(ctx context.Context, execID int64, cfg *
 	}
 
 	taskRunner := executor.NewTaskRunner(cfg, timeout, runnerLogger, min(concurrency, len(cfg.Servers)), config.ParseTags(opts.Tags))
+	defer taskRunner.ReleaseSecretScope()
 	taskRunner.SetTaskTimeout(opts.TaskTimeout)
 	taskRunner.SetSkipTags(config.ParseTags(opts.SkipTags))
 	taskRunner.SetCheckMode(opts.CheckMode)

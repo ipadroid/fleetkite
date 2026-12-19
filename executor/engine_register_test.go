@@ -227,3 +227,19 @@ func TestEvaluateAttemptEngineCancellationSemantics(t *testing.T) {
 		})
 	})
 }
+
+func TestRunnerReleaseSecretScope(t *testing.T) {
+	root := logger.NewDiscardLogger()
+	root.AddSecrets("permanent")
+	cfg := &config.Config{Global: config.GlobalConfig{DefaultPassword: "runner-value"}}
+	a := NewTaskRunner(cfg, time.Second, root, 1, nil)
+	b := NewTaskRunner(cfg, time.Second, root, 1, nil)
+	a.ReleaseSecretScope()
+	if root.Redact("runner-value") == "runner-value" {
+		t.Fatal("lost overlapping protection")
+	}
+	b.ReleaseSecretScope()
+	if got := root.Redact("runner-value permanent"); got != "runner-value ***MASKED***" || a.Redact("runner-value") == "runner-value" {
+		t.Fatal("incorrect scope release")
+	}
+}

@@ -308,3 +308,15 @@ func TestReleaseSecretScopeConcurrent(t *testing.T) {
 		t.Fatalf("root childCount leaked after concurrent releases: %v", root.secrets.childCount)
 	}
 }
+
+func TestReleaseSecretScopeClearsBackingArray(t *testing.T) {
+	root := NewDiscardLogger()
+	child := root.WithSecretScope()
+	child.AddSecrets("test-holder", "test-longer", "v")
+	child.ReleaseSecretScope()
+	for _, v := range root.secrets.values[:cap(root.secrets.values)] {
+		if v != "" {
+			t.Fatal("released value retained in parent backing array")
+		}
+	}
+}
