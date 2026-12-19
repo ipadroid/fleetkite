@@ -546,3 +546,18 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 | D74 · 离线校验 | 严格模式与内联模式接受经过静态校验且有执行前校验的布尔模板。未知参数和无效字面量仍会报错。 | `TestValidatePluginArgumentTypes` |
 
 **验收**　普通、严格、内联三种模式各验证 5 份合法输入与 8 份非法输入。macOS 竞态检测与静态检查通过，Ubuntu 测试机 `fleetkite-test-noble` 临时目录内通过 14 组专项测试。远端写入使用模拟连接，未运行长稳测试。
+
+<a id="plugin-preflight"></a>
+
+## 文件、等待、断言和交互插件的执行前校验
+
+基线 `23b54ef`，核心提交截至 `60e2e6c`。普通参数插值完成后，执行器调用可选的 `plugin.ArgumentPreparer` 处理插件特有的模板位置，再调用 `ValidateRendered`。预处理不得修改输入或执行外部操作。预处理和参数校验失败都沿用 D71 的终止语义。
+
+| 编号 | 执行约定 | 验收依据 |
+| --- | --- | --- |
+| D75 · 文件参数 | `file` 在访问文件前检查路径、状态及属性类型。`stat` 拒绝无效的 `follow`、`get_checksum`、`get_md5`，保留合法布尔模板。 | `TestFilePlugin_ArgsValidation`、`TestStatPlugin_InvalidArgsNoLeakZeroIO`、`TestValidatePluginArgumentTypes` |
+| D76 · 等待条件 | `wait_for` 先校验端口、状态、正则和非负秒数，超时为 0 时只检查一轮。文件探测区分存在、不存在和回执异常，纯存在性探测不读取正文。缺少 SSH 转发客户端时不能判定端口已关闭。 | `TestWaitForPluginFileProbe`、`TestWaitForPluginMissingForwarder`、`TestWaitForPlugin_LocalPollingAndCancel` |
+| D77 · 断言 | `assert.that` 接受非空白表达式字符串或由此组成的非空列表。`[]string` 和 `[]any` 均逐项校验并求值，错误类型不会触发类型断言崩溃。 | `TestAssertPlugin_StrictValidation`、`TestAssertPlugin_Execute_StringSliceAndStringBool` |
+| D78 · 交互命令 | `expect` 在创建会话前渲染提示符键，拒绝重复键、非法正则、非字符串应答和非正超时。命令派发后缺少独立退出回执，失败或 `until` 未满足时停止重发。 | `TestInvalidRenderedArgumentsStopBeforeInvocation`、`TestExpectPlugin_ExecuteWithWriteOutcome`、`TestBuiltinWriteRetryLostReceipt/expect` |
+
+**验收**　macOS 核心包和 SDK 竞态检测、静态检查通过。CLI 普通、严格、内联模式各验证 5 份合法和 8 份非法输入。Ubuntu 测试机 `fleetkite-test-noble` 临时目录内通过 41 组插件和 3 组执行器测试。SSH 写入使用回环模拟，未运行长稳测试。
