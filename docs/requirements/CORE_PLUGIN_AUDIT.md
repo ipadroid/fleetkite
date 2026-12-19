@@ -425,3 +425,21 @@ GOTOOLCHAIN=go1.26.0 go test -race -count=100 -timeout 2m -run '^TestSSHLeaseDis
 ### 验收结果
 
 2026-12-19 已完成开发版验收。八个核心包、SDK 和插件 SDK 的竞态测试与静态检查通过。父日志器脱敏和同级执行器隔离专项通过 5 轮竞态检测。macOS 开发版 CLI 在本地剧本中依次完成动作、遇到条件求值错误、执行一次补偿，退出码为 1，记录 3 次尝试和 0 次重试。调试日志和 JSON 均未出现测试敏感值。双语指南与官网 CLI、剧本、变量共 6 个页面已同步，生产构建和内容检查通过。应用严格签名验证通过。本轮未开展长时间稳定性测试。
+
+<a id="extension-write-retries"></a>
+
+## 外置插件写入与重试、运行资源回收
+
+基线 `129a43a`。开发版实现和双语说明见 `7e59490`。以下约定面向核心执行器，未增加插件权限、清单字段或 SDK 线协议字段。
+
+| 编号 | 行为与边界 | 验收 |
+| --- | --- | --- |
+| D43 · P1 写入后重放 | 宿主记录已执行的写入和无法确认结果的写入。外置插件带 `until` 执行报错时，若存在其中一种记录，以 `extensionWriteError` 终止重试。脚本异常和写入后的 `failed_when` 失败同样终止，不能用 `ignore_errors` 允许重放。检查模式预演和无写入的普通错误保留原规则。 | `TestExtensionRetryContract`、`TestExtensionPostStopsAfterWriteFailure`、`TestExtensionWriteFailureBoundaries`。本地服务收到 POST 后断开连接，以及返回 202 后脚本抛错，配置三次尝试时各只收到一次。 |
+| D44 · P1 注册变量 | 重试中发生引擎错误且有结果时，写入失败状态与脱敏后的消息、差异，保留动作数据。父上下文取消或末次没有结果时恢复原绑定。保留无重试的单次执行超时不注册结果的契约。 | `TestEvaluateAttemptPublishesFailedEngineResultAcrossRetry`、`TestEvaluateAttemptEngineCancellationSemantics`、`TestExtensionInvocationLifecycle`。 |
+| D45 · P1 工作进程地址空间 | Linux Goja 子进程启动时读取 `/proc/self/statm`，按第一列页数计算虚拟地址空间基线。将 `RLIMIT_AS` 软硬上限分别收紧到基线加 512 MiB，保留更低的限制。设置失败在执行脚本前退出。非 Linux 保留原有堆保护。 | 在 `fleetkite-test-noble` 临时目录运行 linux/amd64 测试程序，通过 `/proc/<pid>/limits` 确认子进程两项限制均为 1847648256 字节，父进程无限制且未改变。低继承限制、堆预算、进程复用、丢回执测试通过。数值随启动基线变化，不代表 RSS 限额。 |
+| D46 · P2 多主机快照 | `VariablesFor` 对静态点路径模板内引用的主机去重，每台只执行一次 `Lookup`。动态键、混合表达式及普通 CEL 继续全量读取。 | `TestHostVarsSnapshotMultiHostTemplateFastPath`。256 主机、两个不同主机名、三处引用的准备基准各跑三轮。临时覆盖旧版 vars.go 并按旧版校验完整清单长度，分配量由 66344514 降为 1332733 B/op。此测量不包含远端执行。 |
+| D47 · P2 日志脱敏值累积 | 共享父日志器时，创建执行器后可登记 `defer runner.ReleaseSecretScope()`，最后一次运行及错误报告完成后释放。CLI 和 SDK 已接入。父级显式值、其他活跃作用域的同值、未释放的嵌套作用域仍受保护。释放后的执行器保留自身脱敏能力。 | `TestRunnerReleaseSecretScope`、`TestReleaseSecretScopeConcurrent`、`TestReleaseSecretScopeClearsBackingArray`。父级列表批量压缩并清除数组尾部引用。 |
+
+**使用限制**　成功执行后若 `until` 仍为假，执行器会按配置再次运行整个动作。非幂等写入应与状态查询分成两个任务。没有跨进程去重或自动撤销已发生写入的保证。Linux 进程限制只适用于 Goja 工作进程。
+
+**验收范围**　Go 1.26.0 下完成八个核心包、SDK 和插件 SDK 的竞态测试和静态检查。Node 26 完成双语官网构建，核对两种语言的 playbook 和 external-plugins 产物。macOS CLI 和应用构建通过，应用通过严格签名验证。未重启长时间稳定性测试。

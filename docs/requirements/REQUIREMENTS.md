@@ -271,6 +271,7 @@ FleetKite **借鉴** Ansible 的部分概念（inventory、group_vars、host_var
 
 ### 5.9 插件系统（概述）
 
+- [外置插件写入与重试、运行资源回收](CORE_PLUGIN_AUDIT.md#extension-write-retries)规定写入失败时的重试边界、注册变量终态、Linux 工作进程地址空间限制和共享日志作用域释放。
 - [执行器脱敏隔离、异常终态与运行指标](CORE_PLUGIN_AUDIT.md#runner-policy-metrics)规定执行器私有规则、条件错误不重放、补偿变量快照和调试指标口径。
 - [配置与插件仓库拆分、持续负载与故障注入](CORE_PLUGIN_AUDIT.md#p2-modules-soak)要求保持公开接口和授权快照语义，验证并发取消、写入回执丢失和 SSH 断流后的恢复。
 - [运行时资源隔离、容器健康检查与中断恢复、主机变量快照](CORE_PLUGIN_AUDIT.md#runtime-recovery)已完成开发版验收。Goja 使用独立工作进程，Wasm 限制并发实例，容器重建按健康状态提交，跨 Play 变量按需读取副本。

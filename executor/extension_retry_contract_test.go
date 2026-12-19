@@ -169,3 +169,39 @@ func TestExtensionPostStopsAfterWriteFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestExtensionWriteFailureBoundaries(t *testing.T) {
+	tr := NewTaskRunner(&config.Config{}, time.Second, logger.NewDiscardLogger(), 1, nil)
+	task := config.Task{Type: "demo/write", Register: "res", Until: "false", Retries: 2, Delay: 1, IgnoreErrors: true}
+	vs := plugin.NewVariableStore()
+	// A failed file write has no confirmable status. Do not report "applied".
+	host := &extensionHost{}
+	_, err := host.finishText("fs.write", "fixture", extension.TextRequest{Content: "new"}, "old", true, func() error {
+		return errors.New("unconfirmed transfer")
+	})
+	if err == nil || host.applied || !host.writeUnconfirmed {
+		t.Fatal("missing uncertainty after failed write")
+	}
+	unknown := tr.extensionResult(task.Type, extension.APIVersion15, host, extension.Output{}, err)
+	host = &extensionHost{}
+	host.operation("fs.write", extension.OperationApplied, "")
+	applied := tr.extensionResult(task.Type, extension.APIVersion15, host, extension.Output{}, nil)
+	// The invocation deadline may fire after the host has confirmed the write.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	late := tr.invokePlugin(ctx, pluginInvocation{local: &plugin.LocalConnection{Directory: t.TempDir()}, timeout: time.Second}, func(context.Context, plugin.ServerConnection) actionExecution {
+		cancel()
+		return applied
+	})
+	if !errors.Is(late.engineError, context.Canceled) {
+		t.Fatal("lost cancellation identity")
+	}
+	task.FailedWhen = "true"
+	for _, action := range []actionExecution{unknown, late, applied} {
+		var stopped *extensionWriteError
+		result, err := tr.evaluateAttempt(task, vs, action, true)
+		if !errors.As(err, &stopped) || result == nil || result.Status != plugin.StatusFailed || !strings.Contains(result.Msg, action.writeWarning) || vs.Get("res.msg") != result.Msg {
+			t.Fatalf("lost terminal write failure: %+v %v", result, err)
+		}
+	}
+}

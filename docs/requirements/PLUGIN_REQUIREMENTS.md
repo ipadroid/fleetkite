@@ -384,6 +384,7 @@ ABI 版本字符串为 `"1"`。请求、响应与输出的 JSON 载荷上限各 
 
 ### 11.1 已完成
 
+- [写入重试与 Linux 进程限制](CORE_PLUGIN_AUDIT.md#extension-write-retries)适用于开发版。外置插件执行出错且已写入或写入结果不明时，终止外层 `until` 重试。Linux Goja 子进程将虚拟地址空间软硬上限收紧至启动用量加 512 MiB，原有更低限制继续生效。
 - [运行时资源隔离](CORE_PLUGIN_AUDIT.md#runtime-recovery)已完成开发版验收。Goja 由当前程序启动工作进程，宿主保留审批、凭据和 Host 调度。每个宿主最多同时执行 4 个 Goja 调用和 4 个 Wasm 实例。等待名额计入 60 秒调用时限。Goja 的 128 MiB 堆对象采样阈值允许短时超出，Wasm 每个实例的线性内存上限保持 128 MiB。
 - [参数快照与编译复用](CORE_PLUGIN_AUDIT.md#plugin-invocation-snapshot)已完成。Goja 和 Wasm 直接使用已校验的参数快照。每个 Goja 工作进程最多复用 8 个入口编译程序，桥接脚本单独编译一次。虚拟机、授权检查和调用预算仍按次隔离。验收见 `TestExtensionInvocationLifecycle`、`TestGojaUsesValidatedArguments`、`TestWasmSDKContract/validated_arguments`、`TestGojaProgramCacheIdentityAndLRU` 和 `TestGojaInvocationIsolationConcurrent`。
 - [Goja 异常隔离](CORE_PLUGIN_AUDIT.md#task-expression-boundaries)已完成。脚本异常在调用时限内提取字符串或对象自身的字符串消息，正文最多 4096 个 UTF-16 码元。提取时禁止调用 Host API。调用结束后，错误链不再持有脚本抛出的异常对象。验收见 `TestGojaExceptionIsolation`、`TestGojaExceptionInspectionHasNoHostAccess` 和 `TestGojaExceptionSnapshotBoundsAndOutput`。
