@@ -135,7 +135,7 @@ func BenchmarkHostvarsPreparation(b *testing.B) {
 					tr.snapshotFacts()
 				}
 			})
-			for _, mode := range []string{"seed-all-hosts", "read-all-hosts"} {
+			for _, mode := range []string{"seed-all-hosts", "read-single-field", "read-single-template", "read-all-hosts"} {
 				b.Run(mode, func(b *testing.B) {
 					ctx := context.WithValue(b.Context(), playFactsKey{}, tr.snapshotFacts())
 					b.ReportAllocs()
@@ -145,8 +145,20 @@ func BenchmarkHostvarsPreparation(b *testing.B) {
 							if err != nil {
 								b.Fatal(err)
 							}
-							if mode == "read-all-hosts" && len(run.vars.Get("hostvars").(map[string]any)) != 2*size {
-								b.Fatal("missing inventory or aliases")
+							switch mode {
+							case "read-single-field":
+								if got := run.vars.Get("hostvars.bench-host-00.service.name"); got != "fixture" {
+									b.Fatalf("unexpected single field value: %v", got)
+								}
+							case "read-single-template":
+								vars := run.vars.VariablesFor("{{ hostvars.bench-host-00.service.name }}")
+								if got := vars["hostvars"].(map[string]any)["bench-host-00"].(map[string]any)["service"].(map[string]any)["name"]; got != "fixture" {
+									b.Fatalf("unexpected single template value: %v", got)
+								}
+							case "read-all-hosts":
+								if len(run.vars.Get("hostvars").(map[string]any)) != 2*size {
+									b.Fatal("missing inventory or aliases")
+								}
 							}
 						}
 					}

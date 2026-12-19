@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -48,5 +49,153 @@ func TestDeferredHostVarsReadsAndOverrides(t *testing.T) {
 	vs.Delete("hostvars")
 	if _, ok := vs.GetAll()["hostvars"]; ok {
 		t.Fatal("deleted binding reappeared")
+	}
+}
+
+func TestHostVarsLoaderMutationIsolation(t *testing.T) {
+	source := map[string]any{
+		"other": map[string]any{
+			"role":  "worker",
+			"items": []any{"a", "b"},
+			"tags":  []string{"t1", "t2"},
+		},
+	}
+	var calls atomic.Int64
+	vs := NewVariableStore()
+	vs.SetHostVarsLoader(func() map[string]any {
+		calls.Add(1)
+		return source
+	})
+
+	// 首次读取后立即篡改外部 source，不得影响缓存快照。
+	got1 := vs.Get("hostvars").(map[string]any)
+	source["other"].(map[string]any)["role"] = "external"
+	source["other"].(map[string]any)["items"].([]any)[0] = "external"
+	source["other"].(map[string]any)["tags"].([]string)[0] = "external"
+	delete(source, "other")
+
+	// 篡改 Get / GetAll / ActionVariables 返回值，不得污染同 store 后续读取。
+	got1["other"].(map[string]any)["role"] = "mutated-get"
+	got1["other"].(map[string]any)["items"].([]any)[0] = "mutated-get"
+	got1["other"].(map[string]any)["tags"].([]string)[0] = "mutated-get"
+	delete(got1, "other")
+
+	gotAll := vs.GetAll()["hostvars"].(map[string]any)
+	gotAll["other"].(map[string]any)["role"] = "mutated-getall"
+
+	raw, _ := vs.ActionVariables(true, false)
+	raw["hostvars"].(map[string]any)["other"].(map[string]any)["role"] = "mutated-action"
+
+	if v := vs.Get("hostvars.other.role"); v != "worker" {
+		t.Fatalf("role polluted: got %v, want worker", v)
+	}
+	if v := vs.Get("hostvars.other.items[0]"); v != "a" {
+		t.Fatalf("items[0] polluted: got %v, want a", v)
+	}
+	if got := vs.Get("hostvars.other.tags").([]string); !reflect.DeepEqual(got, []string{"t1", "t2"}) {
+		t.Fatalf("tags polluted: got %#v", got)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("loader ran %d times, want 1", calls.Load())
+	}
+}
+
+type countingSnapshot struct {
+	allCalls    atomic.Int64
+	lookupCalls atomic.Int64
+	data        map[string]any
+}
+
+func (s *countingSnapshot) All() map[string]any {
+	s.allCalls.Add(1)
+	return cloneValue(s.data).(map[string]any)
+}
+
+func (s *countingSnapshot) Lookup(path []string) (any, bool) {
+	s.lookupCalls.Add(1)
+	v, ok := traversePath(s.data, path)
+	if !ok {
+		return nil, false
+	}
+	return cloneValue(v), true
+}
+
+func TestHostVarsSnapshotLookupAndTemplateFastPath(t *testing.T) {
+	snap := &countingSnapshot{
+		data: map[string]any{
+			"worker": map[string]any{
+				"role":  "backend",
+				"path":  "health",
+				"items": []any{"first", "second"},
+			},
+			"db": map[string]any{
+				"role": "postgres",
+			},
+		},
+	}
+
+	vs := NewVariableStore()
+	vs.SetHostVarsSnapshot(snap, false)
+
+	// 单字段与数组下标读取不应触发 All。
+	if got := vs.Get("hostvars.worker.role"); got != "backend" {
+		t.Fatalf("got %v, want backend", got)
+	}
+	if got := vs.Get("hostvars.worker.items[1]"); got != "second" {
+		t.Fatalf("got %v, want second", got)
+	}
+	if got := vs.Get("hostvars.missing.role"); got != "" {
+		t.Fatalf("got %v, want empty", got)
+	}
+
+	// 单主机字面量模板不应触发 All。
+	for _, tpl := range []string{
+		"{{ hostvars.worker.role }}",
+		"http://{{ hostvars.worker.role }}/{{ hostvars.worker.path }}",
+		"{{ hostvars.worker.role | default('fallback') }}",
+	} {
+		vars := vs.VariablesFor(tpl)
+		hv := vars["hostvars"].(map[string]any)
+		if len(hv) != 1 || hv["worker"] == nil {
+			t.Fatalf("template %q unexpected hostvars: %#v", tpl, hv)
+		}
+	}
+	if snap.allCalls.Load() != 0 {
+		t.Fatalf("single-host reads unexpectedly called All %d times", snap.allCalls.Load())
+	}
+	if snap.lookupCalls.Load() == 0 {
+		t.Fatal("expected Lookup to be called")
+	}
+
+	// 非平凡或跨主机表达式必须回退到 All。
+	for _, expr := range []string{
+		"{{ hostvars }}",
+		"{{ hostvars.worker.role }}-{{ hostvars.db.role }}",
+		"{{ hostvars['worker'].role }}",
+		"hostvars.worker.role == 'backend'",
+	} {
+		before := snap.allCalls.Load()
+		_ = vs.VariablesFor(expr)
+		if snap.allCalls.Load() != before+1 {
+			t.Fatalf("expression %q did not fall back to All", expr)
+		}
+	}
+
+	// eager=true 时 ActionVariables(false, true) 包含 hostvars，但单字段 Get 仍走 Lookup。
+	eagerStore := NewVariableStore()
+	eagerSnap := &countingSnapshot{data: snap.data}
+	eagerStore.SetHostVarsSnapshot(eagerSnap, true)
+	if got := eagerStore.Get("hostvars.worker.role"); got != "backend" {
+		t.Fatalf("eager Get got %v, want backend", got)
+	}
+	if eagerSnap.allCalls.Load() != 0 {
+		t.Fatalf("eager single-field Get called All %d times", eagerSnap.allCalls.Load())
+	}
+	raw, masked := eagerStore.ActionVariables(false, true)
+	if raw["hostvars"] == nil || masked["hostvars"] == nil {
+		t.Fatal("eager snapshot missing from ActionVariables(false, true)")
+	}
+	if eagerSnap.allCalls.Load() != 1 {
+		t.Fatalf("expected ActionVariables(false, true) to call All once, got %d", eagerSnap.allCalls.Load())
 	}
 }

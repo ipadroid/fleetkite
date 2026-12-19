@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/ipadroid/fleetkite/config"
@@ -21,28 +22,63 @@ type hostFacts struct {
 type onceFactsKey struct{}
 type playFactsKey struct{}
 type playFacts struct {
-	own   map[string]map[string]any
-	hosts []hostVarsEntry
-	eager bool
+	own      map[string]map[string]any
+	hostvars *hostVarsSnapshot
+	eager    bool
 }
 
-type hostVarsEntry struct {
-	label  string
-	alias  string
-	values map[string]any
+// hostVarsSnapshot 为单个 Play 持有的私有不可变主机变量快照，按 label 和 alias 建立索引。
+// 内部 map/slice 在构造后绝不修改，每次对外返回均执行深拷贝和动态脱敏检查。
+type hostVarsSnapshot struct {
+	runner *TaskRunner
+	index  map[string]map[string]any
 }
 
-func (tr *TaskRunner) copyHostVars(snapshot []hostVarsEntry) map[string]any {
-	hosts := make(map[string]any, len(snapshot)*2)
-	for _, host := range snapshot {
-		// Recheck for secrets registered since the Play snapshot was taken.
-		values := tr.safeFacts(host.values)
-		hosts[host.label] = values
-		if host.alias != "" {
-			hosts[host.alias] = values
-		}
+func (s *hostVarsSnapshot) All() map[string]any {
+	hosts := make(map[string]any, len(s.index))
+	for name, values := range s.index {
+		// 每次返回前重新执行动态脱敏与深拷贝，确保调用方修改无法污染快照或其他读取。
+		hosts[name] = s.runner.safeFacts(values)
 	}
 	return hosts
+}
+
+func (s *hostVarsSnapshot) Lookup(path []string) (any, bool) {
+	if len(path) == 0 {
+		return s.All(), true
+	}
+	host, ok := s.index[path[0]]
+	if !ok {
+		return nil, false
+	}
+	var current any = host
+	for _, part := range path[1:] {
+		if strings.HasPrefix(part, "[") && strings.HasSuffix(part, "]") {
+			index, err := strconv.Atoi(strings.Trim(part, "[]"))
+			if err != nil {
+				return nil, false
+			}
+			slice, ok := current.([]any)
+			if !ok || index < 0 || index >= len(slice) {
+				return nil, false
+			}
+			current = slice[index]
+			continue
+		}
+		m, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if plugin.IsSensitiveKey(part) || part == "hostvars" {
+			return nil, false
+		}
+		next, exists := m[part]
+		if !exists {
+			return nil, false
+		}
+		current = next
+	}
+	return s.runner.safeFactValue(current)
 }
 
 func (tr *TaskRunner) safeFacts(values map[string]any) map[string]any {
@@ -134,8 +170,11 @@ func (tr *TaskRunner) snapshotFacts() playFacts {
 	tr.facts.mu.RLock()
 	defer tr.facts.mu.RUnlock()
 	snapshot := playFacts{
-		own:   make(map[string]map[string]any, len(tr.config.Servers)),
-		hosts: make([]hostVarsEntry, 0, len(tr.config.Servers)),
+		own: make(map[string]map[string]any, len(tr.config.Servers)),
+		hostvars: &hostVarsSnapshot{
+			runner: tr,
+			index:  make(map[string]map[string]any, len(tr.config.Servers)*2),
+		},
 	}
 	names := make(map[string]int)
 	for _, server := range tr.config.Servers {
@@ -152,18 +191,22 @@ func (tr *TaskRunner) snapshotFacts() playFacts {
 		host["facts"] = tr.safeFacts(facts)
 		host["inventory_hostname"] = effective.IP
 		host["port"] = effective.Port
-		entry := hostVarsEntry{label: effective.IP, values: host}
+		label := effective.IP
+		alias := ""
 		if names[effective.IP] > 1 {
-			entry.label = key
+			label = key
 		} else {
-			entry.alias = effective.User + "@" + net.JoinHostPort(effective.IP, strconv.Itoa(effective.Port))
+			alias = effective.User + "@" + net.JoinHostPort(effective.IP, strconv.Itoa(effective.Port))
+		}
+		snapshot.hostvars.index[label] = host
+		if alias != "" {
+			snapshot.hostvars.index[alias] = host
 		}
 		// A sensitive inventory name or an "answer" field can make otherwise
 		// safe facts contribute to redaction. Preserve eager scanning in that case.
 		if !snapshot.eager {
-			snapshot.eager = len(plugin.SensitiveValues(map[string]any{"hostvars": map[string]any{entry.label: host}})) > 0 || plugin.IsSensitiveKey(entry.alias)
+			snapshot.eager = len(plugin.SensitiveValues(map[string]any{"hostvars": map[string]any{label: host}})) > 0 || plugin.IsSensitiveKey(alias)
 		}
-		snapshot.hosts = append(snapshot.hosts, entry)
 	}
 	return snapshot
 }

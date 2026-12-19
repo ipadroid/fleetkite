@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -245,5 +246,141 @@ func TestHostVarsRedactionTiming(t *testing.T) {
 				t.Fatal("missing sensitive host name scan")
 			}
 		})
+	}
+}
+
+func TestPlayHostvarsImmutableSameStoreCrossStoreExternalAndConcurrent(t *testing.T) {
+	sourceDetails := map[string]any{
+		"label": "initial",
+		"items": []any{"item-0", map[string]any{"nested": "n0"}},
+		"tags":  []string{"tag-0", "tag-1"},
+	}
+	factDetails := map[string]any{
+		"state": "fact-initial",
+		"nums":  []any{1, 2},
+	}
+	first := config.Server{
+		IP: "web1", User: "ops", Port: 22, Connection: "local",
+		Vars: map[string]any{"details": sourceDetails},
+	}
+	second := config.Server{
+		IP: "web2", User: "ops", Port: 22, Connection: "local",
+		Vars: map[string]any{"role": "standby"},
+	}
+	tr := &TaskRunner{
+		config:   &config.Config{Servers: []config.Server{first, second}},
+		logger:   logger.NewDiscardLogger(),
+		runState: runState{facts: &hostFacts{values: map[string]map[string]any{serverKey(first): {"fact_details": factDetails}}}},
+	}
+	snapshot := tr.snapshotFacts()
+	ctx := context.WithValue(t.Context(), playFactsKey{}, snapshot)
+
+	// 外部来源在快照之后被篡改，不得影响快照读取。
+	sourceDetails["label"] = "external-var"
+	sourceDetails["items"].([]any)[0] = "external-item"
+	sourceDetails["items"].([]any)[1].(map[string]any)["nested"] = "external-nested"
+	sourceDetails["tags"].([]string)[0] = "external-tag"
+	factDetails["state"] = "external-fact"
+	factDetails["nums"].([]any)[0] = 999
+
+	run1, err := tr.startHostPlay(ctx, first, config.Play{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run2, err := tr.startHostPlay(ctx, second, config.Play{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 同一主机再次使用同一快照启动，本地 own facts 也必须隔离。
+	run1Again, err := tr.startHostPlay(ctx, first, config.Play{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run1.vars.Get("fact_details").(map[string]any)["state"] = "own-mutated"
+	if got := run1Again.vars.Get("fact_details.state"); got != "fact-initial" {
+		t.Fatalf("own facts leaked across starts: %v", got)
+	}
+
+	// 同 store：篡改 Get / GetAll / ActionVariables 返回值不得污染后续读取。
+	hvGet := run1.vars.Get("hostvars").(map[string]any)
+	hvGet["web1"].(map[string]any)["details"].(map[string]any)["label"] = "mutated-get"
+	hvGet["web1"].(map[string]any)["details"].(map[string]any)["items"].([]any)[1].(map[string]any)["nested"] = "mutated-get"
+	hvGet["web1"].(map[string]any)["details"].(map[string]any)["tags"].([]string)[0] = "mutated-get"
+	delete(hvGet, "web2")
+
+	hvAll := run1.vars.GetAll()["hostvars"].(map[string]any)
+	hvAll["web1"].(map[string]any)["details"].(map[string]any)["label"] = "mutated-getall"
+	delete(hvAll, "web2")
+
+	raw, _ := run1.vars.ActionVariables(true, false)
+	raw["hostvars"].(map[string]any)["web1"].(map[string]any)["details"].(map[string]any)["label"] = "mutated-action"
+	delete(raw["hostvars"].(map[string]any), "web2")
+
+	// 验证同 store 与跨 store 均保持初始不可变值。
+	for name, vs := range map[string]*plugin.VariableStore{"same-store": run1.vars, "cross-store": run2.vars} {
+		if got := vs.Get("hostvars.web1.details.label"); got != "initial" {
+			t.Fatalf("%s label polluted: %v", name, got)
+		}
+		if got := vs.Get("hostvars.web1.details.items[0]"); got != "item-0" {
+			t.Fatalf("%s items[0] polluted: %v", name, got)
+		}
+		if got := vs.Get("hostvars.web1.details.items[1].nested"); got != "n0" {
+			t.Fatalf("%s nested item polluted: %v", name, got)
+		}
+		if got := vs.Get("hostvars.web1.details.tags").([]string); !reflect.DeepEqual(got, []string{"tag-0", "tag-1"}) {
+			t.Fatalf("%s tags polluted: %#v", name, got)
+		}
+		if got := vs.Get("hostvars.web1.facts.fact_details.state"); got != "fact-initial" {
+			t.Fatalf("%s facts polluted: %v", name, got)
+		}
+		if got := vs.Get("hostvars.web2.role"); got != "standby" {
+			t.Fatalf("%s web2 missing or polluted: %v", name, got)
+		}
+		// 单主机字面量模板渲染。
+		vars := vs.VariablesFor("{{ hostvars.web1.details.label }}")
+		if rendered := plugin.RenderString("{{ hostvars.web1.details.label }}", vars); rendered != "initial" {
+			t.Fatalf("%s template rendered %q, want initial", name, rendered)
+		}
+	}
+
+	// 并发读取并篡改各自返回的可变拷贝。
+	var wg sync.WaitGroup
+	for i := range 16 {
+		target := run1.vars
+		if i%2 == 1 {
+			target = run2.vars
+		}
+		wg.Go(func() {
+			for range 20 {
+				m := target.Get("hostvars").(map[string]any)
+				m["web1"].(map[string]any)["details"].(map[string]any)["label"] = "race-write"
+				delete(m, "web2")
+				if v := target.Get("hostvars.web1.details.label"); v != "initial" {
+					t.Errorf("concurrent read polluted: %v", v)
+				}
+				if v := target.Get("hostvars.web2.role"); v != "standby" {
+					t.Errorf("concurrent read web2 polluted: %v", v)
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	// 延迟脱敏：在快照之后注册 secret，单字段、嵌套 map、slice 与全量读取均须脱敏。
+	tr.logger.AddSecrets("initial", "item-0", "tag-0")
+	if got := run1.vars.Get("hostvars.web1.details.label"); got != "" {
+		t.Fatalf("late secret not redacted on single field: %v", got)
+	}
+	if got := run1.vars.Get("hostvars.web1.details.items[0]"); got != "" {
+		t.Fatalf("late secret not redacted on slice element: %v", got)
+	}
+	if got := run1.vars.Get("hostvars.web1.details.tags").([]string); !reflect.DeepEqual(got, []string{"", "tag-1"}) {
+		t.Fatalf("late secret not redacted on []string: %#v", got)
+	}
+	if _, exists := run1.vars.Get("hostvars.web1.details").(map[string]any)["label"]; exists {
+		t.Fatal("late secret key remained in nested map")
+	}
+	if got := run1.vars.Get("hostvars").(map[string]any)["web1"].(map[string]any)["details"].(map[string]any); got["label"] != nil {
+		t.Fatalf("late secret remained in full map: %#v", got)
 	}
 }

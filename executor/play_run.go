@@ -191,7 +191,8 @@ func (tr *TaskRunner) startHostPlay(ctx context.Context, server config.Server, p
 
 	vs.MergeVars(tr.config.TargetVars(server))
 	snapshot, _ := ctx.Value(playFactsKey{}).(playFacts)
-	vs.MergeVars(snapshot.own[serverKey(tr.config.GetEffectiveServer(server))])
+	// 从私有不可变快照拷贝当前主机 own facts，避免多次启动或本地修改互相污染。
+	vs.MergeVars(tr.safeFacts(snapshot.own[serverKey(tr.config.GetEffectiveServer(server))]))
 
 	// Merge play-level vars (these override global vars)
 	if play.Vars != nil {
@@ -215,14 +216,8 @@ func (tr *TaskRunner) startHostPlay(ctx context.Context, server config.Server, p
 		vs.Set("key_path", server.KeyPath)
 	}
 	vs.Set("port", server.Port)
-	if snapshot.hosts != nil {
-		hosts := snapshot.hosts
-		load := func() map[string]any { return tr.copyHostVars(hosts) }
-		if snapshot.eager {
-			vs.Set("hostvars", load())
-		} else {
-			vs.SetHostVarsLoader(load)
-		}
+	if snapshot.hostvars != nil {
+		vs.SetHostVarsSnapshot(snapshot.hostvars, snapshot.eager)
 	}
 
 	// Track notified handlers and runtime dynamic handler registrations
