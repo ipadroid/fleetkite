@@ -94,62 +94,7 @@ Every version upgrade (a changed digest) requires `lock` and `trust` to run agai
 
 ## The security audit
 
-Quick audit runs eight read-only checks on up to 32 Linux hosts.
-
-1. SSH server configuration
-2. SSH authentication failures and unusual login activity
-3. Ports listening on all interfaces
-4. Firewall and Fail2ban status
-5. Privileged accounts and sudo permissions for the current user
-6. Scheduled tasks and processes with high CPU usage
-7. Disk usage, memory and system load
-8. Pending security updates
-
-It produces a 0–100 health score with red / yellow / blue / green risk items, and can export an offline HTML report.
-
-**Development build · Audit results and scoring.** Built-in audits skip disabled checks. Reports keep confirmed findings and show how many applicable checks finished on each host. A host needs at least one applicable check and all such checks must finish for it to receive a score. If one of eight checks times out, the report shows 7/8 and a dash (`—`) for the score. The average includes only scored hosts and shows their count. Historical reports keep their original scores. Listening on all interfaces does not establish internet reachability. An SSH log sample may cover less than 24 hours. A log read error does not count as zero failures.
-
-**Development build · Start an audit**
-
-1. Open **Security audit → Start audit**. The default **Standard audit** has 16 checks. Choose **Quick audit** for eight daily checks. Both use the workspace switches, thresholds and allowed ports. Standard adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health and reboot status.
-2. Select up to 32 Linux hosts individually, by group or across the inventory. Click **Start audit** and review the plan and hosts. Verify the SSH fingerprint on first connection. Read-only checks never apply remediation. The page shows the current step, elapsed time and completed host count. The report opens when the audit finishes.
-3. To repeat the audit, choose **Schedule**. The same task dialog used in Scheduled Tasks opens on this page with the selected scope and fixed version. Set the timing and notifications, then save to return to the audit page. Group membership and the full inventory are resolved at each scheduled run.
-4. Open **Reports** to review risks, incomplete checks and redacted evidence, or export offline HTML. Reports compare runs of the same plan by asset and check ID. Only an explicit pass resolves a risk. Version and coverage changes appear separately.
-
-**Customize a plan**
-
-Open **Plans** and choose **Customize** beside a preset. Toggle checks directly, expand a row to change its parameters or edit YAML. Choose **Save draft only** for a single-host trial. **Save and use** creates a fixed version locally and returns to host selection. Execution requires confirmation. Draft edits leave existing schedules unchanged. To roll back, select an earlier version in the scheduled task.
-
-To check Nginx, install and approve `examples/plugins/service-status` in Plugin Manager. Add a service check and select its exact version. Saving validates IDs, conditions, arguments, pins and permissions offline, including disabled checks. External plugins can request only `facts.read` and `service.status`. Missing versions, digest mismatches and revoked approvals block execution. Security audits accept read-only plans. Run general projects in the playbook workbench.
-
-**Production audit** (24 checks) adds eight checks to the standard plan. All eight start disabled. Review the permitted target before enabling a check. Set `audit.enabled` explicitly in YAML. Use `when` to scope assets. Each check and target pair can be enabled once per plan. Failed reads remain incomplete. Existing plans, schedules and external plugin permissions stay unchanged.
-
-| Check | Configuration |
-| --- | --- |
-| Certificate expiry · `certificate_expiry` | Set `target` to an absolute path to a local PEM certificate (.pem or .crt). Only the expiry date is checked. The warning window (`limit`) is 1–3650 days, default 30. |
-| Container policy · `container_policy` | Use `docker:NAME` or `podman:NAME`. Checks local running, privileged, health, host network and PID settings. Reports omit environment variables. |
-| Critical service · `critical_services` | Select a specific `.service` unit. Set `expected` to `active` or `inactive`. |
-| Backup freshness · `backup_freshness` | Specify an absolute directory path. Checks the latest modification time of nonempty regular files directly under it. Set `limit` to 1–87600 hours, default 24. Verify recoverability separately. |
-| Kernel policy · `kernel_policy` | Select one parameter in the form. Quote its numeric `expected` value in YAML, for example `"1"`. |
-| Startup drift · `startup_drift` | Takes a digest of enabled systemd service and timer names. Omit `target`. |
-| Log anomalies · `log_anomalies` | Select a non-SSH service unit. Counts errors and higher-priority events over 1–1440 minutes (`limit`, default 60). |
-| SSH authorization drift · `ssh_authorization_drift` | Specify an absolute path ending in `/authorized_keys`. The host computes a digest of the public key fingerprint set. Reports omit key text and comments. |
-
-For startup and SSH authorization drift, omit `expected` on the first trial. Review the reference digest in the report evidence, verify the baseline independently, then copy its 64 lowercase hexadecimal characters into `expected` and rerun. The check remains incomplete until confirmation. Use separate scopes for assets with different baselines.
-
-System resources, time synchronization, filesystem health, reboot hints, critical services, backup freshness and log anomalies contribute to Health. The other checks contribute to Security. High CPU alone is advisory. Each dimension shows a dash when no check applies or a check is incomplete. The combined score deducts each applicable finding once and is withheld if any check is incomplete. Past reports retain their scores.
-
-Update checks use local metadata without refreshing repositories. Missing timestamps or metadata older than seven days leave the check incomplete. Offline lifecycle data covers [Ubuntu standard security maintenance](https://ubuntu.com/about/release-cycle) and [Rocky Linux major releases](https://docs.rockylinux.org/releases/). The 2026-12-20 snapshot is valid through 2027-06-30. Unknown versions, expired data and uncertain end dates leave support status unconfirmed.
-
-For `args.check: system_health`, the defaults for `disk_medium_percent` and `disk_high_percent` are 80 and 90. The defaults for `mem_medium_percent` and `mem_high_percent` are 85 and 95. Use integers from 1 to 100 with medium below high. At the defaults, 84% disk usage is a medium risk.
-
-Each check needs a unique `audit.id`. The execution condition `when` can read only `host.id`, `host.name`, `host.ip`, `host.port` and `host.user`. For external checks, `audit.pass_when` can read only the plugin’s returned data as `result`. Both conditions use boolean CEL expressions without templates. For `args.unit: nginx.service`, the condition `result.exists && result.activeState == 'active'` records a stopped or missing service at `audit.severity`. A failed query or missing required result field leaves the check incomplete. The report keeps confirmed risks and withholds the host score.
-
-For the frequent risks (SSH hardening, a basic firewall, Fail2ban) the desktop app can generate a standard hardening playbook **with its own safety preconditions** and jump to the playbook workbench. The playbook never changes a live configuration silently: you confirm the change with a diff preview (`--check --diff`) and then run it.
-
-<Callout title="The audit is read-only; hardening needs consent">
-The built-in baseline uses read-only collection scripts, and nothing is installed on the managed host — no resident agent, no eBPF, no auditd. The hardening playbooks need you to run them explicitly and preview them first.
-</Callout>
+The [Security Audit guide](/docs/security-audit) covers the three presets, host selection, custom read-only checks, and scheduled audits. Hosts with incomplete checks retain any confirmed findings but receive no score. Review generated hardening playbooks separately before running them.
 
 ## Next steps
 

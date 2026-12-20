@@ -11,6 +11,8 @@ The page provides three top-level tabs:
 - **Plans**: manage your drafts and published fixed versions, customize presets, or adjust **Default thresholds and exclusions**.
 - **Reports**: browse audit history, inspect host findings, export offline HTML reports, or delete old entries.
 
+**First run:** choose **Standard audit**, select one known Linux host and click **Start audit**. Verify the target and SSH fingerprint before continuing. Open incomplete checks in the report before interpreting the score.
+
 <figure>
   <img
     src="/screenshots/audit-start.png"
@@ -193,7 +195,7 @@ The **External plugin dependencies** section automatically scans every external 
 
 - **Read-only allowlist**: external plugins used in audit plans may only request `facts.read` and `service.status`. Extra or duplicate permissions are blocked.
 - **Install and approve in Plugin Manager**: the editor never installs or approves plugins itself. Open **Plugin Manager** to install (for example `examples/plugins/service-status`), review permissions, and approve the exact version.
-- **Exact version locks**: unlocked plugins require selecting an exact version (`version · first 12 digest chars`). Once saved and pinned, the digest is **Locked** and cannot be altered inside the editor—branch a copy or manage versions in Plugin Manager to upgrade.
+- **Exact version locks**: unlocked plugins require selecting an exact version (`version · first 12 digest chars`). Once saved and pinned, the digest is **Locked** and cannot be altered inside the editor. Copies of published versions retain their locks. To use a new version, start a separate plan and select the approved version.
 
 Dependency statuses include:
 

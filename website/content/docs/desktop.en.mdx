@@ -64,7 +64,7 @@ Open "SFTP files" in the right toolbar to manage remote directories. Drag-and-dr
 
 ![The playbook workbench (Chinese interface) showing project cards, task list, YAML view switch, and automation entry](/screenshots/playbook-workbench.png)
 
-**Development build · Editing playbooks safely**
+**Editing playbooks safely**
 
 Renaming a task in a flat playbook keeps top-level roles and handlers in place. The editor switches to YAML for values that could change during conversion, such as `0123`, `22.0` or integers outside JavaScript’s safe range. Edit the original source there. Quote a value only when it should be a string.
 
@@ -72,7 +72,7 @@ Saving checks built-in arguments and task controls offline. For example, a stopp
 
 When choosing a different version before the first save, check both version numbers and the first eight characters of each SHA-256 digest in the confirmation dialog. Cancel to keep your current version and draft. Filling an example into an existing draft also asks for confirmation before replacing matching fields.
 
-**Development build · Run condition**. Edit `when` directly in the task or block form. In the main playbook and task file lists, click the `when` badge to open the editor. Reference variables directly in CEL without `{{ }}`. For example, enter `fleetkite_os_family == 'RedHat'` to run only on the Red Hat family. Leave the field empty to remove the condition. Existing booleans and nested lists keep their types when you edit other fields.
+**Run condition**. Edit `when` directly in the task or block form. In the main playbook and task file lists, click the `when` badge to open the editor. Reference variables directly in CEL without `{{ }}`. For example, enter `fleetkite_os_family == 'RedHat'` to run only on the Red Hat family. Leave the field empty to remove the condition. Existing booleans and nested lists keep their types when you edit other fields.
 
 Saving checks the CEL syntax of `when`, `failed_when`, `changed_when` and `until`. A single `=` in a comparison blocks the save and points to the line and column inside the expression. Use `==` for equality. Variable availability and the result of each condition are determined at runtime.
 
@@ -80,11 +80,11 @@ Saving checks the CEL syntax of `when`, `failed_when`, `changed_when` and `until
 
 Search playbooks and roles at the top of each list. Each project card provides buttons to pin, duplicate, run, edit, or delete the project: pinned projects stay first; **edit only renames the project**; a copy keeps the saved configuration, private tasks, roles, bundled files, and plugin pins, but starts without schedules, webhooks, or execution history.
 
-The line on each card shows the last run: green means success, red means failure or interruption, blue means queued or running, and gray means no runs. Open **More → Automation** to manage both scheduled tasks and local webhooks for the project in a single dialog (the duplicate menu item has been removed). Clicking the gray clock at the top-right of an unscheduled card opens the same creation dialog; a blue clock takes you to [Scheduled Tasks](/docs/scheduled-tasks) and highlights all schedules for the project, including paused ones.
+The line on each card shows the last run: green means success, red means failure or interruption, blue means queued or running, and gray means no runs. Open **More → Automation** to manage both scheduled tasks and local webhooks for the project in a single dialog. Clicking the gray clock at the top-right of an unscheduled card opens the same creation dialog; a blue clock takes you to [Scheduled Tasks](/docs/scheduled-tasks) and highlights all schedules for the project, including paused ones.
 
 **Playbook preflight**. Open the status beside the last run or choose **More → Playbook preflight** after saving your drafts. The offline report checks target matches, task arguments, statically referenced roles and task files, plugin pins and approvals. The report groups errors, warnings and deferred checks. Use the file, task and field paths to locate invalid conditions. Review warnings such as privilege escalation and removal. Dynamic references and templated plugin arguments need runtime checks. Preflight does not contact hosts, verify logins or predict remote changes.
 
-**Development build · Version changes and edit conflicts**. Before switching an existing plugin version or upgrading multiple projects, review the affected tasks, added permissions and approval status. A known argument incompatibility blocks the switch for that project. Approvals do not carry over to a different digest. When saving a playbook, task file or role file, review any changes to the original content and keep a copy of edits you need before reloading.
+**Version changes and edit conflicts**. Before switching an existing plugin version or upgrading multiple projects, review the affected tasks, added permissions and approval status. A known argument incompatibility blocks the switch for that project. Approvals do not carry over to a different digest. When saving a playbook, task file or role file, review any changes to the original content and keep a copy of edits you need before reloading.
 
 In Plugin Manager, check the version and the first 12 characters of the SHA-256 digest before switching versions, revoking approval, unlinking a project, or uninstalling a package. Unlinking leaves task files unchanged. Remove or replace references before the next run.
 

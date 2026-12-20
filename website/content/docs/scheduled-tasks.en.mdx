@@ -16,6 +16,8 @@ Open **Scheduled Tasks** in the sidebar to access two tabs:
 - **Tasks**: view all scheduled tasks, toggle switches, Cron expressions, next run times, last run statuses, and notification settings. Search by task name, target, or Cron expression, and filter by **All**, **Enabled**, or **Paused**.
 - **Notification Channels**: manage reusable IM webhook channels (Feishu, DingTalk, WeCom, Telegram, Slack, Discord, and Custom Webhook) with credentials encrypted in your local workspace.
 
+**Example: a daily check at 02:00.** Click **+ New Scheduled Task**, choose a playbook and select **Daily**. Set the time to 02:00, review the next five runs and choose when to receive notifications. Save, then check the next run in the task list.
+
 ![The Scheduled Tasks center (Chinese interface) showing the task list, switches, next run times, and actions](/screenshots/schedules.png)
 
 ## Creating and managing tasks
@@ -51,7 +53,7 @@ You can create a scheduled task from three places:
 
 ## Cron builder and syntax
 
-The builder provides six visual modes and calls the backend preview API (debounced by 150 ms) to display a human-readable summary plus the **next 5 trigger times in your local time zone**:
+The builder provides six visual modes and displays a human-readable summary plus the **next 5 trigger times in your local time zone**:
 
 - **Every N min/hr**: quick chips for `1 / 5 / 10 / 15 / 30` minutes or `1 / 2 / 4 / 6 / 12` hours.
 - **Hourly**: choose the minute within each hour.
