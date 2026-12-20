@@ -119,6 +119,8 @@ export function GetActiveWorkspaceDir():Promise<string>;
 
 export function GetAuditPlan(arg1:number):Promise<sdk.AuditPlanDocument>;
 
+export function GetAuditPlanRelease(arg1:number):Promise<sdk.AuditPlanDocument>;
+
 export function GetAutoRespondRules():Promise<Array<sdk.AutoRespondRule>>;
 
 export function GetDefaultWorkspaceDir():Promise<string>;
@@ -187,6 +189,8 @@ export function InstallLocalPlugin(arg1:boolean):Promise<sdk.ManagedPlugin>;
 
 export function ListAllExecutions(arg1:number):Promise<Array<sdk.Execution>>;
 
+export function ListAuditPlanReleases():Promise<Array<sdk.AuditPlanRelease>>;
+
 export function ListAuditPlans():Promise<Array<sdk.AuditPlanSummary>>;
 
 export function ListExecutions(arg1:number,arg2:number):Promise<Array<sdk.Execution>>;
@@ -243,6 +247,8 @@ export function PingHostICMP(arg1:number):Promise<main.PingResult>;
 
 export function PreflightProject(arg1:number):Promise<sdk.ProjectCheckReport>;
 
+export function PreviewAuditMigration(arg1:number,arg2:boolean):Promise<sdk.AuditMigrationPreview>;
+
 export function PreviewCronSchedule(arg1:string,arg2:number):Promise<main.CronPreviewResult>;
 
 export function PreviewInventoryImportFile(arg1:string,arg2:string):Promise<sdk.InventoryImportPreview>;
@@ -250,6 +256,8 @@ export function PreviewInventoryImportFile(arg1:string,arg2:string):Promise<sdk.
 export function PreviewPluginChange(arg1:number,arg2:string,arg3:string):Promise<sdk.ProjectCheckReport>;
 
 export function PreviewProjectTargets(arg1:number,arg2:number,arg3:string):Promise<sdk.TargetPreview>;
+
+export function PublishAuditPlan(arg1:sdk.AuditPlanDocument):Promise<sdk.AuditPlanRelease>;
 
 export function ReadExecutionLog(arg1:number):Promise<string>;
 
@@ -286,6 +294,8 @@ export function RunScheduledTaskNow(arg1:number):Promise<number>;
 export function RunSecurityAudit(arg1:Array<number>):Promise<securityaudit.Report>;
 
 export function RunSecurityAuditByTarget(arg1:string,arg2:Array<number>,arg3:Array<number>):Promise<securityaudit.Report>;
+
+export function RunSecurityAuditRelease(arg1:string,arg2:Array<number>,arg3:Array<number>,arg4:number):Promise<securityaudit.Report>;
 
 export function RunSecurityAuditWithOptions(arg1:string,arg2:Array<number>,arg3:Array<number>,arg4:number):Promise<securityaudit.Report>;
 

@@ -1280,6 +1280,22 @@ export namespace sdk {
 	        this.skipped = source["skipped"];
 	    }
 	}
+	export class AuditMigrationPreview {
+	    source: string;
+	    mapped: number;
+	    pending: number;
+
+	    static createFrom(source: any = {}) {
+	        return new AuditMigrationPreview(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.source = source["source"];
+	        this.mapped = source["mapped"];
+	        this.pending = source["pending"];
+	    }
+	}
 	export class AuditPlanDocument {
 	    id: number;
 	    name: string;
@@ -1296,6 +1312,24 @@ export namespace sdk {
 	        this.name = source["name"];
 	        this.source = source["source"];
 	        this.pins = source["pins"];
+	    }
+	}
+	export class AuditPlanRelease {
+	    id: number;
+	    plan_id: number;
+	    name: string;
+	    digest: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AuditPlanRelease(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.plan_id = source["plan_id"];
+	        this.name = source["name"];
+	        this.digest = source["digest"];
 	    }
 	}
 	export class AuditPlanSummary {
@@ -2765,6 +2799,54 @@ export namespace sdk {
 }
 
 export namespace securityaudit {
+	export class AuditChange {
+	    host_id: number;
+	    id: string;
+	    state: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AuditChange(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.host_id = source["host_id"];
+	        this.id = source["id"];
+	        this.state = source["state"];
+	    }
+	}
+	export class AuditComparison {
+	    previous_id: number;
+	    changes: AuditChange[];
+
+	    static createFrom(source: any = {}) {
+	        return new AuditComparison(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.previous_id = source["previous_id"];
+	        this.changes = this.convertValues(source["changes"], AuditChange);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class AuditPolicy {
 	    disabled_checks: string[];
 	    allowed_ports: number[];
@@ -2906,6 +2988,9 @@ export namespace securityaudit {
 	export class Report {
 	    score_unavailable?: boolean;
 	    scored_hosts?: number;
+	    release_id?: number;
+	    release_digest?: string;
+	    comparison?: AuditComparison;
 	    id: number;
 	    trigger_source: string;
 	    source_type?: string;
@@ -2941,6 +3026,9 @@ export namespace securityaudit {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.score_unavailable = source["score_unavailable"];
 	        this.scored_hosts = source["scored_hosts"];
+	        this.release_id = source["release_id"];
+	        this.release_digest = source["release_digest"];
+	        this.comparison = this.convertValues(source["comparison"], AuditComparison);
 	        this.id = source["id"];
 	        this.trigger_source = source["trigger_source"];
 	        this.source_type = source["source_type"];
@@ -2991,6 +3079,7 @@ export namespace securityaudit {
 
 export namespace store {
 	export class SecurityAuditReportSummary {
+	    release_id?: number;
 	    id: number;
 	    trigger_source: string;
 	    source_type?: string;
@@ -3020,6 +3109,7 @@ export namespace store {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.release_id = source["release_id"];
 	        this.id = source["id"];
 	        this.trigger_source = source["trigger_source"];
 	        this.source_type = source["source_type"];

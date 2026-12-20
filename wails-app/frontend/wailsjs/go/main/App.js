@@ -226,6 +226,10 @@ export function GetAuditPlan(arg1) {
   return window['go']['main']['App']['GetAuditPlan'](arg1);
 }
 
+export function GetAuditPlanRelease(arg1) {
+  return window['go']['main']['App']['GetAuditPlanRelease'](arg1);
+}
+
 export function GetAutoRespondRules() {
   return window['go']['main']['App']['GetAutoRespondRules']();
 }
@@ -362,6 +366,10 @@ export function ListAllExecutions(arg1) {
   return window['go']['main']['App']['ListAllExecutions'](arg1);
 }
 
+export function ListAuditPlanReleases() {
+  return window['go']['main']['App']['ListAuditPlanReleases']();
+}
+
 export function ListAuditPlans() {
   return window['go']['main']['App']['ListAuditPlans']();
 }
@@ -474,6 +482,10 @@ export function PreflightProject(arg1) {
   return window['go']['main']['App']['PreflightProject'](arg1);
 }
 
+export function PreviewAuditMigration(arg1, arg2) {
+  return window['go']['main']['App']['PreviewAuditMigration'](arg1, arg2);
+}
+
 export function PreviewCronSchedule(arg1, arg2) {
   return window['go']['main']['App']['PreviewCronSchedule'](arg1, arg2);
 }
@@ -488,6 +500,10 @@ export function PreviewPluginChange(arg1, arg2, arg3) {
 
 export function PreviewProjectTargets(arg1, arg2, arg3) {
   return window['go']['main']['App']['PreviewProjectTargets'](arg1, arg2, arg3);
+}
+
+export function PublishAuditPlan(arg1) {
+  return window['go']['main']['App']['PublishAuditPlan'](arg1);
 }
 
 export function ReadExecutionLog(arg1) {
@@ -560,6 +576,10 @@ export function RunSecurityAudit(arg1) {
 
 export function RunSecurityAuditByTarget(arg1, arg2, arg3) {
   return window['go']['main']['App']['RunSecurityAuditByTarget'](arg1, arg2, arg3);
+}
+
+export function RunSecurityAuditRelease(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['RunSecurityAuditRelease'](arg1, arg2, arg3, arg4);
 }
 
 export function RunSecurityAuditWithOptions(arg1, arg2, arg3, arg4) {
