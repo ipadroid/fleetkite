@@ -277,7 +277,7 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
       </div>
       {{if eq .SourceType "audit_plan"}}
       <div class="meta">
-        方案名称：{{if .PlaybookName}}{{.PlaybookName}}{{else}}—{{end}} · 方案 ID：{{.PlaybookID}} · 协议版本：{{if .AuditProtocol}}{{.AuditProtocol}}{{else}}—{{end}}
+        方案名称：{{if .PlaybookName}}{{.PlaybookName}}{{else}}—{{end}}{{if gt .PlaybookID 0}} · 方案 ID：{{.PlaybookID}}{{end}} · 协议版本：{{if .AuditProtocol}}{{.AuditProtocol}}{{else}}—{{end}}
       </div>
       <div class="meta">
         方案摘要：{{if .PlanSHA256}}{{.PlanSHA256}}{{else}}—{{end}}

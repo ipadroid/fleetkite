@@ -2,7 +2,7 @@ export type SecuritySeverity = 'high' | 'medium' | 'low' | 'info' | 'pass';
 export type SecurityGrade = 'excellent' | 'good' | 'warning' | 'critical' | 'unreachable';
 export type SecurityFindingStatus = 'checked' | 'incomplete' | 'disabled';
 export type SecurityAuditScope = 'all' | 'groups' | 'hosts';
-export type SecurityFindingFilter = 'all' | 'risks' | 'high' | 'medium';
+export type SecurityFindingFilter = 'all' | 'risks' | 'high' | 'medium' | 'incomplete' | 'pass';
 
 export const MAX_SECURITY_AUDIT_HOSTS = 32;
 export const MAX_ALLOWED_PORTS = 128;
@@ -199,6 +199,10 @@ export function filterFindings(findings: SecurityFinding[], filter: SecurityFind
   const sorted = sortFindingsBySeverity(findings);
   const enabled = (f: SecurityFinding) => getFindingStatus(f) !== 'disabled';
   switch (filter) {
+    case 'incomplete':
+      return sorted.filter(f => getFindingStatus(f) === 'incomplete');
+    case 'pass':
+      return sorted.filter(f => getFindingStatus(f) === 'checked' && f.severity === 'pass');
     case 'risks':
       return sorted.filter(
         (f) => enabled(f) && (f.severity === 'high' || f.severity === 'medium' || f.severity === 'low'),
@@ -420,52 +424,24 @@ function positiveAuditId(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-function hasLegacyPlaybookId(value: unknown): boolean {
-  return value !== undefined && value !== null && value !== '' && value !== 0 && value !== false;
-}
-
-/**
- * 判断定时巡检目标（原始 JSON 字符串或对象）是否包含已废弃的旧版 playbook_id 字段。
- * 用于拒绝旧版巡检剧本目标，防止静默回退到内置默认基线。
- */
-export function isLegacyAuditPlaybookTarget(input: unknown): boolean {
+// Reject unknown selectors before normalization so a malformed target can
+// never silently become a scan of every host using the default baseline.
+export function invalidAuditTarget(input: unknown): boolean {
   if (typeof input === 'string') {
-    const trimmed = input.trim();
-    if (!trimmed) return false;
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      return Boolean(parsed && typeof parsed === 'object' && hasLegacyPlaybookId(parsed.playbook_id));
-    } catch {
-      return false;
-    }
+    try { input = JSON.parse(input); } catch { return true; }
   }
-  return Boolean(input && typeof input === 'object' && hasLegacyPlaybookId((input as Record<string, unknown>).playbook_id));
-}
-
-function auditTargetReleaseField(ref: Partial<SecurityAuditTargetRef>): Pick<SecurityAuditTargetRef, 'release_id'> {
-  const releaseId = positiveAuditId(ref.release_id);
-  return releaseId ? { release_id: releaseId } : {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return true;
+  const ref = input as Record<string,unknown>;
+  return Object.keys(ref).some(key => !['scope','group_ids','host_ids','release_id'].includes(key))
+    || typeof ref.scope !== 'string' || !['all', 'groups', 'hosts'].includes(ref.scope)
+    || ('release_id' in ref && (!Number.isSafeInteger(ref.release_id) || !positiveAuditId(ref.release_id)));
 }
 
 export function parseSecurityAuditTargetRef(raw: string): SecurityAuditTargetRef {
-  if (!raw || !raw.trim()) {
-    return { scope: 'all' };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { scope: 'all' };
-  }
-  if (!parsed || typeof parsed !== 'object') {
-    return { scope: 'all' };
-  }
-  if (hasLegacyPlaybookId((parsed as Record<string, unknown>).playbook_id)) {
-    throw new Error('Legacy playbook_id audit targets are no longer supported');
-  }
-  const ref = parsed as Partial<SecurityAuditTargetRef>;
+  const ref = JSON.parse(raw) as SecurityAuditTargetRef;
+  if (invalidAuditTarget(ref)) throw new Error('Invalid audit target');
   const scope = ref.scope;
-  const mode = auditTargetReleaseField(ref);
+  const mode = ref.release_id ? {release_id:ref.release_id} : {};
   if (scope === 'groups') {
     return {
       scope: 'groups',
@@ -484,8 +460,8 @@ export function parseSecurityAuditTargetRef(raw: string): SecurityAuditTargetRef
 }
 
 export function formatSecurityAuditTargetRef(ref: SecurityAuditTargetRef): string {
-  if (isLegacyAuditPlaybookTarget(ref)) {
-    throw new Error('Legacy playbook_id audit targets are no longer supported');
+  if (invalidAuditTarget(ref)) {
+    throw new Error('Invalid audit target');
   }
   const releaseId = positiveAuditId(ref.release_id);
   const mode = releaseId ? { release_id: releaseId } : {};
@@ -510,8 +486,8 @@ export function formatSecurityAuditTargetRef(ref: SecurityAuditTargetRef): strin
 }
 
 export function validateSecurityAuditTarget(ref: SecurityAuditTargetRef): string {
-  if (isLegacyAuditPlaybookTarget(ref)) {
-    return 'security.errorLegacyPlaybookTarget';
+  if (invalidAuditTarget(ref)) {
+    return 'security.errorInvalidTarget';
   }
   if (ref.scope === 'all') return '';
   if (ref.scope === 'groups') {
@@ -564,10 +540,9 @@ export function securityAuditInlineMessage(key: string, en: boolean): string {
       return en
         ? 'The selected published plan version is missing or unavailable. Choose an available version; it will not fall back automatically.'
         : '所选已发布体检方案版本缺失或不可用，请选择可用版本；不会自动回退到内置基线或其他版本。';
-    case 'security.errorLegacyPlaybookTarget':
-      return en
-        ? 'Legacy playbook audit targets are no longer supported. Delete this task or create a new task with the built-in baseline or a published audit plan version; it will not fall back automatically.'
-        : '不再支持旧版巡检剧本定时目标。请删除此任务，或改用内置基线、已发布体检方案版本新建任务；不会自动回退到默认基线。';
+    case 'security.errorInvalidTarget':
+      return en ? 'Invalid audit target. Create a new task. It will not fall back to another plan.'
+        : '体检目标无效，请重新创建任务。不会自动回退到其他方案。';
     default:
       return '';
   }

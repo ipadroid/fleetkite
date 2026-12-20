@@ -140,37 +140,11 @@
   box-sizing: border-box;
 }
 
-.audit-plan-fixed-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  align-content: end;
-}
-
-.audit-plan-fixed {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle, #f1f5f9);
-  border-radius: var(--radius-md, 8px);
-  background: var(--bg-subtle, #f8fafc);
-  font-size: 12px;
-  color: var(--text-muted, #64748b);
-}
-
-.audit-plan-fixed code,
 .audit-plan-checkline code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   color: var(--text-secondary, #334155);
   overflow-wrap: anywhere;
-}
-
-.audit-plan-fixed small {
-  font-size: 11px;
-  color: var(--text-faint, #94a3b8);
 }
 
 .audit-plan-tasks {
@@ -206,27 +180,6 @@
   gap: 8px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border-subtle, #f1f5f9);
-}
-
-.audit-plan-task-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 13px;
-}
-
-.audit-plan-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 8px;
-  border-radius: var(--radius-full, 9999px);
-  background: var(--primary-50, #eff6ff);
-  color: var(--primary-600, #2563eb);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
 }
 
 .audit-plan-task-actions,
@@ -389,3 +342,28 @@
     flex: 1 1 100%;
   }
 }
+
+.audit-check-summary, .audit-check-summary button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.audit-check-summary button {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.audit-check-summary button:hover, .audit-check-summary button[aria-expanded=true] { color: var(--primary-600); }
+.audit-check-summary small { color: var(--text-muted); }
+.audit-check-summary small.audit-plan-error { color: var(--danger-text); }
+.audit-check-summary .audit-plan-checkbox { flex-shrink: 0; }
+.audit-check-options:not([hidden]) { display: grid; gap: 12px; }
+.audit-check-options .audit-plan-task-header small { flex: 1 1 220px; color: var(--text-muted); }
+.audit-plan-play .audit-plan-grid { grid-template-columns: 1fr; }

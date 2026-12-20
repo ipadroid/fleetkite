@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/ipadroid/fleetkite/sdk/securityaudit"
 )
 
 // ErrAuditPlanReleaseNotFound 表示只读体检方案发布版本不存在。
@@ -26,7 +28,7 @@ func auditPlanReleaseDigest(payload string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// CreateAuditPlanRelease stores an immutable release for an existing audit plan.
+// CreateAuditPlanRelease stores an immutable release for an existing audit plan or a built-in preset.
 // Releases with the same plan_id and payload digest are idempotent.
 func (s *Store) CreateAuditPlanRelease(r *AuditPlanRelease) (int64, error) {
 	if r == nil {
@@ -43,23 +45,15 @@ func (s *Store) CreateAuditPlanRelease(r *AuditPlanRelease) (int64, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var planExists bool
-	if err := s.db.QueryRow(
-		`SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND audit_protocol=?)`,
-		r.PlanID, projectAuditProtocolAuditPlan,
-	).Scan(&planExists); err != nil {
-		return 0, err
-	}
-	if !planExists {
-		return 0, ErrProjectNotFound
-	}
-
+	// Presets have no editable project. Restrict the exception to their
+	// reserved IDs, and check user plan existence in the INSERT itself.
+	preset := securityaudit.IsPresetPlan(r.PlanID)
 	if _, err := s.db.Exec(
 		`INSERT INTO audit_plan_releases (plan_id, name, digest, payload)
 		 SELECT ?, ?, ?, ?
-		 WHERE EXISTS (SELECT 1 FROM projects WHERE id=? AND audit_protocol=?)
+		 WHERE ? OR EXISTS (SELECT 1 FROM projects WHERE id=? AND audit_protocol=?)
 		 ON CONFLICT(plan_id, digest) DO NOTHING`,
-		r.PlanID, r.Name, digest, sealed, r.PlanID, projectAuditProtocolAuditPlan,
+		r.PlanID, r.Name, digest, sealed, preset, r.PlanID, projectAuditProtocolAuditPlan,
 	); err != nil {
 		return 0, err
 	}
@@ -67,8 +61,9 @@ func (s *Store) CreateAuditPlanRelease(r *AuditPlanRelease) (int64, error) {
 	var id int64
 	var storedPayload string
 	err = s.db.QueryRow(
-		`SELECT id, payload FROM audit_plan_releases WHERE plan_id=? AND digest=?`,
-		r.PlanID, digest,
+		`SELECT id, payload FROM audit_plan_releases WHERE plan_id=? AND digest=?
+		 AND (? OR EXISTS (SELECT 1 FROM projects WHERE id=? AND audit_protocol=?))`,
+		r.PlanID, digest, preset, r.PlanID, projectAuditProtocolAuditPlan,
 	).Scan(&id, &storedPayload)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrProjectNotFound

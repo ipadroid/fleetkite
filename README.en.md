@@ -33,7 +33,7 @@ The screenshots and GIF show the Chinese desktop interface with demo data.
 
 - Import static Ansible YAML or INI inventories and OpenSSH configurations. The preview shows what will be imported, keeps existing entries with matching addresses and ports, and preserves the configured SSH ports.
 - Store named SSH credentials, assign one to several hosts, test a credential against an associated host, and verify the SHA-256 fingerprint on first contact.
-- Inspect up to 32 Linux hosts at once or run ad hoc commands. The Security Audit workbench runs read-only baseline checks, gives each host a health score, and exports standalone HTML reports. Configure the baseline, save it as a playbook, run it from the scheduler, or preview a hardening playbook before applying it.
+- Inspect up to 32 Linux hosts or run ad hoc commands. Security audit offers Quick (8), Standard (16, default) and Production (24, eight optional) presets. Customize a read-only plan, run it or schedule a fixed version from the same page, compare risks and export offline HTML. Hardening playbooks require separate review and execution.
 
 ![Demo hosts, groups, and the inventory import action](website/public/images/docs/host-inventory.webp)
 

@@ -18,7 +18,7 @@ import {
 import {
   findAuditPlanRelease,
   formatSecurityAuditTargetRef,
-  isLegacyAuditPlaybookTarget,
+  invalidAuditTarget,
   MAX_SECURITY_AUDIT_HOSTS,
   parseSecurityAuditTargetRef,
   securityAuditInlineMessage,
@@ -81,7 +81,7 @@ export function ScheduledTaskModal({
   const [auditGroupIds, setAuditGroupIds] = useState<number[]>([]);
   const [auditHostIds, setAuditHostIds] = useState<number[]>([]);
   const [auditReleaseId, setAuditReleaseId] = useState<number>(0);
-  const [legacyTargetError, setLegacyTargetError] = useState(false);
+  const [targetInvalid, setTargetInvalid] = useState(false);
   const [releases, setReleases] = useState<AuditPlanRelease[]>([]);
   const [releasesState, setReleasesState] = useState<SecurityAuditReleaseState>('loading');
   const [releasesError, setReleasesError] = useState('');
@@ -113,14 +113,14 @@ export function ScheduledTaskModal({
       setTargetType(tt);
       setTargetRef(task.target_ref);
       if (tt === 'security_audit') {
-        if (isLegacyAuditPlaybookTarget(task.target_ref)) {
-          setLegacyTargetError(true);
+        if (invalidAuditTarget(task.target_ref)) {
+          setTargetInvalid(true);
           setAuditScope('all');
           setAuditGroupIds([]);
           setAuditHostIds([]);
           setAuditReleaseId(0);
         } else {
-          setLegacyTargetError(false);
+          setTargetInvalid(false);
           const parsed = parseSecurityAuditTargetRef(task.target_ref);
           setAuditScope(parsed.scope);
           setAuditGroupIds(parsed.group_ids ?? []);
@@ -128,7 +128,7 @@ export function ScheduledTaskModal({
           setAuditReleaseId(parsed.release_id ?? 0);
         }
       } else {
-        setLegacyTargetError(false);
+        setTargetInvalid(false);
         setAuditScope('all');
         setAuditGroupIds([]);
         setAuditHostIds([]);
@@ -144,11 +144,11 @@ export function ScheduledTaskModal({
       setChannelIds(task.channel_ids ?? []);
     } else if (defaultTargetType === 'security_audit') {
       const incoming = defaultSecurityTarget ?? { scope: 'all' };
-      const isLegacy = isLegacyAuditPlaybookTarget(incoming);
-      setLegacyTargetError(isLegacy);
+      const invalidTarget = invalidAuditTarget(incoming);
+      setTargetInvalid(invalidTarget);
       setName(t('schedules.targetTypeSecurityAudit'));
       setTargetType('security_audit');
-      if (isLegacy) {
+      if (invalidTarget) {
         setTargetRef('');
         setAuditScope('all');
         setAuditGroupIds([]);
@@ -172,7 +172,7 @@ export function ScheduledTaskModal({
     } else {
       const initialProject = defaultProjectId ?? projects[0]?.id;
       const projName = projects.find((p) => p.id === initialProject)?.name;
-      setLegacyTargetError(false);
+      setTargetInvalid(false);
       setName(projName ? `${projName}` : '');
       setTargetType('playbook');
       setTargetRef(initialProject ? String(initialProject) : '');
@@ -246,8 +246,8 @@ export function ScheduledTaskModal({
     ? validateAuditPlanReleaseSelection(auditReleaseId, releases, releasesState, false)
     : '';
   const auditTargetValidationKey = targetType === 'security_audit'
-    ? (legacyTargetError
-      ? 'security.errorLegacyPlaybookTarget'
+    ? (targetInvalid
+      ? 'security.errorInvalidTarget'
       : (validateSecurityAuditTarget(currentAuditTarget) || releaseValidationKey))
     : '';
   const auditTargetErrorMessage = auditTargetValidationKey
@@ -389,7 +389,7 @@ export function ScheduledTaskModal({
                   <span className="form-label">{t('schedules.securityScopeLabel')}</span>
                   <select
                     className="form-input"
-                    disabled={busy || legacyTargetError}
+                    disabled={busy || targetInvalid}
                     value={auditScope}
                     onChange={(e) => { setAuditScope(e.target.value as SecurityAuditScope); setError(''); }}
                   >
@@ -403,7 +403,7 @@ export function ScheduledTaskModal({
                   <span className="form-label">{t('schedules.securityModeLabel')}</span>
                   <select
                     className="form-input"
-                    disabled={busy || legacyTargetError}
+                    disabled={busy || targetInvalid}
                     value={auditModeValue}
                     onChange={(e) => {
                       const value = e.target.value;
@@ -438,7 +438,7 @@ export function ScheduledTaskModal({
             )}
           </div>
 
-          {targetType === 'security_audit' && !legacyTargetError && auditReleaseId > 0 && (
+          {targetType === 'security_audit' && !targetInvalid && auditReleaseId > 0 && (
             <div className="security-release-detail">
               {selectedRelease && releasesState === 'loaded' && !releaseValidationKey ? (
                 <AuditReleasePanel
@@ -481,7 +481,7 @@ export function ScheduledTaskModal({
             </div>
           )}
 
-          {targetType === 'security_audit' && !legacyTargetError && auditScope === 'groups' && (
+          {targetType === 'security_audit' && !targetInvalid && auditScope === 'groups' && (
             <div className="form-group">
               <span className="form-label">{t('security.scopeGroups')}</span>
               {groups.length === 0 ? (
@@ -508,7 +508,7 @@ export function ScheduledTaskModal({
             </div>
           )}
 
-          {targetType === 'security_audit' && !legacyTargetError && auditScope === 'hosts' && (
+          {targetType === 'security_audit' && !targetInvalid && auditScope === 'hosts' && (
             <div className="form-group">
               <span className="form-label">{t('security.scopeHosts')}</span>
               {hosts.length === 0 ? (

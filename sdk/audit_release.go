@@ -57,11 +57,35 @@ func (a *FleetKite) PublishAuditPlan(base AuditPlanDocument) (AuditPlanRelease, 
 		return AuditPlanRelease{}, ErrProjectEditConflict
 	}
 	snapshot := auditSnapshot{Protocol: 1, Scoring: securityaudit.BaselineScoreVersion, PlanID: base.ID, Name: strings.TrimSpace(prepared.Name()), Source: base.Source, Pins: pins}
+	return a.storeAuditSnapshot(snapshot)
+}
+
+// FreezeAuditPreset regenerates the trusted template server-side. A preset never
+// creates a personal draft or inherits plugins from a similarly named project.
+func (a *FleetKite) FreezeAuditPreset(english bool, kind string) (AuditPlanRelease, error) {
+	id := securityaudit.PresetPlanID(kind)
+	if id == 0 {
+		return AuditPlanRelease{}, errReleaseUnavailable
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	source, err := a.NewAuditBaseline(english, kind)
+	if err != nil {
+		return AuditPlanRelease{}, err
+	}
+	prepared, pins, err := prepareAuditPlan(source, extension.Store(a.store.DataDir()), extension.ProjectLock{}, nil)
+	if err != nil || len(pins) != 0 {
+		return AuditPlanRelease{}, errReleaseDependency
+	}
+	return a.storeAuditSnapshot(auditSnapshot{Protocol: 1, Scoring: securityaudit.BaselineScoreVersion, PlanID: id, Name: prepared.Name(), Source: source, Pins: pins})
+}
+
+func (a *FleetKite) storeAuditSnapshot(snapshot auditSnapshot) (AuditPlanRelease, error) {
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		return AuditPlanRelease{}, errReleaseUnavailable
 	}
-	r := store.AuditPlanRelease{PlanID: base.ID, Name: snapshot.Name, Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Payload: string(payload)}
+	r := store.AuditPlanRelease{PlanID: snapshot.PlanID, Name: snapshot.Name, Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Payload: string(payload)}
 	r.ID, err = a.store.CreateAuditPlanRelease(&r)
 	if err != nil {
 		return AuditPlanRelease{}, err

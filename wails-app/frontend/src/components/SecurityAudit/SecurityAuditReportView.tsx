@@ -28,10 +28,6 @@ function AuditSourceBadge({ report }: { report: Pick<SecurityAuditReport, 'sourc
   if (report.source_type === 'audit_plan') {
     return <span className="badge badge-info">{t('security.sourceAuditPlan')}{report.release_id ? ' #' + report.release_id : ''}{report.playbook_name && ` · ${report.playbook_name}`}</span>;
   }
-  if (report.source_type === 'playbook') {
-    const title = report.playbook_name ? ` · ${report.playbook_name}` : report.playbook_id ? ` #${report.playbook_id}` : '';
-    return <span className="badge badge-warning">{t('security.sourcePlaybookBadge')}{title}</span>;
-  }
   return <span className="badge badge-secondary">{t('security.sourceBuiltinBadge')}</span>;
 }
 
@@ -239,7 +235,7 @@ export function SecurityAuditReportView({
           {report.source_type === 'audit_plan' && report.plan_sha256 && (
             <details className="security-plan-snapshot">
               <summary>{t('security.planSnapshot')}</summary>
-              <div>#{report.playbook_id} · v{report.audit_protocol} · SHA-256</div>
+              <div>{report.playbook_id && report.playbook_id > 0 ? `#${report.playbook_id} · ` : null}v{report.audit_protocol} · SHA-256</div>
               <code>{report.plan_sha256}</code>
               {report.release_digest && <div>{language === 'en' ? 'Published snapshot' : '发布快照'}<code>{report.release_digest}</code></div>}
               {Object.keys(report.plugin_digests ?? {}).sort().map(id => (
@@ -398,6 +394,8 @@ export function SecurityAuditReportView({
                       { key: 'risks', label: t('security.filterRisks') },
                       { key: 'high', label: t('security.sev.high') },
                       { key: 'medium', label: t('security.sev.medium') },
+                      { key: 'incomplete', label: t('security.checkStatus.incomplete') },
+                      { key: 'pass', label: t('security.sev.pass') },
                     ] as const
                   ).map((item) => (
                     <button

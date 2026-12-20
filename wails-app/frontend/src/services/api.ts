@@ -1426,6 +1426,7 @@ interface AuditPlanBridge {
   SaveAuditPlan(base: AuditPlanDocument, source: string, choices: Record<string, string>): Promise<AuditPlanDocument>;
   DeleteAuditPlan(base: AuditPlanDocument): Promise<void>;
   RunAuditPlanTrial(base: AuditPlanDocument, hostId: number): Promise<SecurityAuditReport>;
+  FreezeAuditPreset(english: boolean, kind: 'quick' | 'standard' | 'production'): Promise<AuditPlanRelease>;
   PublishAuditPlan(base: AuditPlanDocument): Promise<AuditPlanRelease>;
   ListAuditPlanReleases(): Promise<AuditPlanRelease[]>;
   GetAuditPlanRelease(id: number): Promise<AuditPlanDocument>;
@@ -1445,6 +1446,10 @@ function auditPlans(): AuditPlanBridge {
     SaveAuditPlan: (base, source, choices) => app.SaveAuditPlan(base, source, choices),
     DeleteAuditPlan: (base) => app.DeleteAuditPlan(base),
     RunAuditPlanTrial: (base, hostId) => app.RunAuditPlanTrial(base, hostId),
+    FreezeAuditPreset: async (english, kind) => {
+      requireMethod('FreezeAuditPreset', 'Audit presets require the current desktop backend');
+      return app.FreezeAuditPreset(english, kind);
+    },
     PublishAuditPlan: async (base) => {
       requireMethod('PublishAuditPlan', 'Publishing audit plans requires the current desktop backend');
       return await app.PublishAuditPlan(base);
@@ -1484,11 +1489,6 @@ const securityApi = {
     }
     if (!app?.RunSecurityAuditByTarget) throw new Error('Security audit requires the current desktop backend');
     return await app.RunSecurityAuditByTarget(scope, groupIds, hostIds);
-  },
-  async getScript(): Promise<string> {
-    const app = getApp();
-    if (!app?.GetSecurityAuditScript) throw new Error('Security audit requires the current desktop backend');
-    return await app.GetSecurityAuditScript();
   },
   async getPolicy(): Promise<AuditPolicy> {
     const app = getApp();

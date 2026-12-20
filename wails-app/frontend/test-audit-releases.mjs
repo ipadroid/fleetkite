@@ -19,7 +19,7 @@ const require = createRequire(import.meta.url);
 const esbuild = require('esbuild');
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
 
-// 1. Target references transmit release_id and keep playbook_id mutually exclusive.
+// 1. Target references transmit release_id and reject unsupported fields.
 {
   assert.equal(
     formatSecurityAuditTargetRef({ scope: 'all', release_id: 7 }),
@@ -36,26 +36,10 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   assert.equal(validateSecurityAuditTarget({ scope: 'all', release_id: 7 }), '');
   assert.equal(
     validateSecurityAuditTarget({ scope: 'all', playbook_id: 2, release_id: 7 }),
-    'security.errorTargetModeConflict',
+    'security.errorInvalidTarget',
   );
-  assert.throws(
-    () => formatSecurityAuditTargetRef({ scope: 'all', playbook_id: 2, release_id: 7 }),
-    /mutually exclusive/,
-  );
-  // Parsing keeps both conflicting fields so validation blocks submission instead of falling back.
-  assert.deepEqual(
-    parseSecurityAuditTargetRef('{"scope":"all","playbook_id":2,"release_id":7}'),
-    { scope: 'all', playbook_id: 2, release_id: 7 },
-  );
-  // Existing legacy playbook serialization stays unchanged.
-  assert.equal(
-    formatSecurityAuditTargetRef({ scope: 'all', playbook_id: 42 }),
-    '{"scope":"all","playbook_id":42}',
-  );
-  assert.deepEqual(
-    parseSecurityAuditTargetRef('{"scope":"hosts","host_ids":[9],"playbook_id":4}'),
-    { scope: 'hosts', host_ids: [9], playbook_id: 4 },
-  );
+  assert.throws(() => formatSecurityAuditTargetRef({ scope: 'all', playbook_id: 2, release_id: 7 }));
+  assert.throws(() => parseSecurityAuditTargetRef('{"scope":"all","playbook_id":2,"release_id":7}'));
 }
 
 // 2. Missing, loading, error and available release states never resolve to builtin fallback.
@@ -77,7 +61,7 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     'security.errorSelectRelease',
     'security.errorReleaseLoading',
     'security.errorReleaseMissing',
-    'security.errorTargetModeConflict',
+    'security.errorInvalidTarget',
   ]) {
     const zh = securityAuditInlineMessage(key, false);
     const en = securityAuditInlineMessage(key, true);
@@ -95,7 +79,7 @@ async function loadBundle(contents) {
     format: 'cjs',
     platform: 'node',
     external: ['react', 'react-dom', 'react-dom/server', 'js-yaml'],
-    jsx: 'transform',
+    jsx: 'automatic',
     plugins: [{
       name: 'stub-css',
       setup(build) {
@@ -109,10 +93,46 @@ async function loadBundle(contents) {
   return mod.exports;
 }
 
-const { buildAuditPlanSaveChoices, sanitizeAuditPins, AuditReleasePanel } = await loadBundle(`
+const { buildAuditPlanSaveChoices, sanitizeAuditPins, AuditReleasePanel, AuditStart, AuditPlans, I18nProvider } = await loadBundle(`
   export { buildAuditPlanSaveChoices, sanitizeAuditPins } from './src/components/SecurityAudit/auditPlanReleases.ts';
+  export { AuditStart, AuditPlans } from './src/components/SecurityAudit/AuditWorkspace.tsx';
+  export { I18nProvider } from './src/i18n/index.tsx';
   export { AuditReleasePanel } from './src/components/SecurityAudit/AuditReleasePanel.tsx';
 `);
+
+// Render the actual workspace in both languages, including guarded actions and report scores.
+{
+  assert.throws(() => parseSecurityAuditTargetRef('{"scope":["all"]}'));
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  function render(Component, props, language = 'zh') {
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => language } });
+    return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(Component, props)));
+  }
+  const base = {
+    choice: 'standard', hosts: [{ id: 7, name: 'Server', ip: '127.0.0.1' }], groups: [],
+    scope: 'hosts', selected: [], count: 0, busy: false, disabledCount: 0,
+  };
+  const actions = html => html.split('class="aw-actions"')[1].split('</div>')[0];
+  const empty = render(AuditStart, base);
+  for (const text of ['快速体检', '标准体检', '生产体检', '推荐', '请至少选择一台主机', '设为定时任务']) {
+    assert.ok(empty.includes(text), text);
+  }
+  assert.equal(actions(empty).match(/disabled/g)?.length, 2);
+  const ready = { ...base, selected: [7], count: 1, latest: { average_score: 0, started_at: 0 } };
+  const active = render(AuditStart, ready, 'en');
+  assert.match(active, /16 checks per host/);
+  assert.match(active, /class="aw-score">0</);
+  assert.doesNotMatch(actions(active), /disabled/);
+  assert.equal(actions(render(AuditStart, { ...ready, scope: 'all', count: 33 })).match(/disabled/g)?.length, 2);
+  const plans = render(AuditPlans, {
+    drafts: [{ id: 5, name: '<custom>' }],
+    releases: [{ id: 7, plan_id: -1, name: 'preset-snapshot' }], error: '',
+  });
+  assert.match(plans, /&lt;custom&gt;/);
+  assert.doesNotMatch(plans + empty, /preset-snapshot|更多工具|旧版巡检|迁移预览/);
+  if (previousStorage === undefined) delete globalThis.localStorage;
+  else Object.defineProperty(globalThis, 'localStorage', previousStorage);
+}
 
 // auditPlanChoices self-imported via auditPlanReleases bundle; source mirrors the plan dependency parser.
 function planSource(pluginIds) {
@@ -228,7 +248,7 @@ function planSource(pluginIds) {
   assert.ok(missing.includes('不会自动回退'));
 }
 
-// 5. API bridge forwards exact arguments for releases and migration preview.
+// 5. API bridge forwards exact arguments for releases and presets.
 {
   const calls = [];
   const fakeApp = {
@@ -251,9 +271,9 @@ function planSource(pluginIds) {
       calls.push(['GetAuditPlanRelease', id]);
       return { id: 0, name: 'Web', source: 'plays: []', pins: { 'acme/extra': 'a'.repeat(64) } };
     },
-    PreviewAuditMigration: async (projectID, english) => {
-      calls.push(['PreviewAuditMigration', projectID, english]);
-      return { source: 'plays: []', mapped: 3, pending: 1 };
+    FreezeAuditPreset: async (...args) => {
+      calls.push(['FreezeAuditPreset', ...args]);
+      return {id:22,plan_id:-2,name:'Standard audit',digest:'a'.repeat(64)};
     },
     RunSecurityAuditRelease: async (...args) => {
       calls.push(['RunSecurityAuditRelease', ...args]);
@@ -291,36 +311,28 @@ function planSource(pluginIds) {
   assert.deepEqual(calls, [['GetAuditPlanRelease', 4]]);
 
   calls.length = 0;
-  const preview = await bridge.PreviewAuditMigration(11, true);
-  assert.deepEqual(preview, { source: 'plays: []', mapped: 3, pending: 1 });
-  assert.deepEqual(calls, [['PreviewAuditMigration', 11, true]]);
+  const preset = await bridge.FreezeAuditPreset(true,'standard');
+  assert.equal(preset.id,22);
+  assert.deepEqual(calls,[['FreezeAuditPreset',true,'standard']]);
 
   // Published runs require the dedicated four-argument Wails method.
   calls.length = 0;
-  await api.security.runByTarget('hosts', [2], [5, 6], 0, 4);
+  await api.security.runByTarget('hosts', [2], [5, 6], 4);
   assert.deepEqual(calls, [['RunSecurityAuditRelease', 'hosts', [2], [5, 6], 4]]);
 
   calls.length = 0;
-  await api.security.runByTarget('all', [], [], 9);
-  assert.deepEqual(calls, [['RunSecurityAuditWithOptions', 'all', [], [], 9]]);
-
-  calls.length = 0;
-  await assert.rejects(
-    () => api.security.runByTarget('all', [], [], 9, 4),
-    /mutually exclusive/,
-  );
-  assert.equal(calls.length, 0, 'conflicting playbook/release must not invoke backend');
-
+  await api.security.runByTarget('all', [], []);
+  assert.deepEqual(calls, [['RunSecurityAuditWithOptions', 'all', [], []]]);
   calls.length = 0;
   delete fakeApp.RunSecurityAuditRelease;
-  await assert.rejects(() => api.security.runByTarget('all', [], [], 0, 4), /requires the current desktop backend/);
+  await assert.rejects(() => api.security.runByTarget('all', [], [], 4), /requires the current desktop backend/);
   assert.equal(calls.length, 0, 'an older options method would ignore the release ID');
   delete fakeApp.RunSecurityAuditWithOptions;
-  await api.security.runByTarget('groups', [3], [], 0, 0);
+  await api.security.runByTarget('groups', [3], [], 0);
   assert.deepEqual(calls, [['RunSecurityAuditByTarget', 'groups', [3], []]]);
   calls.length = 0;
   await assert.rejects(
-    () => api.security.runByTarget('groups', [3], [], 0, 4),
+    () => api.security.runByTarget('groups', [3], [], 4),
     /requires the current desktop backend/,
   );
   assert.equal(calls.length, 0, 'missing release-capable options must not fall back to legacy target run');
@@ -338,7 +350,7 @@ function planSource(pluginIds) {
   await assert.rejects(() => bridge.PublishAuditPlan({ id: 1, name: 'x', source: '', pins: {} }), /PublishAuditPlan|Publishing audit plans/);
   await assert.rejects(() => bridge.ListAuditPlanReleases(), /ListAuditPlanReleases|Published audit plans/);
   await assert.rejects(() => bridge.GetAuditPlanRelease(1), /GetAuditPlanRelease|Published audit plans/);
-  await assert.rejects(() => bridge.PreviewAuditMigration(1, false), /PreviewAuditMigration|migration preview/);
+  await assert.rejects(() => bridge.FreezeAuditPreset(false,'quick'), /Audit presets/);
 }
 
 // 7. UI sources enforce explicit confirmation, missing-version blocking and no native dialogs/i18n edits.
@@ -351,42 +363,21 @@ function planSource(pluginIds) {
     assert.equal(/window\.(confirm|alert|prompt)/.test(source), false, name + ' must use in-app confirmation');
   }
 
-  assert.match(dialog, /PublishAuditPlan\(base\)/);
-  assert.match(dialog, /disabled=\{locked \|\| dirty \|\| invalidEdit\}/);
-  assert.match(dialog, /确认发布固定版本/);
-  assert.match(dialog, /Confirm publishing a fixed version/);
-  assert.match(dialog, /ListAuditPlanReleases\(\)/);
-  assert.match(dialog, /GetAuditPlanRelease\(release\.id\)/);
-  assert.match(dialog, /buildAuditPlanSaveChoices\(source, base\.id, base\.pins, pins, choices\)/);
-  assert.match(dialog, /sanitizeAuditPins\(doc\.pins\)/);
-  assert.match(dialog, /api\.projects\.list\(\)/);
-  assert.match(dialog, /PreviewAuditMigration\(legacyProjectId, en\)/);
-  assert.match(dialog, /已映射/);
-  assert.match(dialog, /待处理/);
-  assert.match(dialog, /不会运行任何命令/);
-  assert.match(dialog, /不会被覆盖/);
-  assert.match(dialog, /does not modify or overwrite/);
-
-  assert.match(page, /ListAuditPlanReleases\(\)/);
-  assert.match(page, /release_id: effectiveReleaseId/);
-  assert.match(page, /auditMode === 'release' \? selectedReleaseId : 0/);
+  assert.match(dialog, /saveAndPublishAuditPlan/);
+  assert.match(dialog, /GetAuditPlanRelease/);
+  assert.doesNotMatch(dialog, /PreviewAuditMigration|api\.projects\.list/);
+  assert.match(page, /FreezeAuditPreset/);
+  assert.match(page, /release_id: release.id/);
   assert.match(page, /pendingReleaseRun/);
-  assert.match(page, /确认运行已发布固定版本/);
-  assert.match(page, /Confirm fixed published version run/);
-  assert.match(page, /不会自动回退/);
-  assert.match(page, /不会使用草稿/);
-  assert.match(page, /validateAuditPlanReleaseSelection\(selectedReleaseId, releases, releaseState, true\)/);
-  assert.match(page, /disabled=\{scanning \|\| hosts\.length === 0 \|\| Boolean\(releaseValidationKey\)\}/);
-  assert.match(page, /onOpenSchedule\(currentTargetRef\)/);
-
+  assert.match(page, /确认只读体检/);
+  assert.match(page, /Confirm read-only audit/);
+  assert.match(page, /<AuditScheduleDialog/);
+  assert.doesNotMatch(page, /onOpenSchedule|createAuditPlaybook|PreviewAuditMigration/);
   assert.match(modal, /ListAuditPlanReleases\(\)/);
   assert.match(modal, /setAuditReleaseId\(parsed\.release_id \?\? 0\)/);
   assert.match(modal, /release_id: auditReleaseId/);
-  assert.match(modal, /modeConflict = auditPlaybookId > 0 && auditReleaseId > 0/);
-  assert.match(modal, /setAuditReleaseId\(0\)/);
-  assert.match(modal, /validateAuditPlanReleaseSelection\(auditReleaseId, releases, releasesState, false\)/);
-  assert.match(modal, /auditPlaybookId\.slice|playbook:/);
-  assert.match(modal, /<AuditReleasePanel/);
+  assert.match(modal, /validateAuditPlanReleaseSelection/);
+  assert.doesNotMatch(modal, /auditPlaybookId|playbook:/);
   assert.match(modal, /release=\{selectedRelease\}/);
   assert.match(modal, /不会自动回退/);
   assert.match(read('src/components/SecurityAudit/AuditReleasePanel.tsx'), /Fixed version ID/);

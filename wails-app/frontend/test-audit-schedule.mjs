@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   formatSecurityAuditTargetRef,
-  isLegacyAuditPlaybookTarget,
+  invalidAuditTarget,
   parseSecurityAuditTargetRef,
   securityAuditInlineMessage,
   validateSecurityAuditTarget,
@@ -11,20 +11,21 @@ import { api } from './src/services/api.ts';
 
 // 1. 旧版 playbook_id 定时目标检测与拒绝（绝不回退到默认基线）
 {
-  assert.equal(isLegacyAuditPlaybookTarget(''), false);
-  assert.equal(isLegacyAuditPlaybookTarget('{"scope":"all"}'), false);
-  assert.equal(isLegacyAuditPlaybookTarget('{"scope":"all","release_id":7}'), false);
-  assert.equal(isLegacyAuditPlaybookTarget('{"scope":"all","playbook_id":0}'), false);
-  assert.equal(isLegacyAuditPlaybookTarget('{"scope":"all","playbook_id":42}'), true);
-  assert.equal(isLegacyAuditPlaybookTarget('{"scope":"groups","group_ids":[1],"playbook_id":9}'), true);
-  assert.equal(isLegacyAuditPlaybookTarget('{"scope":"all","playbook_id":2,"release_id":7}'), true);
-  assert.equal(isLegacyAuditPlaybookTarget({ scope: 'hosts', host_ids: [1], playbook_id: 3 }), true);
-  assert.equal(isLegacyAuditPlaybookTarget({ scope: 'all', playbook_id: 'legacy-1' }), true);
-  assert.equal(isLegacyAuditPlaybookTarget({ scope: 'all', release_id: 7 }), false);
+  assert.equal(invalidAuditTarget(''), true);
+  assert.equal(invalidAuditTarget('{"scope":"all"}'), false);
+  assert.equal(invalidAuditTarget('{"scope":"all","release_id":7}'), false);
+  assert.equal(invalidAuditTarget('{"scope":"all","playbook_id":0}'), true);
+  assert.equal(invalidAuditTarget('{"scope":"all","playbook_id":42}'), true);
+  assert.equal(invalidAuditTarget('{"scope":"groups","group_ids":[1],"playbook_id":9}'), true);
+  assert.equal(invalidAuditTarget('{"scope":"all","playbook_id":2,"release_id":7}'), true);
+  assert.equal(invalidAuditTarget({ scope: 'hosts', host_ids: [1], playbook_id: 3 }), true);
+  assert.equal(invalidAuditTarget({ scope: 'all', playbook_id: 'legacy-1' }), true);
+  assert.equal(invalidAuditTarget({ scope: 'all', release_id: 7 }), false);
 
   // parseSecurityAuditTargetRef 保留合法目标
-  assert.deepEqual(parseSecurityAuditTargetRef(''), { scope: 'all' });
-  assert.deepEqual(parseSecurityAuditTargetRef('not-json'), { scope: 'all' });
+  for (const raw of ['', 'not-json', '{"scope":"all","release_id":0}', '{"scope":"all","unknown":3}', '{"scope":"all","playbook_id":null}']) {
+    assert.throws(() => parseSecurityAuditTargetRef(raw));
+  }
   assert.deepEqual(parseSecurityAuditTargetRef('{"scope":"all","release_id":7}'), {
     scope: 'all',
     release_id: 7,
@@ -48,7 +49,7 @@ import { api } from './src/services/api.ts';
   ]) {
     assert.throws(
       () => parseSecurityAuditTargetRef(raw),
-      /Legacy playbook_id audit targets are no longer supported/,
+      /Invalid audit target/,
       `should reject legacy raw target: ${raw}`,
     );
   }
@@ -58,20 +59,20 @@ import { api } from './src/services/api.ts';
   assert.equal(formatSecurityAuditTargetRef({ scope: 'all', release_id: 7 }), '{"scope":"all","release_id":7}');
   assert.throws(
     () => formatSecurityAuditTargetRef({ scope: 'all', playbook_id: 42 }),
-    /Legacy playbook_id audit targets are no longer supported/,
+    /Invalid audit target/,
   );
   assert.equal(
     validateSecurityAuditTarget({ scope: 'all', playbook_id: 42 }),
-    'security.errorLegacyPlaybookTarget',
+    'security.errorInvalidTarget',
   );
   assert.equal(
     validateSecurityAuditTarget({ scope: 'all', playbook_id: 2, release_id: 7 }),
-    'security.errorLegacyPlaybookTarget',
+    'security.errorInvalidTarget',
   );
   assert.equal(validateSecurityAuditTarget({ scope: 'all', release_id: 7 }), '');
 
-  const zhMsg = securityAuditInlineMessage('security.errorLegacyPlaybookTarget', false);
-  const enMsg = securityAuditInlineMessage('security.errorLegacyPlaybookTarget', true);
+  const zhMsg = securityAuditInlineMessage('security.errorInvalidTarget', false);
+  const enMsg = securityAuditInlineMessage('security.errorInvalidTarget', true);
   assert.match(zhMsg, /不会自动回退/);
   assert.match(enMsg, /will not fall back/i);
 }
@@ -146,8 +147,8 @@ import { api } from './src/services/api.ts';
   assert.doesNotMatch(modal, /playbook:/);
   assert.doesNotMatch(modal, /Legacy playbooks|传统巡检剧本/);
   assert.match(modal, /lockTargetType/);
-  assert.match(modal, /isLegacyAuditPlaybookTarget/);
-  assert.match(modal, /errorLegacyPlaybookTarget/);
+  assert.match(modal, /invalidAuditTarget/);
+  assert.match(modal, /errorInvalidTarget/);
   assert.match(modal, /retryReleases/);
   assert.match(modal, /onRetryChannels/);
   assert.match(modal, /formatSecurityAuditTargetRef\(currentAuditTarget\)/);

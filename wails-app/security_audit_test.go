@@ -412,7 +412,7 @@ func TestAppSecurityAuditPolicyCreatePlaybookAndScheduleIntegration(t *testing.T
 	defer cleanup()
 
 	// 1. 规则配置读取、保存、校验与重置
-	script := app.GetSecurityAuditScript()
+	script := securityaudit.BuildCollectScriptWithPolicy(securityaudit.DefaultAuditPolicy())
 	if !strings.Contains(script, "===FK_AUDIT:ssh_config===") {
 		t.Fatalf("expected collect script content, got %q", script)
 	}
@@ -436,8 +436,8 @@ func TestAppSecurityAuditPolicyCreatePlaybookAndScheduleIntegration(t *testing.T
 		t.Fatalf("SaveSecurityAuditPolicy failed: %+v err=%v", savedPolicy, err)
 	}
 
-	if updated := app.GetSecurityAuditScript(); strings.Contains(updated, "===FK_AUDIT:pending_updates===") || !strings.Contains(updated, "===FK_AUDIT:ssh_config===") {
-		t.Fatal("script preview did not reflect the current policy")
+	if updated := securityaudit.BuildCollectScriptWithPolicy(savedPolicy); strings.Contains(updated, "===FK_AUDIT:pending_updates===") || !strings.Contains(updated, "===FK_AUDIT:ssh_config===") {
+		t.Fatal("script did not reflect the current policy")
 	}
 
 	// 2. 启动模拟 SSH，保存主机并验证内置基线策略生效与三参 RunSecurityAuditWithOptions

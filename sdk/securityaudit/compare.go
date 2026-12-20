@@ -90,7 +90,7 @@ func CompareAuditReports(previous, current *Report) *AuditComparison {
 func isVersionedAuditPlanReport(report *Report) bool {
 	return report != nil &&
 		report.SourceType == SourceTypeAuditPlan &&
-		report.PlaybookID > 0 &&
+		(report.PlaybookID > 0 || IsPresetPlan(report.PlaybookID)) &&
 		report.ReleaseID > 0 &&
 		report.ReleaseDigest != ""
 }

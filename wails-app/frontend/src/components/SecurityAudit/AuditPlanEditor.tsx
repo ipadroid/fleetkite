@@ -55,10 +55,6 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.playSection': '剧本设置',
     'editor.playName': '剧本名称',
     'editor.playNamePlaceholder': 'Web 服务体检',
-    'editor.hosts': '目标主机',
-    'editor.gatherFacts': '收集系统信息',
-    'editor.fixedAll': '固定为 all',
-    'editor.fixedFalse': '固定为 false',
     'editor.tasksSection': '检查项',
     'editor.taskCount': '第 {index} 项',
     'editor.systemHealth': '系统资源检查',
@@ -251,10 +247,6 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.playSection': 'Play settings',
     'editor.playName': 'Play name',
     'editor.playNamePlaceholder': 'Web service audit',
-    'editor.hosts': 'Hosts',
-    'editor.gatherFacts': 'Gather facts',
-    'editor.fixedAll': 'Fixed to all',
-    'editor.fixedFalse': 'Fixed to false',
     'editor.tasksSection': 'Checks',
     'editor.taskCount': 'Check {index}',
     'editor.systemHealth': 'System health check',
@@ -578,6 +570,8 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
   });
   const { mode, draft } = editorState;
   const [incomplete, setIncomplete] = useState(false);
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const [optionalOnly, setOptionalOnly] = useState(false);
   const [selectedAddCheck, setSelectedAddCheck] = useState<string>('system_health');
   const lastEmittedSource = useRef<string | null>(null);
   const userMode = useRef<'graph' | 'yaml' | null>(null);
@@ -629,6 +623,8 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
 
   const activateGraph = () => {
     if (disabled || showGraph || !parsed.ok) return;
+    setOptionalOnly(false);
+    setExpanded(null);
     userMode.current = 'graph';
     setEditorState({ mode: 'graph', draft: parsed.draft });
   };
@@ -670,6 +666,8 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
   const handleAddSelected = () => {
     if (!draft || disabled || draft.tasks.length >= MAX_AUDIT_PLAN_TASKS) return;
     const usedIds = draft.tasks.map((task) => task.auditId);
+    setOptionalOnly(false);
+    setExpanded(draft.tasks.length);
     if (selectedAddCheck === ADD_SERVICE_STATUS_OPTION) {
       const name = lang === 'en' ? 'Nginx service' : 'Nginx 服务';
       updateDraft({ ...draft, tasks: [...draft.tasks, createServiceStatusTask(usedIds, name)] });
@@ -689,6 +687,7 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
   const handleDuplicateTask = (index: number) => {
     if (!draft || disabled) return;
     const usedIds = draft.tasks.map((task) => task.auditId);
+    setExpanded(index + 1);
     const copy = duplicateAuditTask(draft.tasks[index], usedIds);
     const tasks = [
       ...draft.tasks.slice(0, index + 1),
@@ -700,6 +699,8 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
 
   const handleRemoveTask = (index: number) => {
     if (!draft || disabled) return;
+    setExpanded(null);
+    setOptionalOnly(false);
     updateDraft(removeAuditTask(draft, index));
   };
 
@@ -790,23 +791,20 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                 />
                 {renderIssue('play.name', fieldId('play-name'))}
               </div>
-              <div className="audit-plan-fixed-fields">
-                <div className="audit-plan-fixed">
-                  <span>{text(lang, 'editor.hosts')}</span>
-                  <code>all</code>
-                  <small>{text(lang, 'editor.fixedAll')}</small>
-                </div>
-                <div className="audit-plan-fixed">
-                  <span>{text(lang, 'editor.gatherFacts')}</span>
-                  <code>false</code>
-                  <small>{text(lang, 'editor.fixedFalse')}</small>
-                </div>
-              </div>
             </div>
           </fieldset>
 
           <div className="audit-plan-tasks">
-            <h3 className="audit-plan-section-title">{text(lang, 'editor.tasksSection')}</h3>
+            <div className="audit-plan-task-header">
+              <h3 className="audit-plan-section-title">
+                {text(lang, 'editor.tasksSection')} · {draft.tasks.filter(task => task.enabled).length}/{draft.tasks.length} {lang === 'en' ? 'enabled' : '已启用'}
+              </h3>
+              {draft.tasks.some(task => isProductionCheckId(task.kind)) &&
+                <button type="button" className="btn btn-secondary btn-sm" aria-pressed={optionalOnly}
+                  onClick={() => setOptionalOnly(!optionalOnly)}>
+                  {optionalOnly ? (lang === 'en' ? 'All checks' : '全部检查') : (lang === 'en' ? 'Optional checks only' : '只看生产选配')}
+                </button>}
+            </div>
             {draft.tasks.map((task, index) => {
               const taskPath = `tasks.${index}`;
               const nameId = fieldId(`tasks-${index}-name`);
@@ -815,15 +813,39 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
               const whenId = fieldId(`tasks-${index}-when`);
               const whenPath = `${taskPath}.when`;
               const meta = task.kind === 'service_status' ? null : builtinCheckMeta(task.kind);
+              const hasError = issues.some(issue => issue.path.startsWith(taskPath + '.'));
+              if (optionalOnly && !isProductionCheckId(task.kind) && !hasError) return null;
+              const label = meta ? meta.label[lang] : text(lang, 'editor.serviceStatus');
               return (
                 <section className="audit-plan-task" key={index} aria-label={text(lang, 'editor.taskCount', { index: index + 1 })}>
+                  <div className="audit-check-summary">
+                    <button type="button" aria-expanded={expanded === index}
+                      aria-controls={fieldId(taskPath)}
+                      onClick={() => setExpanded(expanded === index ? null : index)}>
+                      <span aria-hidden="true">{expanded === index ? '▾' : '▸'}</span>
+                      <strong>{task.name || label}</strong>
+                      {task.name && task.name !== label && <small>{label}</small>}
+                      {hasError && <small className="audit-plan-error">{lang === 'en' ? 'Review' : '待完善'}</small>}
+                    </button>
+                  <label className="audit-plan-checkbox" htmlFor={enabledId}>
+                    <input
+                      id={enabledId}
+                      type="checkbox"
+                      checked={task.enabled}
+                      aria-label={task.name + ' · ' + text(lang, 'editor.enabled')}
+                      onChange={(event) => {
+                        const enabled = event.target.checked;
+                        if (enabled && isProductionCheckId(task.kind)) setExpanded(index);
+                        updateTask(index, current => patchCommon(current, { enabled, enabledPresent: true }));
+                      }}
+                      disabled={disabled}
+                    />
+                    <span>{text(lang, 'editor.enabled')}</span>
+                  </label>
+                  </div>
+                  <div id={fieldId(taskPath)} className="audit-check-options" hidden={expanded !== index}>
                   <div className="audit-plan-task-header">
-                    <div className="audit-plan-task-title">
-                      <span className="audit-plan-badge">
-                        {meta ? meta.label[lang] : text(lang, 'editor.serviceStatus')}
-                      </span>
-                      <strong>{text(lang, 'editor.taskCount', { index: index + 1 })}</strong>
-                    </div>
+                    <small>{meta ? meta.description[lang] : task.kind}</small>
                     <div className="audit-plan-task-actions">
                       <button
                         type="button"
@@ -878,20 +900,6 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                       <small className="audit-plan-hint">{text(lang, 'editor.auditIdHint')}</small>
                     </div>
                   </div>
-
-                  <label className="audit-plan-checkbox" htmlFor={enabledId}>
-                    <input
-                      id={enabledId}
-                      type="checkbox"
-                      checked={task.enabled}
-                      onChange={(event) => updateTask(index, (current) => patchCommon(current, {
-                        enabled: event.target.checked,
-                        enabledPresent: true,
-                      }))}
-                      disabled={disabled}
-                    />
-                    <span>{text(lang, 'editor.enabled')}</span>
-                  </label>
 
                   {task.kind === 'service_status' ? (
                     <div className="audit-plan-field">
@@ -1254,6 +1262,7 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                       </div>
                     </>
                   )}
+                  </div>
                 </section>
               );
             })}

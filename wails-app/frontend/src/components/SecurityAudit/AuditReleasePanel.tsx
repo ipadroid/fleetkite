@@ -26,7 +26,7 @@ export function AuditReleasePanel({
           <strong className="audit-release-name">{release.name}</strong>
           <span className="audit-release-id">#{release.id}</span>
           <span className="audit-release-id">
-            {en ? `plan #${release.plan_id}` : `方案 #${release.plan_id}`}
+            {release.plan_id < 0 ? (en ? "Preset" : "预设") : en ? `plan #${release.plan_id}` : `方案 #${release.plan_id}`}
           </span>
         </div>
         <div className="audit-release-meta">

@@ -49,29 +49,23 @@ func ParseSecurityAuditTargetRef(raw string) (SecurityAuditTargetRef, error) {
 	if trimmed == "" {
 		return SecurityAuditTargetRef{}, errors.New("security audit target scope is required")
 	}
-	var probe struct {
-		PlaybookID json.RawMessage `json:"playbook_id"`
-		ReleaseID  json.RawMessage `json:"release_id"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &probe); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &fields); err != nil {
 		return SecurityAuditTargetRef{}, fmt.Errorf("invalid security audit target_ref: %w", err)
 	}
-	if len(probe.PlaybookID) > 0 {
-		return SecurityAuditTargetRef{}, errors.New("legacy security audit playbook_id is no longer supported")
+	for key := range fields {
+		switch key {
+		case "scope", "group_ids", "host_ids", "release_id":
+		default:
+			return SecurityAuditTargetRef{}, errors.New("unsupported security audit target field")
+		}
 	}
 	var ref SecurityAuditTargetRef
 	if err := json.Unmarshal([]byte(trimmed), &ref); err != nil {
 		return SecurityAuditTargetRef{}, fmt.Errorf("invalid security audit target_ref: %w", err)
 	}
-	if ref.ReleaseID < 0 {
+	if _, specified := fields["release_id"]; specified && ref.ReleaseID <= 0 {
 		return SecurityAuditTargetRef{}, errors.New("invalid security audit release_id")
-	}
-	if len(probe.ReleaseID) > 0 {
-		var releaseID int64
-		if err := json.Unmarshal(probe.ReleaseID, &releaseID); err != nil || releaseID <= 0 {
-			return SecurityAuditTargetRef{}, errors.New("invalid security audit release_id")
-		}
-		ref.ReleaseID = releaseID
 	}
 	ref.Scope = strings.TrimSpace(strings.ToLower(ref.Scope))
 	switch ref.Scope {

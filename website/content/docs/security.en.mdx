@@ -94,7 +94,7 @@ Every version upgrade (a changed digest) requires `lock` and `trust` to run agai
 
 ## The security audit
 
-The desktop app has a dedicated security audit workbench that runs **8 agentless read-only baseline checks** against up to 32 Linux hosts:
+Quick audit runs eight read-only checks on up to 32 Linux hosts.
 
 1. SSH server configuration
 2. SSH authentication failures and unusual login activity
@@ -109,23 +109,20 @@ It produces a 0–100 health score with red / yellow / blue / green risk items, 
 
 **Development build · Audit results and scoring.** Built-in audits skip disabled checks. Reports keep confirmed findings and show how many applicable checks finished on each host. A host needs at least one applicable check and all such checks must finish for it to receive a score. If one of eight checks times out, the report shows 7/8 and a dash (`—`) for the score. The average includes only scored hosts and shows their count. Historical reports keep their original scores. Listening on all interfaces does not establish internet reachability. An SSH log sample may cover less than 24 hours. A log read error does not count as zero failures.
 
-**Development pilot · Read-only audit plans**
+**Development build · Start an audit**
 
-1. Open **Read-only audit plan** in Security Audit. A new plan copies the current system resource check’s enabled state and four thresholds. Edit the form or YAML and save under a name distinct from all projects and plans. Later workspace changes leave the saved copy intact.
-2. To check Nginx, install and approve `examples/plugins/service-status` in Plugin Manager. Add a service check and select the exact version. Saving validates IDs, conditions, arguments, pins and permissions offline, including disabled checks. External plugins may request only `facts.read` and `service.status`.
-3. Verify the SSH host key, select one asset and run a trial. The trial never applies remediation. Report history and HTML exports retain the plan and plugin digests. Existing one-click audits and traditional playbooks remain available. Each trial targets one asset.
+1. Open **Security audit → Start audit**. The default **Standard audit** has 16 checks. Choose **Quick audit** for eight daily checks. Both use the workspace switches, thresholds and allowed ports. Standard adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health and reboot status.
+2. Select up to 32 Linux hosts individually, by group or across the inventory. Click **Start audit** and review the plan and hosts. Verify the SSH fingerprint on first connection. Read-only checks never apply remediation.
+3. To repeat the audit, choose **Schedule**. The same task dialog used in Scheduled Tasks opens on this page with the selected scope and fixed version. Set the timing and notifications, then save to return to the audit page. Group membership and the full inventory are resolved at each scheduled run.
+4. Open **Reports** to review risks, incomplete checks and redacted evidence, or export offline HTML. Reports compare runs of the same plan by asset and check ID. Only an explicit pass resolves a risk. Version and coverage changes appear separately.
 
-**Publish and schedule a read-only plan**
+**Customize a plan**
 
-After reviewing the saved plan, publish it locally. The version fixes the YAML, enabled checks, thresholds, scoring revision and exact plugin digests. Choose a published version for a manual run or in the scheduler, then choose up to 32 assets and verify their SSH host keys. Group membership is resolved at run time. Editing or deleting the draft leaves existing schedules on their selected version. A missing version or package, a digest mismatch or withdrawn permission blocks execution. Failure notifications follow the configured policy.
+Open **Plans** and choose **Customize** beside a preset. Toggle checks directly, expand a row to change its parameters or edit YAML. Choose **Save draft only** for a single-host trial. **Save and use** creates a fixed version locally and returns to host selection. Execution requires confirmation. Draft edits leave existing schedules unchanged. To roll back, select an earlier version in the scheduled task.
 
-History and offline HTML identify the version. Reports compare the latest published run of the same plan by asset ID and check ID. Only an explicit pass resolves an earlier risk. Incomplete, disabled and changed checks appear separately. A changed version cannot establish resolution. The first run has no comparison. Earlier reports keep their original results.
+To check Nginx, install and approve `examples/plugins/service-status` in Plugin Manager. Add a service check and select its exact version. Saving validates IDs, conditions, arguments, pins and permissions offline, including disabled checks. External plugins can request only `facts.read` and `service.status`. Missing versions, digest mismatches and revoked approvals block execution. Security audits accept read-only plans. Run general projects in the playbook workbench.
 
-To roll back a schedule, select the earlier version explicitly. To edit it, open a copy and give it a new name. The legacy migration preview maps recognized fixed checks only. Review unmapped tasks manually. Previewing never runs commands or replaces the original playbook or its schedules. Workspace backups include published snapshots, bindings and report history. Review targets and plugin authorization after restoring.
-
-Start with **New quick plan · 8** to copy the current eight checks, their switches, thresholds and allowed ports. **New standard plan · 16** adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health and reboot hints. Edit individual checks in the form or YAML. Disabled checks collect no data.
-
-**New production plan · 24** adds eight checks to the standard plan. All eight start disabled. Review the permitted target before enabling a check. Set `audit.enabled` explicitly in YAML. Use `when` to scope assets. Each check and target pair can be enabled once per plan. Failed reads remain incomplete. Existing plans, schedules and external plugin permissions stay unchanged.
+**Production audit** (24 checks) adds eight checks to the standard plan. All eight start disabled. Review the permitted target before enabling a check. Set `audit.enabled` explicitly in YAML. Use `when` to scope assets. Each check and target pair can be enabled once per plan. Failed reads remain incomplete. Existing plans, schedules and external plugin permissions stay unchanged.
 
 | Check | Configuration |
 | --- | --- |

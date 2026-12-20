@@ -7,66 +7,6 @@
   margin-bottom: 16px;
 }
 
-.security-control-card {
-  padding: 18px 20px;
-  margin-bottom: 18px;
-}
-
-.security-control-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.security-scope-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border-subtle, #f1f5f9);
-}
-
-.security-chip-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  max-height: 170px;
-  overflow-y: auto;
-}
-
-.security-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border-base, #e2e8f0);
-  background: #ffffff;
-  color: var(--text-secondary, #334155);
-  font-size: 12.5px;
-  cursor: pointer;
-  user-select: none;
-  transition: all 0.15s ease;
-}
-
-.security-chip:hover {
-  border-color: var(--primary-300, #93c5fd);
-}
-
-.security-chip.selected {
-  background: var(--primary-50, #eff6ff);
-  border-color: var(--primary-500, #3b82f6);
-  color: var(--primary-700, #1d4ed8);
-  font-weight: 600;
-}
-
-.security-chip input {
-  margin: 0;
-}
-
 .security-progress-box {
   margin-top: 14px;
   padding: 12px 14px;
@@ -408,29 +348,6 @@
   color: #475569;
 }
 
-.security-mode-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-subtle, #f1f5f9);
-}
-
-.security-mode-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.security-playbook-select {
-  min-width: 220px;
-  max-width: 340px;
-}
-
 .security-policy-checks-grid {
   display: flex;
   flex-wrap: wrap;
@@ -447,21 +364,6 @@
   .security-policy-thresholds-grid {
     grid-template-columns: 1fr;
   }
-}
-
-.security-script-viewer {
-  margin: 0;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: #0f172a;
-  color: #e2e8f0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.55;
-  max-height: 400px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .security-plan-snapshot {
@@ -492,3 +394,5 @@
 .audit-findings-comparison ul { margin: 8px 0 0; padding: 0; max-height: 15rem; overflow: auto; }
 .audit-findings-comparison li { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
 .audit-findings-comparison code { overflow-wrap: anywhere; }
+
+.security-confirm-hosts { max-height: 200px; overflow: auto; overflow-wrap: anywhere; color: var(--text-secondary); font-size: 13px; line-height: 1.8; }

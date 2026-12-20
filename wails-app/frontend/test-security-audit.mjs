@@ -73,15 +73,8 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   });
   const tooMany = Array.from({ length: MAX_SECURITY_AUDIT_HOSTS + 1 }, (_, i) => i + 1);
   assert.equal(validateSecurityAuditTarget({ scope: 'hosts', host_ids: tooMany }), 'security.errorHostLimit');
-  assert.equal(
-    formatSecurityAuditTargetRef({ scope: 'all', playbook_id: 42 }),
-    '{"scope":"all","playbook_id":42}',
-  );
-  assert.deepEqual(parseSecurityAuditTargetRef('{"scope":"groups","group_ids":[3,1],"playbook_id":9}'), {
-    scope: 'groups',
-    group_ids: [1, 3],
-    playbook_id: 9,
-  });
+  assert.throws(() => formatSecurityAuditTargetRef({ scope:'all',playbook_id:42 }));
+  assert.throws(() => parseSecurityAuditTargetRef('{"scope":"groups","group_ids":[3,1],"playbook_id":9}'));
 }
 
 // 4. 白名单端口解析与基线策略阈值校验测试
@@ -135,9 +128,6 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     'security.title',
     'security.generateRemediationBtn',
     'security.policyBtn',
-    'security.viewScriptBtn',
-    'security.saveAsPlaybookBtn',
-    'security.auditModePlaybook',
     'schedules.targetTypeSecurityAudit',
     'schedules.securityModeLabel',
     'schedules.status.risk',
@@ -162,7 +152,6 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     'src/pages/ScheduledTasks.tsx',
     'src/components/Schedule/ScheduledTaskModal.tsx',
     'src/components/SecurityAudit/AuditPolicyModal.tsx',
-    'src/components/SecurityAudit/AuditScriptModal.tsx',
   ]) {
     const src = readFileSync(path.join(frontendDir, rel), 'utf8');
     assert.equal(/window\.(confirm|alert|prompt)/.test(src), false, `${rel} must not use window.confirm/alert/prompt`);

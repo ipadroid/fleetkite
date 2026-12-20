@@ -84,7 +84,7 @@ export function AuditPlanDialog({
     if (base.id > 0 && !showAllReleases) {
       return releases.filter(item => item.plan_id === base.id);
     }
-    return releases;
+    return releases.filter(item => item.plan_id > 0);
   }, [base.id, releases, showAllReleases]);
 
   function load(
@@ -305,7 +305,7 @@ export function AuditPlanDialog({
     const copyName = makeUniqueAuditPlanName(currentName, existingNames, en);
     const renamedSource = rewriteAuditPlanPlayName(source, copyName);
     const copiedPins = { ...pins };
-    load(emptyPlan, renamedSource, copiedPins, '');
+    load(emptyPlan, renamedSource, copiedPins);
     setNotice(en
       ? `Created a new draft copy "${copyName}" with its plugin pins preserved. Save to store it as a separate plan.`
       : `已创建独立副本「${copyName}」并保留插件版本锁。保存后将作为新方案草稿。`);
@@ -320,7 +320,7 @@ export function AuditPlanDialog({
       const originalName = extractAuditPlanPlayName(doc.source) || release.name;
       const copyName = makeUniqueAuditPlanName(originalName, existingNames, en, `v${release.id}`);
       const renamedSource = rewriteAuditPlanPlayName(doc.source, copyName);
-      load(emptyPlan, renamedSource, sanitizeAuditPins(doc.pins), '');
+      load(emptyPlan, renamedSource, sanitizeAuditPins(doc.pins));
       setNotice(en
         ? `Opened published version #${release.id} (${release.name}) as a new copy "${copyName}". Plugin pins are preserved; the original plan and published version are unchanged.`
         : `已打开版本 #${release.id}（${release.name}）的独立副本「${copyName}」并保留插件版本锁。原方案与已发布版本不会被覆盖。`);
