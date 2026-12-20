@@ -18,6 +18,7 @@ var protectedColumns = map[string][]string{
 	"hosts": {"password", "vars"}, "global_config": {"default_password"},
 	"vault_settings": {"passphrase"},
 	"projects":       {"config"}, "groups": {"vars"}, "plays": {"vars"}, "tasks": {"action_args"},
+	"audit_plan_releases": {"payload"},
 }
 
 // GetVaultPassphrase returns the saved desktop Vault passphrase, if present.

@@ -288,6 +288,16 @@ func initSchema(db *sql.DB) error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_security_audit_created ON security_audit_reports(created_at DESC, id DESC);
 
+	CREATE TABLE IF NOT EXISTS audit_plan_releases (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		plan_id INTEGER NOT NULL,
+		name TEXT NOT NULL,
+		digest TEXT NOT NULL,
+		payload TEXT NOT NULL,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_audit_plan_releases_plan_digest ON audit_plan_releases(plan_id, digest);
+
 	CREATE TABLE IF NOT EXISTS security_audit_policy (
 		id INTEGER PRIMARY KEY CHECK (id = 1),
 		payload TEXT NOT NULL
