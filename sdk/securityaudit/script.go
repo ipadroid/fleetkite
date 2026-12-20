@@ -1,6 +1,9 @@
 package securityaudit
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type auditCheckSnippet struct {
 	id       string
@@ -219,11 +222,19 @@ fi`,
 // BuildCollectScript 返回硬编码的 POSIX sh 固定只读采集脚本。
 // 严禁拼接任何用户输入；严禁修改远端文件；严禁读取私钥正文、公钥正文或 /etc/shadow 哈希。
 func BuildCollectScript() string {
+	return BuildCollectScriptWithPolicy(DefaultAuditPolicy())
+}
+
+// BuildCollectScriptWithPolicy selects fixed snippets, never interpolating policy values.
+func BuildCollectScriptWithPolicy(policy AuditPolicy) string {
 	var b strings.Builder
 	b.WriteString("sh -c '\n")
 	b.WriteString(auditMetaSnippet)
 	b.WriteString("\n\n")
 	for _, item := range builtinAuditSnippets {
+		if slices.Contains(policy.DisabledChecks, item.id) {
+			continue
+		}
 		b.WriteString(item.script)
 		b.WriteString("\n\n")
 	}

@@ -437,6 +437,10 @@ func TestAppSecurityAuditPolicyCreatePlaybookAndScheduleIntegration(t *testing.T
 		t.Fatalf("SaveSecurityAuditPolicy failed: %+v err=%v", savedPolicy, err)
 	}
 
+	if updated := app.GetSecurityAuditScript(); strings.Contains(updated, "===FK_AUDIT:pending_updates===") || !strings.Contains(updated, "===FK_AUDIT:ssh_config===") {
+		t.Fatal("script preview did not reflect the current policy")
+	}
+
 	// 2. 启动模拟 SSH，保存主机并验证另存为巡检剧本与自定义剧本生成安全报告
 	mockOut := `===FK_AUDIT:meta===
 HOSTNAME=app-custom-node

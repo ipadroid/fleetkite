@@ -119,7 +119,10 @@ func (a *FleetKite) RunSecurityAudit(
 			return nil, err
 		}
 	} else {
-		script := securityaudit.BuildCollectScript()
+		if len(policy.DisabledChecks) == len(securityaudit.BuiltinCheckIDs()) {
+			return nil, errors.New("至少启用一项安全检查后再运行体检")
+		}
+		script := securityaudit.BuildCollectScriptWithPolicy(policy)
 		hostReports = make([]securityaudit.HostReport, len(hosts))
 		sem := make(chan struct{}, workerLimit)
 		var scannedCounter atomic.Int32
@@ -163,37 +166,7 @@ func (a *FleetKite) RunSecurityAudit(
 		Hosts:             hostReports,
 	}
 
-	scoreSum := 0
-	for _, hr := range hostReports {
-		if hr.Status == securityaudit.HostStatusScanned {
-			report.ScannedHosts++
-			scoreSum += hr.Score
-			report.HighCount += hr.HighCount
-			report.MediumCount += hr.MediumCount
-			report.LowCount += hr.LowCount
-			report.InfoCount += hr.InfoCount
-			report.PassCount += hr.PassCount
-		} else {
-			report.UnreachableHosts++
-		}
-	}
-
-	if report.ScannedHosts > 0 {
-		report.AverageScore = scoreSum / report.ScannedHosts
-	}
-	switch {
-	case report.ScannedHosts == report.TotalHosts:
-		report.Status = securityaudit.ReportStatusCompleted
-	case report.ScannedHosts > 0:
-		report.Status = securityaudit.ReportStatusPartial
-	default:
-		report.Status = securityaudit.ReportStatusFailed
-	}
-
-	report.TopRisks = securityaudit.BuildTopRisks(hostReports, 5)
-	if report.TopRisks == nil {
-		report.TopRisks = []string{}
-	}
+	summarizeAudit(report)
 
 	id, err := a.store.CreateSecurityAuditReport(report)
 	if err != nil {
@@ -201,6 +174,52 @@ func (a *FleetKite) RunSecurityAudit(
 	}
 	report.ID = id
 	return report, nil
+}
+
+// summarizeAudit aggregates each newly collected report once. Missing scores
+// do not dilute the average or hide confirmed risks on a partially checked host.
+func summarizeAudit(report *securityaudit.Report) {
+	scoreSum := 0
+	var incomplete, hasEvidence bool
+	for i := range report.Hosts {
+		hr := &report.Hosts[i]
+		if hr.Status == securityaudit.HostStatusScanned {
+			report.ScannedHosts++
+			if !hr.ScoreUnavailable {
+				scoreSum += hr.Score
+				report.ScoredHosts++
+			} else if hr.CompletedChecks < hr.ApplicableChecks {
+				incomplete = true
+			}
+			hasEvidence = hasEvidence || hr.CompletedChecks > 0 || hr.HighCount+hr.MediumCount+hr.LowCount > 0
+			report.HighCount += hr.HighCount
+			report.MediumCount += hr.MediumCount
+			report.LowCount += hr.LowCount
+			report.InfoCount += hr.InfoCount
+			report.PassCount += hr.PassCount
+		} else {
+			hr.ScoreUnavailable = true
+			report.UnreachableHosts++
+		}
+	}
+
+	report.ScoreUnavailable = report.ScoredHosts == 0
+	if !report.ScoreUnavailable {
+		report.AverageScore = scoreSum / report.ScoredHosts
+	}
+	switch {
+	case report.ScannedHosts == report.TotalHosts && !incomplete:
+		report.Status = securityaudit.ReportStatusCompleted
+	case hasEvidence || report.ScoredHosts > 0:
+		report.Status = securityaudit.ReportStatusPartial
+	default:
+		report.Status = securityaudit.ReportStatusFailed
+	}
+
+	report.TopRisks = securityaudit.BuildTopRisks(report.Hosts, 5)
+	if report.TopRisks == nil {
+		report.TopRisks = []string{}
+	}
 }
 
 // RunSecurityAudit 执行安全体检（ExecutionRunner 便捷代理入口）。
@@ -526,7 +545,7 @@ func (a *FleetKite) auditSingleHost(ctx context.Context, host *store.Host, scrip
 			Grade:  securityaudit.GradeUnreachable,
 		}
 	}
-	return securityaudit.ParseHostOutputWithPolicy(meta, rawOut, policy)
+	return securityaudit.ParseBuiltinHostOutput(meta, rawOut, policy, runErr != nil || stdout.truncated)
 }
 
 func unreachableHostReport(host *store.Host, err error) securityaudit.HostReport {
@@ -570,11 +589,15 @@ func emitAuditProgress(cb func(securityaudit.Progress), total, scanned int, hr s
 }
 
 type auditLimitedBuffer struct {
-	buf bytes.Buffer
+	buf       bytes.Buffer
+	truncated bool
 }
 
 func (b *auditLimitedBuffer) Write(p []byte) (int, error) {
 	remain := maxSecurityAuditOutputBytes - b.buf.Len()
+	if len(p) > remain {
+		b.truncated = true
+	}
 	if remain > 0 {
 		if len(p) > remain {
 			_, _ = b.buf.Write(p[:remain])

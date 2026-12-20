@@ -50,6 +50,16 @@ func ParseHostOutput(meta HostMeta, rawOutput string) HostReport {
 
 // ParseHostOutputWithPolicy 按指定基线规则解析采集输出（支持内置 8 项与自定义分段协议）并生成单机体检报告。
 func ParseHostOutputWithPolicy(meta HostMeta, rawOutput string, policy AuditPolicy) HostReport {
+	return parseHostOutput(meta, rawOutput, policy, false, false)
+}
+
+// ParseBuiltinHostOutput requires the entire configured collection plan, even
+// when SSH disconnects before the end marker. Only playbooks may omit sections.
+func ParseBuiltinHostOutput(meta HostMeta, rawOutput string, policy AuditPolicy, interrupted bool) HostReport {
+	return parseHostOutput(meta, rawOutput, policy, true, interrupted)
+}
+
+func parseHostOutput(meta HostMeta, rawOutput string, policy AuditPolicy, builtin, interrupted bool) HostReport {
 	if norm, err := NormalizeAuditPolicy(policy); err == nil {
 		policy = norm
 	} else {
@@ -77,7 +87,7 @@ func ParseHostOutputWithPolicy(meta HostMeta, rawOutput string, policy AuditPoli
 	}
 
 	// 若未输出 ===FK_AUDIT:end=== 但包含任意内置检查分段或自定义分段，视为局部自定义巡检剧本，仅输出出现的分段。
-	partialMode := !parsed.hasEnd && (parsed.hasBuiltinCheck || len(parsed.customSections) > 0)
+	partialMode := !builtin && !parsed.hasEnd && (parsed.hasBuiltinCheck || len(parsed.customSections) > 0)
 
 	var findings []Finding
 	builtinOrder := BuiltinCheckIDs()
@@ -90,24 +100,38 @@ func ParseHostOutputWithPolicy(meta HostMeta, rawOutput string, policy AuditPoli
 			findings = append(findings, disabledFinding(id))
 			continue
 		}
-		switch id {
-		case FindingSSHConfig:
-			findings = append(findings, parseSSHConfig(sec))
-		case FindingSSHBruteforce:
-			findings = append(findings, parseSSHBruteforce(sec, policy))
-		case FindingExposedPorts:
-			findings = append(findings, parseExposedPorts(sec, policy))
-		case FindingFirewallFail2ban:
-			findings = append(findings, parseFirewallFail2ban(sec))
-		case FindingPrivilegedAccounts:
-			findings = append(findings, parsePrivilegedAccounts(sec))
-		case FindingPersistenceCheck:
-			findings = append(findings, parsePersistenceCheck(sec, policy))
-		case FindingSystemHealth:
-			findings = append(findings, parseSystemHealth(sec, nproc, policy))
-		case FindingPendingUpdates:
-			findings = append(findings, parsePendingUpdates(sec))
+		f := parseBuiltinFinding(id, sec, nproc, policy)
+		if sec == "" || sec == "UNAVAILABLE" || sec == "UNREADABLE" || strings.Contains(sec, "SSHD_UNREADABLE") {
+			f.Status = CheckIncomplete
 		}
+		if sec == "" {
+			f.Summary = "未收到该项检查的采集结果。"
+			f.Severity = SeverityInfo
+			f.Recommendation = ""
+			f.RemediationTemplate = ""
+		}
+		findings = append(findings, f)
+	}
+
+	if builtin {
+		// A transport error, truncation or missing trailer leaves the final
+		// section unconfirmed. Retain any risks already found there.
+		if interrupted || !parsed.hasEnd {
+			for i := len(findings) - 1; i >= 0; i-- {
+				f := &findings[i]
+				if _, present := parsed.sections[f.ID]; f.Status == CheckDisabled || !present {
+					continue
+				}
+				f.Status = CheckIncomplete
+				if f.Severity == SeverityPass || f.Severity == SeverityInfo {
+					f.Summary = "采集过程未正常结束，无法确认该项结果。"
+					f.Severity = SeverityInfo
+				}
+				break
+			}
+		}
+		FinalizeHostFindings(&report, findings)
+		return report
 	}
 
 	usedIDs := make(map[string]bool, len(findings)+len(parsed.customSections))
@@ -122,10 +146,50 @@ func ParseHostOutputWithPolicy(meta HostMeta, rawOutput string, policy AuditPoli
 	return report
 }
 
+func parseBuiltinFinding(id, sec string, nproc int, policy AuditPolicy) Finding {
+	switch id {
+	case FindingSSHConfig:
+		return parseSSHConfig(sec)
+	case FindingSSHBruteforce:
+		return parseSSHBruteforce(sec, policy)
+	case FindingExposedPorts:
+		return parseExposedPorts(sec, policy)
+	case FindingFirewallFail2ban:
+		return parseFirewallFail2ban(sec)
+	case FindingPrivilegedAccounts:
+		return parsePrivilegedAccounts(sec)
+	case FindingPersistenceCheck:
+		return parsePersistenceCheck(sec, policy)
+	case FindingSystemHealth:
+		return parseSystemHealth(sec, nproc, policy)
+	case FindingPendingUpdates:
+		return parsePendingUpdates(sec)
+	}
+
+	return Finding{ID: id, Status: CheckIncomplete, Severity: SeverityInfo}
+}
+
 // FinalizeHostFindings 对检查项排序、统计各等级数量并计算单机健康分与评级。
 func FinalizeHostFindings(report *HostReport, findings []Finding) {
 	if report == nil {
 		return
+	}
+	report.CompletedChecks, report.ApplicableChecks = 0, 0
+	for i := range findings {
+		f := &findings[i]
+		if f.Status == CheckDisabled {
+			continue
+		}
+		report.ApplicableChecks++
+		if f.Status == "" {
+			f.Status = CheckChecked
+		}
+		if f.Status == CheckChecked {
+			report.CompletedChecks++
+		} else if f.Severity == SeverityPass {
+			f.Severity = SeverityInfo
+			f.Summary = "检查未完成，无法确认结果。"
+		}
 	}
 	SortFindings(findings)
 	if findings == nil {
@@ -150,6 +214,11 @@ func FinalizeHostFindings(report *HostReport, findings []Finding) {
 		case SeverityPass:
 			report.PassCount++
 		}
+	}
+	report.ScoreUnavailable = report.ApplicableChecks == 0 || report.CompletedChecks != report.ApplicableChecks
+	if report.ScoreUnavailable {
+		report.Score, report.Grade = 0, ""
+		return
 	}
 	report.Score, report.Grade = ComputeScoreAndGrade(findings)
 }
@@ -351,6 +420,7 @@ func disabledFinding(id string) Finding {
 	info := meta[id]
 	return Finding{
 		ID:       id,
+		Status:   CheckDisabled,
 		Category: info.category,
 		Severity: SeverityInfo,
 		TitleKey: info.titleKey,

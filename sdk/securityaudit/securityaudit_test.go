@@ -91,7 +91,7 @@ SECURITY=0
 ===FK_AUDIT:end===
 `
 	rep := ParseHostOutput(HostMeta{HostID: 1, Name: "web-01", IP: "10.0.0.10", Port: 22, User: "ops"}, raw)
-	if rep.Score != 100 || rep.Grade != GradeExcellent {
+	if rep.ScoreUnavailable || rep.CompletedChecks != 8 || rep.ApplicableChecks != 8 || rep.Score != 100 || rep.Grade != GradeExcellent {
 		t.Fatalf("expected healthy score 100/excellent, got %d/%s (findings=%+v)", rep.Score, rep.Grade, rep.Findings)
 	}
 	if rep.PassCount != 8 || len(rep.Findings) != 8 {
@@ -156,7 +156,7 @@ SECURITY=22
 ===FK_AUDIT:end===
 `
 	rep := ParseHostOutput(HostMeta{HostID: 2, Name: "risky", IP: "10.0.0.20", Port: 22, User: "ops"}, raw)
-	if rep.HighCount != 8 || rep.Score != 0 || rep.Grade != GradeCritical {
+	if rep.ScoreUnavailable || rep.HighCount != 8 || rep.Score != 0 || rep.Grade != GradeCritical {
 		t.Fatalf("expected 8 high risks and score 0/critical, got high=%d score=%d grade=%s", rep.HighCount, rep.Score, rep.Grade)
 	}
 	// 验证模板标记与截断逻辑。
@@ -222,8 +222,8 @@ UNAVAILABLE
 ===FK_AUDIT:end===
 `
 	rep := ParseHostOutput(HostMeta{HostID: 3, IP: "10.0.0.30", Port: 22, User: "ops"}, raw)
-	// exposed_ports(med) + firewall_fail2ban(med) + privileged_accounts(med) + persistence_check(med) + system_health(med) = 5 medium -> 50分
-	if rep.MediumCount != 5 || rep.InfoCount != 3 || rep.Score != 50 || rep.Grade != GradeWarning {
+	// exposed_ports(med) + firewall_fail2ban(med) + privileged_accounts(med) + persistence_check(med) + system_health(med) = 5 medium，三项缺测，保留风险但无正式评分
+	if rep.MediumCount != 5 || rep.InfoCount != 3 || !rep.ScoreUnavailable || rep.CompletedChecks != 5 || rep.ApplicableChecks != 8 || rep.Grade != "" {
 		t.Fatalf("unexpected counts/score: med=%d info=%d score=%d grade=%s", rep.MediumCount, rep.InfoCount, rep.Score, rep.Grade)
 	}
 	// 验证排序：medium 必须在 info 之前。

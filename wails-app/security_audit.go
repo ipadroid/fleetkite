@@ -39,9 +39,13 @@ func (a *App) RunSecurityAudit(hostIDs []int64) (*securityaudit.Report, error) {
 	return report, err
 }
 
-// GetSecurityAuditScript 返回内置 8 项只读采集脚本正文，供用户透明查阅与复制。
+// GetSecurityAuditScript 返回当前已启用的只读采集脚本正文，供用户透明查阅与复制。
 func (a *App) GetSecurityAuditScript() string {
-	return securityaudit.BuildCollectScript()
+	policy, err := a.GetSecurityAuditPolicy()
+	if err != nil {
+		return ""
+	}
+	return securityaudit.BuildCollectScriptWithPolicy(policy)
 }
 
 // GetSecurityAuditPolicy 读取当前生效的安全体检基线规则配置。
