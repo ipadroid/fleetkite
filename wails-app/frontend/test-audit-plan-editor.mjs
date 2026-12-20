@@ -7,11 +7,18 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   AUDIT_ID_PATTERN,
+  BUILTIN_CHECK_IDS,
   DEFAULT_SERVICE_STATUS_PASS_WHEN,
+  EXPOSED_PORTS_COUNT_FIELD,
+  MAX_ALLOWED_PORTS,
+  PERSISTENCE_CPU_FIELD,
   SEVERITIES,
+  SSH_BRUTEFORCE_FIELDS,
+  createBuiltinCheckTask,
   createServiceStatusTask,
   createSystemHealthTask,
   duplicateAuditTask,
+  isBuiltinCheckId,
   parseAuditPlanSource,
   removeAuditTask,
   serializeAuditPlanDraft,
@@ -64,12 +71,30 @@ function expectParseFailure(source, code, label) {
   assert.equal(parsed.error.code, code, label + ' error code');
 }
 
+function singleCheckSource(check, { args = [], audit = [], name = '检查', auditId = 'check_' + check } = {}) {
+  return [
+    'plays:',
+    '  - hosts: all',
+    '    gather_facts: false',
+    '    tasks:',
+    `      - name: ${name}`,
+    '        type: audit_check',
+    '        args:',
+    ...['          check: ' + check, ...args.map((line) => '          ' + line)],
+    '        audit:',
+    ...['          id: ' + auditId, ...audit.map((line) => '          ' + line)],
+  ].join('\n');
+}
+
+let cachedEditorBundle = null;
 async function loadEditorBundle() {
+  if (cachedEditorBundle) return cachedEditorBundle;
   const result = await esbuild.build({
     stdin: {
       contents: [
         "export { I18nProvider } from './src/i18n/index.tsx';",
         "export { AuditPlanEditor } from './src/components/SecurityAudit/AuditPlanEditor.tsx';",
+        "export { BUILTIN_CHECKS, BUILTIN_CHECK_CATEGORIES, builtinCheckMeta } from './src/components/SecurityAudit/builtinAuditChecks.ts';",
       ].join('\n'),
       resolveDir: frontendDir,
       loader: 'tsx',
@@ -90,7 +115,8 @@ async function loadEditorBundle() {
   });
   const mod = { exports: {} };
   new Function('exports', 'require', 'module', result.outputFiles[0].text)(mod.exports, require, mod);
-  return mod.exports;
+  cachedEditorBundle = mod.exports;
+  return cachedEditorBundle;
 }
 
 function renderWithLanguage(I18nProvider, element, language) {
@@ -492,8 +518,18 @@ function renderWithLanguage(I18nProvider, element, language) {
     'YAML',
     '剧本设置',
     '剧本名称',
-    '新增系统资源检查',
-    '新增服务状态检查',
+    '添加检查项',
+    '添加所选检查',
+    '系统资源检查',
+    '身份与访问',
+    '网络与防护',
+    '文件与系统',
+    '补丁与版本',
+    '审计与异常',
+    '运行健康',
+    '应用与业务',
+    '服务状态检查',
+    'fleetkite/service-status',
     '复制',
     '移除',
     '风险级别',
@@ -508,6 +544,14 @@ function renderWithLanguage(I18nProvider, element, language) {
   }
   assert.ok(zhHtml.includes('value="系统资源"'));
   assert.ok(!zhHtml.includes('Visual editor'));
+  assert.ok(!zhHtml.includes('新增系统资源检查'), 'add actions are a categorized selector, not a pile of buttons');
+  assert.ok(!zhHtml.includes('新增服务状态检查'), 'add actions are a categorized selector, not a pile of buttons');
+  assert.equal((zhHtml.match(/class="audit-plan-add-row"/g) || []).length, 1);
+  assert.equal((zhHtml.match(/<optgroup/g) || []).length, 7);
+  for (const id of BUILTIN_CHECK_IDS) {
+    assert.ok(zhHtml.includes(`value="${id}"`), 'Chinese add selector should offer ' + id);
+  }
+  assert.ok(zhHtml.includes('value="service_status"'));
 
   const enHtml = renderWithLanguage(
     I18nProvider,
@@ -518,8 +562,18 @@ function renderWithLanguage(I18nProvider, element, language) {
     'Visual editor',
     'Play settings',
     'Play name',
-    'Add system health check',
-    'Add service status check',
+    'Add a check',
+    'Add selected check',
+    'System health check',
+    'Identity and access',
+    'Network and protection',
+    'Files and system',
+    'Patches and versions',
+    'Auditing and anomalies',
+    'Runtime health',
+    'Applications and services',
+    'Service status check',
+    'fleetkite/service-status',
     'Risk level',
     'Medium',
     'When (execution condition)',
@@ -530,8 +584,10 @@ function renderWithLanguage(I18nProvider, element, language) {
   ]) {
     assert.ok(enHtml.includes(expected), 'English render should include ' + expected);
   }
-  assert.ok(!enHtml.includes('新增服务状态检查'));
+  assert.ok(!enHtml.includes('添加所选检查'));
   assert.ok(!enHtml.includes('剧本设置'));
+  assert.ok(!enHtml.includes('Add system health check'));
+  assert.ok(!enHtml.includes('Add service status check'));
 
   const unsupportedSource = [
     '# keep me',
@@ -553,7 +609,7 @@ function renderWithLanguage(I18nProvider, element, language) {
   assert.ok(fallbackZh.includes('请使用 YAML 编辑'));
   assert.ok(fallbackZh.includes('# keep me'), 'YAML fallback must preserve the exact source');
   assert.ok(fallbackZh.includes('acme/custom'));
-  assert.ok(!fallbackZh.includes('新增服务状态检查'), 'visual editor is not rendered for unsupported content');
+  assert.ok(!fallbackZh.includes('添加所选检查'), 'visual editor is not rendered for unsupported content');
   const zhGraphTab = (fallbackZh.match(/<button[^>]*id="[^"]*-tab-graph"[^>]*>/) || [''])[0];
   assert.ok(zhGraphTab.includes('disabled'), 'visual editor tab must be disabled for unsupported content');
 
@@ -573,7 +629,7 @@ function renderWithLanguage(I18nProvider, element, language) {
   );
   assert.ok(invalidYamlZh.includes('YAML 语法错误'));
   assert.ok(invalidYamlZh.includes('plays: ['));
-  assert.ok(!invalidYamlZh.includes('新增服务状态检查'));
+  assert.ok(!invalidYamlZh.includes('添加所选检查'));
 
   const templateZh = renderWithLanguage(
     I18nProvider,
@@ -628,6 +684,622 @@ function renderWithLanguage(I18nProvider, element, language) {
   );
   assert.ok(cssSource.includes('@media (max-width: 640px)'));
   assert.ok(cssSource.includes(':focus-visible'));
+}
+
+// 6. 内置检查目录：16 项稳定 ID、七类分组与双语元数据。
+{
+  const { BUILTIN_CHECKS, BUILTIN_CHECK_CATEGORIES, builtinCheckMeta } = await loadEditorBundle();
+  const expectedIds = [
+    'ssh_config',
+    'ssh_bruteforce',
+    'exposed_ports',
+    'firewall_fail2ban',
+    'privileged_accounts',
+    'persistence_check',
+    'system_health',
+    'pending_updates',
+    'file_permissions',
+    'account_policy',
+    'os_lifecycle',
+    'time_sync',
+    'mandatory_access',
+    'audit_logging',
+    'filesystem_health',
+    'reboot_required',
+  ];
+  assert.deepEqual([...BUILTIN_CHECK_IDS], expectedIds);
+  assert.equal(new Set(BUILTIN_CHECK_IDS).size, 16);
+  assert.deepEqual(BUILTIN_CHECKS.map((check) => check.id), expectedIds);
+  assert.deepEqual(
+    BUILTIN_CHECK_CATEGORIES.map((category) => category.id),
+    [
+      'identity_access',
+      'network_protection',
+      'files_system',
+      'patch_version',
+      'audit_anomaly',
+      'runtime_health',
+      'app_business',
+    ],
+  );
+  const categoryIds = new Set(BUILTIN_CHECK_CATEGORIES.map((category) => category.id));
+  for (const category of BUILTIN_CHECK_CATEGORIES) {
+    assert.ok(category.label.zh.length > 0 && category.label.en.length > 0, category.id + ' bilingual label');
+  }
+  for (const check of BUILTIN_CHECKS) {
+    assert.ok(categoryIds.has(check.category), check.id + ' category exists');
+    assert.ok(check.label.zh && check.label.en, check.id + ' bilingual label');
+    assert.ok(check.description.zh && check.description.en, check.id + ' bilingual description');
+    assert.ok(check.defaultName.zh && check.defaultName.en, check.id + ' bilingual default name');
+    assert.deepEqual(builtinCheckMeta(check.id), check);
+    assert.equal(isBuiltinCheckId(check.id), true);
+  }
+  assert.equal(isBuiltinCheckId('custom_future_check'), false);
+  assert.equal(isBuiltinCheckId('service_status'), false);
+}
+
+// 7. 16 项内置检查：解析、校验、序列化与 YAML 稳定往返；audit.id 独立于 args.check。
+{
+  const parameterized = new Set(['system_health', 'ssh_bruteforce', 'exposed_ports', 'persistence_check']);
+  for (const id of BUILTIN_CHECK_IDS) {
+    const source = [
+      'plays:',
+      '  - name: 标准体检',
+      '    hosts: all',
+      '    gather_facts: false',
+      '    tasks:',
+      `      - name: 内置 ${id}`,
+      '        type: audit_check',
+      '        args:',
+      `          check: ${id}`,
+      '        audit:',
+      `          id: custom_${id}`,
+    ].join('\n');
+    const parsed = parseAuditPlanSource(source);
+    assert.equal(parsed.ok, true, id + ' should parse: ' + (parsed.ok ? '' : parsed.error.code));
+    const task = parsed.draft.tasks[0];
+    assert.equal(task.kind, id);
+    assert.equal(task.auditId, `custom_${id}`, id + ' keeps its independent audit id');
+    assert.notEqual(task.auditId, id);
+    assert.equal(task.enabled, true);
+    assert.equal(task.enabledPresent, false);
+    assert.equal(task.when, '');
+    assert.equal(task.whenPresent, false);
+    assert.deepEqual(validateAuditPlanDraft(parsed.draft), [], id + ' default args validate');
+    const serialized = serializeAuditPlanDraft(parsed.draft);
+    assert.equal(serialized.ok, true, id + ' should serialize');
+    assert.ok(serialized.source.includes(`check: ${id}`));
+    assert.ok(serialized.source.includes(`id: custom_${id}`), id + ' must not rewrite audit id to check id');
+    assert.ok(!serialized.source.includes(`id: ${id}`), id + ' audit id is independent');
+    if (!parameterized.has(id)) {
+      const argsBlock = serialized.source.slice(serialized.source.indexOf('args:'), serialized.source.indexOf('audit:'));
+      assert.deepEqual(
+        argsBlock.trim().split('\n').map((line) => line.trim()),
+        ['args:', `check: ${id}`],
+        id + ' only has args.check',
+      );
+    }
+    const reread = parseAuditPlanSource(serialized.source);
+    assert.equal(reread.ok, true);
+    assert.deepEqual(reread.draft, parsed.draft, id + ' round-trips');
+    const reserialized = serializeAuditPlanDraft(reread.draft);
+    assert.equal(reserialized.ok, true);
+    assert.equal(reserialized.source, serialized.source, id + ' serialization is stable');
+  }
+}
+
+// 8. 可选参数：类型与范围校验、显式 0 非法、非法草稿拒绝序列化且不静默改写。
+{
+  // ssh_bruteforce
+  const sshDefault = parseAuditPlanSource(singleCheckSource('ssh_bruteforce', { name: 'SSH 登录' }));
+  assert.equal(sshDefault.ok, true);
+  assert.equal(sshDefault.draft.tasks[0].sshBruteforceMedium, '');
+  assert.equal(sshDefault.draft.tasks[0].sshBruteforceHigh, '');
+  const sshDefaultSerialized = serializeAuditPlanDraft(sshDefault.draft);
+  assert.equal(sshDefaultSerialized.ok, true);
+  assert.ok(!sshDefaultSerialized.source.includes('ssh_bruteforce_medium'));
+  assert.ok(!sshDefaultSerialized.source.includes('ssh_bruteforce_high'));
+  const sshDefaultReread = parseAuditPlanSource(sshDefaultSerialized.source);
+  assert.equal(sshDefaultReread.ok, true);
+  assert.deepEqual(sshDefaultReread.draft, sshDefault.draft);
+
+  const sshParsed = parseAuditPlanSource(singleCheckSource('ssh_bruteforce', {
+    name: 'SSH 登录',
+    args: ['ssh_bruteforce_medium: 25', 'ssh_bruteforce_high: 250'],
+  }));
+  assert.equal(sshParsed.ok, true);
+  assert.equal(sshParsed.draft.tasks[0].kind, 'ssh_bruteforce');
+  assert.equal(sshParsed.draft.tasks[0].sshBruteforceMedium, '25');
+  assert.equal(sshParsed.draft.tasks[0].sshBruteforceHigh, '250');
+  assert.deepEqual(validateAuditPlanDraft(sshParsed.draft), []);
+  const sshSerialized = serializeAuditPlanDraft(sshParsed.draft);
+  assert.equal(sshSerialized.ok, true);
+  assert.ok(sshSerialized.source.includes('ssh_bruteforce_medium: 25'));
+  assert.ok(sshSerialized.source.includes('ssh_bruteforce_high: 250'));
+  const sshReread = parseAuditPlanSource(sshSerialized.source);
+  assert.equal(sshReread.ok, true);
+  assert.deepEqual(sshReread.draft, sshParsed.draft);
+  assert.equal(serializeAuditPlanDraft(sshReread.draft).source, sshSerialized.source);
+
+  const sshZero = parseAuditPlanSource(singleCheckSource('ssh_bruteforce', {
+    args: ['ssh_bruteforce_medium: 0', 'ssh_bruteforce_high: 0'],
+  }));
+  assert.equal(sshZero.ok, true, 'explicit zero is parsed so validation can reject it');
+  assert.equal(sshZero.draft.tasks[0].sshBruteforceMedium, '0');
+  assert.equal(sshZero.draft.tasks[0].sshBruteforceHigh, '0');
+  const sshZeroCodes = issueCodes(validateAuditPlanDraft(sshZero.draft));
+  assert.ok(sshZeroCodes.includes('ssh_bruteforce.range'));
+  assert.equal(serializeAuditPlanDraft(sshZero.draft).ok, false, 'explicit zero must not serialize');
+  const sshMediumZero = clone(sshParsed.draft);
+  sshMediumZero.tasks[0].sshBruteforceMedium = '0';
+  assert.ok(issueCodes(validateAuditPlanDraft(sshMediumZero)).includes('ssh_bruteforce.range'));
+  assert.equal(serializeAuditPlanDraft(sshMediumZero).ok, false);
+  const sshHighZero = clone(sshParsed.draft);
+  sshHighZero.tasks[0].sshBruteforceHigh = '0';
+  assert.ok(issueCodes(validateAuditPlanDraft(sshHighZero)).includes('ssh_bruteforce.range'));
+  assert.equal(serializeAuditPlanDraft(sshHighZero).ok, false);
+  const sshBadOrder = clone(sshParsed.draft);
+  sshBadOrder.tasks[0].sshBruteforceMedium = '250';
+  assert.deepEqual(issueCodes(validateAuditPlanDraft(sshBadOrder)), ['ssh_bruteforce.order']);
+  assert.equal(serializeAuditPlanDraft(sshBadOrder).ok, false);
+  const sshBadInteger = clone(sshParsed.draft);
+  sshBadInteger.tasks[0].sshBruteforceHigh = '250.5';
+  assert.deepEqual(issueCodes(validateAuditPlanDraft(sshBadInteger)), ['check.integer']);
+  assert.equal(serializeAuditPlanDraft(sshBadInteger).ok, false);
+  expectParseFailure(
+    singleCheckSource('ssh_bruteforce', { args: ['ssh_bruteforce_medium: "20"'] }),
+    'task.thresholdType',
+    'ssh string threshold',
+  );
+
+  // exposed_ports
+  const portsDefault = parseAuditPlanSource(singleCheckSource('exposed_ports', { name: '暴露端口' }));
+  assert.equal(portsDefault.ok, true);
+  assert.equal(portsDefault.draft.tasks[0].kind, 'exposed_ports');
+  assert.equal(portsDefault.draft.tasks[0].allowedPorts, '');
+  assert.equal(portsDefault.draft.tasks[0].allowedPortsPresent, false);
+  assert.equal(portsDefault.draft.tasks[0].exposedPortsMediumCount, '');
+  const portsDefaultSerialized = serializeAuditPlanDraft(portsDefault.draft);
+  assert.equal(portsDefaultSerialized.ok, true);
+  assert.ok(!portsDefaultSerialized.source.includes('allowed_ports'));
+  assert.ok(!portsDefaultSerialized.source.includes('exposed_ports_medium_count'));
+  const portsDefaultReread = parseAuditPlanSource(portsDefaultSerialized.source);
+  assert.equal(portsDefaultReread.ok, true);
+  assert.deepEqual(portsDefaultReread.draft, portsDefault.draft);
+
+  const portsParsed = parseAuditPlanSource(singleCheckSource('exposed_ports', {
+    name: '暴露端口',
+    args: ['allowed_ports: [443, 22, 80, 22]', 'exposed_ports_medium_count: 12'],
+  }));
+  assert.equal(portsParsed.ok, true);
+  assert.equal(portsParsed.draft.tasks[0].allowedPorts, '443, 22, 80, 22', 'port order and duplicates are preserved');
+  assert.equal(portsParsed.draft.tasks[0].allowedPortsPresent, true);
+  assert.equal(portsParsed.draft.tasks[0].exposedPortsMediumCount, '12');
+  assert.deepEqual(validateAuditPlanDraft(portsParsed.draft), []);
+  const portsSerialized = serializeAuditPlanDraft(portsParsed.draft);
+  assert.equal(portsSerialized.ok, true);
+  assert.ok(portsSerialized.source.includes('allowed_ports:'));
+  assert.ok(portsSerialized.source.includes('- 443'));
+  assert.ok(portsSerialized.source.includes('- 22'));
+  assert.ok(portsSerialized.source.includes('- 80'));
+  assert.ok(portsSerialized.source.includes('exposed_ports_medium_count: 12'));
+  const portsReread = parseAuditPlanSource(portsSerialized.source);
+  assert.equal(portsReread.ok, true);
+  assert.deepEqual(portsReread.draft, portsParsed.draft);
+  assert.equal(serializeAuditPlanDraft(portsReread.draft).source, portsSerialized.source);
+
+  const emptyPorts = parseAuditPlanSource(singleCheckSource('exposed_ports', { args: ['allowed_ports: []'] }));
+  assert.equal(emptyPorts.ok, true);
+  assert.equal(emptyPorts.draft.tasks[0].allowedPorts, '');
+  assert.equal(emptyPorts.draft.tasks[0].allowedPortsPresent, true);
+  assert.deepEqual(validateAuditPlanDraft(emptyPorts.draft), []);
+  const emptyPortsSerialized = serializeAuditPlanDraft(emptyPorts.draft);
+  assert.equal(emptyPortsSerialized.ok, true);
+  assert.ok(emptyPortsSerialized.source.includes('allowed_ports: []'), 'explicit empty list is not dropped');
+  const emptyPortsReread = parseAuditPlanSource(emptyPortsSerialized.source);
+  assert.equal(emptyPortsReread.ok, true);
+  assert.deepEqual(emptyPortsReread.draft, emptyPorts.draft);
+
+  const portsZero = parseAuditPlanSource(singleCheckSource('exposed_ports', {
+    args: ['allowed_ports: [0]', 'exposed_ports_medium_count: 0'],
+  }));
+  assert.equal(portsZero.ok, true);
+  assert.equal(portsZero.draft.tasks[0].allowedPorts, '0');
+  assert.equal(portsZero.draft.tasks[0].exposedPortsMediumCount, '0');
+  const portsZeroCodes = issueCodes(validateAuditPlanDraft(portsZero.draft));
+  assert.ok(portsZeroCodes.includes('exposed_ports.ports.range'));
+  assert.ok(portsZeroCodes.includes('exposed_ports.count.range'));
+  assert.equal(serializeAuditPlanDraft(portsZero.draft).ok, false, 'explicit zero must not serialize');
+
+  const portsBase = clone(portsParsed.draft);
+  const setPorts = (value) => {
+    const draft = clone(portsBase);
+    draft.tasks[0].allowedPorts = value;
+    draft.tasks[0].allowedPortsPresent = value.trim() !== '';
+    return draft;
+  };
+  assert.ok(issueCodes(validateAuditPlanDraft(setPorts('0'))).includes('exposed_ports.ports.range'));
+  assert.ok(issueCodes(validateAuditPlanDraft(setPorts('65536'))).includes('exposed_ports.ports.range'));
+  assert.ok(issueCodes(validateAuditPlanDraft(setPorts('22, nope'))).includes('exposed_ports.ports.integer'));
+  assert.ok(issueCodes(validateAuditPlanDraft(setPorts('22, 80.5'))).includes('exposed_ports.ports.integer'));
+  assert.ok(issueCodes(validateAuditPlanDraft(setPorts('22, -1'))).includes('exposed_ports.ports.integer'));
+  assert.equal(serializeAuditPlanDraft(setPorts('0')).ok, false);
+  const tooManyPorts = Array.from({ length: MAX_ALLOWED_PORTS + 1 }, (_, index) => String(index + 1)).join(', ');
+  const tooManyIssues = issueCodes(validateAuditPlanDraft(setPorts(tooManyPorts)));
+  assert.ok(tooManyIssues.includes('exposed_ports.ports.tooMany'));
+  assert.equal(serializeAuditPlanDraft(setPorts(tooManyPorts)).ok, false);
+  const maxPorts = Array.from({ length: MAX_ALLOWED_PORTS }, (_, index) => String(index + 1)).join(', ');
+  assert.deepEqual(validateAuditPlanDraft(setPorts(maxPorts)), []);
+  assert.equal(serializeAuditPlanDraft(setPorts(maxPorts)).ok, true);
+  const repeatedPorts = Array.from({ length: MAX_ALLOWED_PORTS + 1 }, () => '80').join(', ');
+  assert.deepEqual(validateAuditPlanDraft(setPorts(repeatedPorts)), [], 'limit counts unique ports like the policy');
+  assert.equal(serializeAuditPlanDraft(setPorts(repeatedPorts)).ok, true);
+  const portsCountZero = clone(portsBase);
+  portsCountZero.tasks[0].exposedPortsMediumCount = '0';
+  assert.deepEqual(issueCodes(validateAuditPlanDraft(portsCountZero)), ['exposed_ports.count.range']);
+  assert.equal(serializeAuditPlanDraft(portsCountZero).ok, false);
+  const portsCountBad = clone(portsBase);
+  portsCountBad.tasks[0].exposedPortsMediumCount = '8.0';
+  assert.deepEqual(issueCodes(validateAuditPlanDraft(portsCountBad)), ['check.integer']);
+  assert.equal(serializeAuditPlanDraft(portsCountBad).ok, false);
+  expectParseFailure(
+    singleCheckSource('exposed_ports', { args: ['allowed_ports: "22,80"'] }),
+    'task.portsType',
+    'ports string',
+  );
+  expectParseFailure(
+    singleCheckSource('exposed_ports', { args: ['allowed_ports: [22, "80"]'] }),
+    'task.portsType',
+    'ports mixed array',
+  );
+  expectParseFailure(
+    singleCheckSource('exposed_ports', { args: ['allowed_ports: [22, 80.5]'] }),
+    'task.portsType',
+    'ports decimal',
+  );
+  expectParseFailure(
+    singleCheckSource('exposed_ports', { args: ['allowed_ports: 80'] }),
+    'task.portsType',
+    'ports scalar',
+  );
+  expectParseFailure(
+    singleCheckSource('exposed_ports', { args: ['exposed_ports_medium_count: "8"'] }),
+    'task.thresholdType',
+    'ports count string',
+  );
+
+  // persistence_check
+  const cpuDefault = parseAuditPlanSource(singleCheckSource('persistence_check'));
+  assert.equal(cpuDefault.ok, true);
+  assert.equal(cpuDefault.draft.tasks[0].kind, 'persistence_check');
+  assert.equal(cpuDefault.draft.tasks[0].highCpuPercent, '');
+  const cpuDefaultSerialized = serializeAuditPlanDraft(cpuDefault.draft);
+  assert.equal(cpuDefaultSerialized.ok, true);
+  assert.ok(!cpuDefaultSerialized.source.includes('high_cpu_percent'));
+  const cpuDefaultReread = parseAuditPlanSource(cpuDefaultSerialized.source);
+  assert.equal(cpuDefaultReread.ok, true);
+  assert.deepEqual(cpuDefaultReread.draft, cpuDefault.draft);
+
+  const cpuParsed = parseAuditPlanSource(singleCheckSource('persistence_check', {
+    args: ['high_cpu_percent: 75'],
+  }));
+  assert.equal(cpuParsed.ok, true);
+  assert.equal(cpuParsed.draft.tasks[0].highCpuPercent, '75');
+  assert.deepEqual(validateAuditPlanDraft(cpuParsed.draft), []);
+  const cpuSerialized = serializeAuditPlanDraft(cpuParsed.draft);
+  assert.equal(cpuSerialized.ok, true);
+  assert.ok(cpuSerialized.source.includes('high_cpu_percent: 75'));
+  const cpuReread = parseAuditPlanSource(cpuSerialized.source);
+  assert.equal(cpuReread.ok, true);
+  assert.deepEqual(cpuReread.draft, cpuParsed.draft);
+  assert.equal(serializeAuditPlanDraft(cpuReread.draft).source, cpuSerialized.source);
+
+  const cpuZero = parseAuditPlanSource(singleCheckSource('persistence_check', {
+    args: ['high_cpu_percent: 0'],
+  }));
+  assert.equal(cpuZero.ok, true);
+  assert.equal(cpuZero.draft.tasks[0].highCpuPercent, '0');
+  assert.deepEqual(issueCodes(validateAuditPlanDraft(cpuZero.draft)), ['persistence.percent.range']);
+  assert.equal(serializeAuditPlanDraft(cpuZero.draft).ok, false, 'explicit zero must not serialize');
+  const cpuRange = clone(cpuParsed.draft);
+  cpuRange.tasks[0].highCpuPercent = '101';
+  assert.deepEqual(issueCodes(validateAuditPlanDraft(cpuRange)), ['persistence.percent.range']);
+  assert.equal(serializeAuditPlanDraft(cpuRange).ok, false);
+  const cpuInteger = clone(cpuParsed.draft);
+  cpuInteger.tasks[0].highCpuPercent = 'abc';
+  assert.deepEqual(issueCodes(validateAuditPlanDraft(cpuInteger)), ['check.integer']);
+  assert.equal(serializeAuditPlanDraft(cpuInteger).ok, false);
+  expectParseFailure(
+    singleCheckSource('persistence_check', { args: ['high_cpu_percent: "70"'] }),
+    'task.thresholdType',
+    'cpu string threshold',
+  );
+
+  // system_health explicit zero remains invalid
+  const healthZero = parseAuditPlanSource(singleCheckSource('system_health', {
+    args: ['disk_medium_percent: 0'],
+  }));
+  assert.equal(healthZero.ok, true);
+  assert.equal(healthZero.draft.tasks[0].diskMediumPercent, '0');
+  assert.ok(issueCodes(validateAuditPlanDraft(healthZero.draft)).includes('health.percent.range'));
+  assert.equal(serializeAuditPlanDraft(healthZero.draft).ok, false);
+
+  // Unknown args / check IDs / audit fields still fall back to YAML instead of being dropped.
+  expectParseFailure(singleCheckSource('ssh_config', { args: ['extra: true'] }), 'task.unsupportedArg', 'simple check extra arg');
+  expectParseFailure(singleCheckSource('time_sync', { audit: ['pass_when: result.ok'] }), 'task.auditBuiltinField', 'new check forbidden audit field');
+  expectParseFailure(singleCheckSource('reboot_required', { audit: ['severity: high'] }), 'task.auditBuiltinField', 'new check forbidden severity');
+  expectParseFailure(singleCheckSource('audit_logging', { audit: ['unknown: 1'] }), 'task.auditUnknownField', 'new check unknown audit field');
+  expectParseFailure(singleCheckSource('custom_future_check'), 'task.checkUnsupported', 'unknown check id');
+  expectParseFailure(
+    singleCheckSource('ssh_config').replace('check: ssh_config', 'check: 123'),
+    'task.checkUnsupported',
+    'non-string check id',
+  );
+}
+
+// 9. 新增与复制：16 项都可创建、ID 唯一、复制保留参数、audit.id 不被强制改成 check。
+{
+  const created = Object.fromEntries(BUILTIN_CHECK_IDS.map((id) => [id, createBuiltinCheckTask(id)]));
+  assert.equal(created.ssh_config.kind, 'ssh_config');
+  assert.equal(created.ssh_config.auditId, 'ssh_config');
+  assert.equal(created.ssh_config.enabled, true);
+  assert.equal(created.system_health.auditId, 'host_health');
+  assert.equal(created.system_health.name, '系统资源');
+  assert.equal(created.system_health.diskMediumPercent, '80');
+  assert.equal(created.ssh_bruteforce.sshBruteforceMedium, '20');
+  assert.equal(created.ssh_bruteforce.sshBruteforceHigh, '200');
+  assert.equal(created.exposed_ports.allowedPorts, '');
+  assert.equal(created.exposed_ports.allowedPortsPresent, false);
+  assert.equal(created.exposed_ports.exposedPortsMediumCount, '8');
+  assert.equal(created.persistence_check.highCpuPercent, '85');
+
+  for (const id of BUILTIN_CHECK_IDS) {
+    const task = createBuiltinCheckTask(id, [], `名称 ${id}`);
+    assert.equal(task.kind, id);
+    assert.equal(task.name, `名称 ${id}`);
+    assert.equal(task.auditId, id === 'system_health' ? 'host_health' : id);
+    assert.equal(task.enabled, true);
+    assert.equal(task.whenPresent, false);
+    const draft = { name: '', tasks: [task] };
+    assert.deepEqual(validateAuditPlanDraft(draft), [], id + ' created task validates');
+    const serialized = serializeAuditPlanDraft(draft);
+    assert.equal(serialized.ok, true, id + ' created task serializes');
+    const reread = parseAuditPlanSource(serialized.source);
+    assert.equal(reread.ok, true);
+    assert.deepEqual(reread.draft.tasks[0], task, id + ' created task round-trips');
+    const unique = createBuiltinCheckTask(id, [task.auditId]);
+    assert.notEqual(unique.auditId, task.auditId);
+    assert.equal(AUDIT_ID_PATTERN.test(unique.auditId), true);
+    assert.equal(serializeAuditPlanDraft({ name: '', tasks: [unique] }).ok, true);
+  }
+  const withName = createBuiltinCheckTask('ssh_bruteforce', ['ssh_bruteforce'], 'SSH 登录');
+  assert.equal(withName.name, 'SSH 登录');
+  assert.equal(withName.auditId, 'ssh_bruteforce_2');
+
+  const parsed = parseAuditPlanSource(singleCheckSource('exposed_ports', {
+    name: '端口',
+    args: ['allowed_ports: [22, 80]', 'exposed_ports_medium_count: 5'],
+  }));
+  assert.equal(parsed.ok, true);
+  const task = parsed.draft.tasks[0];
+  const copy = duplicateAuditTask(task, [task.auditId]);
+  assert.equal(copy.kind, 'exposed_ports');
+  assert.equal(copy.auditId, 'check_exposed_ports_copy');
+  assert.notEqual(copy.auditId, task.auditId);
+  assert.equal(copy.allowedPorts, task.allowedPorts);
+  assert.equal(copy.allowedPortsPresent, task.allowedPortsPresent);
+  assert.equal(copy.exposedPortsMediumCount, task.exposedPortsMediumCount);
+  assert.equal(copy.name, task.name);
+  assert.equal(task.auditId, 'check_exposed_ports');
+  const duplicatedDraft = { name: '', tasks: [task, copy] };
+  assert.deepEqual(validateAuditPlanDraft(duplicatedDraft), []);
+  const serializedCopy = serializeAuditPlanDraft(duplicatedDraft);
+  assert.equal(serializedCopy.ok, true);
+  assert.equal((serializedCopy.source.match(/check: exposed_ports/g) || []).length, 2);
+  const rereadCopy = parseAuditPlanSource(serializedCopy.source);
+  assert.equal(rereadCopy.ok, true);
+  assert.deepEqual(rereadCopy.draft, duplicatedDraft);
+
+  const independent = parseAuditPlanSource(singleCheckSource('ssh_config', { auditId: 'web_ssh_custom' }));
+  assert.equal(independent.ok, true);
+  assert.equal(independent.draft.tasks[0].auditId, 'web_ssh_custom');
+  const independentSerialized = serializeAuditPlanDraft(independent.draft);
+  assert.equal(independentSerialized.ok, true);
+  assert.ok(independentSerialized.source.includes('id: web_ssh_custom'));
+}
+
+// 10. 内置检查表单双语渲染、非法参数提示与未知检查 YAML 退路。
+{
+  const { I18nProvider, AuditPlanEditor, BUILTIN_CHECKS } = await loadEditorBundle();
+  const richSource = [
+    'plays:',
+    '  - name: 标准体检',
+    '    hosts: all',
+    '    gather_facts: false',
+    '    tasks:',
+    '      - name: SSH 登录',
+    '        type: audit_check',
+    '        args:',
+    '          check: ssh_bruteforce',
+    '          ssh_bruteforce_medium: 25',
+    '          ssh_bruteforce_high: 250',
+    '        audit:',
+    '          id: login_burst_custom',
+    '      - name: 端口',
+    '        type: audit_check',
+    '        args:',
+    '          check: exposed_ports',
+    '          allowed_ports: [22, 80, 443]',
+    '          exposed_ports_medium_count: 6',
+    '        audit: {id: open_ports}',
+    '      - name: 进程',
+    '        type: audit_check',
+    '        args: {check: persistence_check, high_cpu_percent: 75}',
+    '        audit: {id: persistence}',
+    '      - name: 审计日志',
+    '        type: audit_check',
+    '        args: {check: audit_logging}',
+    '        audit: {id: audit_log}',
+  ].join('\n');
+  const parsedRich = parseAuditPlanSource(richSource);
+  assert.equal(parsedRich.ok, true);
+  assert.deepEqual(validateAuditPlanDraft(parsedRich.draft), []);
+
+  const richZh = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: richSource, onChange: () => {} }),
+    'zh',
+  );
+  for (const expected of [
+    'SSH 暴力破解与异常登录',
+    'SSH 暴力破解中危阈值',
+    'SSH 暴力破解高危阈值',
+    '端口白名单（allowed_ports）',
+    '全网卡监听端口数阈值',
+    '高 CPU 进程阈值',
+    '审计日志配置检查',
+    'args.check: ssh_bruteforce',
+    'args.check: exposed_ports',
+    'args.check: persistence_check',
+    'args.check: audit_logging',
+    '标注来源、真实时间窗与截断',
+    'value="25"',
+    'value="250"',
+    'value="22, 80, 443"',
+    'value="6"',
+    'value="75"',
+    'value="login_burst_custom"',
+  ]) {
+    assert.ok(richZh.includes(expected), 'Chinese rich render should include ' + expected);
+  }
+  const richEn = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: richSource, onChange: () => {} }),
+    'en',
+  );
+  for (const expected of [
+    'SSH brute force and anomalous logins',
+    'SSH brute-force medium threshold',
+    'SSH brute-force high threshold',
+    'Allowed ports (allowed_ports)',
+    'Public listener count threshold',
+    'High CPU process threshold',
+    'Audit logging',
+    'args.check: ssh_bruteforce',
+    'args.check: exposed_ports',
+    'args.check: persistence_check',
+    'args.check: audit_logging',
+    'Reports source, real time window and truncation',
+    'Checks auditing, log persistence and rotation settings',
+  ]) {
+    assert.ok(richEn.includes(expected), 'English rich render should include ' + expected);
+  }
+  assert.ok(!richEn.includes('SSH 暴力破解中危阈值'));
+  assert.ok(!richEn.includes('端口白名单（allowed_ports）'));
+
+  const allChecksSource = [
+    'plays:',
+    '  - hosts: all',
+    '    gather_facts: false',
+    '    tasks:',
+    ...BUILTIN_CHECK_IDS.flatMap((id, index) => [
+      `      - name: ${id}`,
+      '        type: audit_check',
+      '        args:',
+      `          check: ${id}`,
+      '        audit:',
+      `          id: item_${index}_${id}`,
+    ]),
+  ].join('\n');
+  const parsedAll = parseAuditPlanSource(allChecksSource);
+  assert.equal(parsedAll.ok, true);
+  assert.deepEqual(validateAuditPlanDraft(parsedAll.draft), []);
+  const serializedAll = serializeAuditPlanDraft(parsedAll.draft);
+  assert.equal(serializedAll.ok, true);
+  const allReread = parseAuditPlanSource(serializedAll.source);
+  assert.equal(allReread.ok, true);
+  assert.deepEqual(allReread.draft, parsedAll.draft);
+  const allZh = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: serializedAll.source, onChange: () => {} }),
+    'zh',
+  );
+  const allEn = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: serializedAll.source, onChange: () => {} }),
+    'en',
+  );
+  for (const check of BUILTIN_CHECKS) {
+    assert.ok(allZh.includes(`args.check: ${check.id}`), 'Chinese form renders ' + check.id);
+    assert.ok(allZh.includes(check.label.zh), 'Chinese badge renders ' + check.id);
+    assert.ok(allZh.includes(check.description.zh), 'Chinese description renders ' + check.id);
+    assert.ok(allEn.includes(`args.check: ${check.id}`), 'English form renders ' + check.id);
+    assert.ok(allEn.includes(check.label.en), 'English badge renders ' + check.id);
+    assert.ok(allEn.includes(check.description.en), 'English description renders ' + check.id);
+  }
+
+  const invalidPortsZh = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, {
+      source: singleCheckSource('exposed_ports', { args: ['allowed_ports: [0]'] }),
+      onChange: () => {},
+    }),
+    'zh',
+  );
+  assert.ok(invalidPortsZh.includes('校验问题（1）'));
+  assert.ok(invalidPortsZh.includes('端口 0 超出有效范围（1–65535）'));
+  const invalidPortsEn = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, {
+      source: singleCheckSource('exposed_ports', { args: ['allowed_ports: [0]'] }),
+      onChange: () => {},
+    }),
+    'en',
+  );
+  assert.ok(invalidPortsEn.includes('Port 0 is outside the valid range (1–65535).'));
+
+  const unknownCheckSource = [
+    '# keep unknown',
+    'plays:',
+    '  - hosts: all',
+    '    gather_facts: false',
+    '    tasks:',
+    '      - name: future',
+    '        type: audit_check',
+    '        args:',
+    '          check: custom_future_check',
+    '        audit:',
+    '          id: future',
+  ].join('\n');
+  expectParseFailure(unknownCheckSource, 'task.checkUnsupported', 'unknown check id');
+  const unknownCheckZh = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: unknownCheckSource, onChange: () => {} }),
+    'zh',
+  );
+  assert.ok(unknownCheckZh.includes('audit_check 不支持检查项：custom_future_check'));
+  assert.ok(unknownCheckZh.includes('# keep unknown'), 'unknown check YAML is preserved');
+  assert.ok(!unknownCheckZh.includes('添加所选检查'));
+  const unknownGraphTab = (unknownCheckZh.match(/<button[^>]*id="[^"]*-tab-graph"[^>]*>/) || [''])[0];
+  assert.ok(unknownGraphTab.includes('disabled'));
+  const unknownCheckEn = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: unknownCheckSource, onChange: () => {} }),
+    'en',
+  );
+  assert.ok(unknownCheckEn.includes('audit_check does not support check: custom_future_check'));
+  assert.ok(unknownCheckEn.includes('# keep unknown'));
+
+  const badPortsTypeSource = singleCheckSource('exposed_ports', { args: ['allowed_ports: 80'] });
+  expectParseFailure(badPortsTypeSource, 'task.portsType', 'ports scalar fallback');
+  const badPortsZh = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: badPortsTypeSource, onChange: () => {} }),
+    'zh',
+  );
+  assert.ok(badPortsZh.includes('参数 allowed_ports 必须是整数数组'));
+  assert.ok(badPortsZh.includes('allowed_ports: 80'), 'invalid ports YAML is preserved');
+  assert.ok(!badPortsZh.includes('添加所选检查'));
 }
 
 function templateSourceForRender() {

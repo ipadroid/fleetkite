@@ -17,6 +17,31 @@ export interface AuditTaskCommon {
   whenPresent: boolean;
 }
 
+export const BUILTIN_CHECK_IDS = [
+  'ssh_config',
+  'ssh_bruteforce',
+  'exposed_ports',
+  'firewall_fail2ban',
+  'privileged_accounts',
+  'persistence_check',
+  'system_health',
+  'pending_updates',
+  'file_permissions',
+  'account_policy',
+  'os_lifecycle',
+  'time_sync',
+  'mandatory_access',
+  'audit_logging',
+  'filesystem_health',
+  'reboot_required',
+] as const;
+
+export type BuiltinCheckId = typeof BUILTIN_CHECK_IDS[number];
+export type SimpleBuiltinCheckId = Exclude<
+  BuiltinCheckId,
+  'system_health' | 'ssh_bruteforce' | 'exposed_ports' | 'persistence_check'
+>;
+
 export interface SystemHealthTaskDraft extends AuditTaskCommon {
   kind: 'system_health';
   diskMediumPercent: string;
@@ -24,6 +49,35 @@ export interface SystemHealthTaskDraft extends AuditTaskCommon {
   memMediumPercent: string;
   memHighPercent: string;
 }
+
+export interface SshBruteforceTaskDraft extends AuditTaskCommon {
+  kind: 'ssh_bruteforce';
+  sshBruteforceMedium: string;
+  sshBruteforceHigh: string;
+}
+
+export interface ExposedPortsTaskDraft extends AuditTaskCommon {
+  kind: 'exposed_ports';
+  allowedPorts: string;
+  allowedPortsPresent: boolean;
+  exposedPortsMediumCount: string;
+}
+
+export interface PersistenceCheckTaskDraft extends AuditTaskCommon {
+  kind: 'persistence_check';
+  highCpuPercent: string;
+}
+
+export interface SimpleBuiltinTaskDraft extends AuditTaskCommon {
+  kind: SimpleBuiltinCheckId;
+}
+
+export type BuiltinTaskDraft =
+  | SystemHealthTaskDraft
+  | SshBruteforceTaskDraft
+  | ExposedPortsTaskDraft
+  | PersistenceCheckTaskDraft
+  | SimpleBuiltinTaskDraft;
 
 export interface ServiceStatusTaskDraft extends AuditTaskCommon {
   kind: 'service_status';
@@ -34,7 +88,7 @@ export interface ServiceStatusTaskDraft extends AuditTaskCommon {
   recommendationPresent: boolean;
 }
 
-export type AuditPlanTaskDraft = SystemHealthTaskDraft | ServiceStatusTaskDraft;
+export type AuditPlanTaskDraft = BuiltinTaskDraft | ServiceStatusTaskDraft;
 
 export interface AuditPlanDraft {
   name: string;
@@ -55,6 +109,7 @@ export const MAX_CEL_BYTES = 4096;
 export const MAX_NAME_RUNES = 256;
 export const MAX_RECOMMENDATION_RUNES = 1024;
 export const MAX_UNIT_RUNES = 256;
+export const MAX_ALLOWED_PORTS = 128;
 export const AUDIT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const SYSTEM_HEALTH_TYPE = 'audit_check';
 export const SERVICE_STATUS_TYPE = 'fleetkite/service-status';
@@ -74,6 +129,31 @@ export const HEALTH_THRESHOLD_FIELDS = [
 
 export type HealthThresholdKey = typeof HEALTH_THRESHOLD_FIELDS[number]['key'];
 
+export const SSH_BRUTEFORCE_FIELDS = [
+  { key: 'sshBruteforceMedium', yaml: 'ssh_bruteforce_medium', defaultValue: 20 },
+  { key: 'sshBruteforceHigh', yaml: 'ssh_bruteforce_high', defaultValue: 200 },
+] as const;
+
+export type SshBruteforceFieldKey = typeof SSH_BRUTEFORCE_FIELDS[number]['key'];
+
+export const EXPOSED_PORTS_COUNT_FIELD = {
+  key: 'exposedPortsMediumCount',
+  yaml: 'exposed_ports_medium_count',
+  defaultValue: 8,
+} as const;
+
+export const PERSISTENCE_CPU_FIELD = {
+  key: 'highCpuPercent',
+  yaml: 'high_cpu_percent',
+  defaultValue: 85,
+} as const;
+
+const BUILTIN_CHECK_ID_SET = new Set<string>(BUILTIN_CHECK_IDS);
+
+export function isBuiltinCheckId(value: string): value is BuiltinCheckId {
+  return BUILTIN_CHECK_ID_SET.has(value);
+}
+
 type PlainRecord = Record<string, unknown>;
 type Outcome<T> = { ok: true; value: T } | { ok: false; error: AuditPlanIssue };
 
@@ -90,13 +170,35 @@ const yamlRuntime = yaml as unknown as YamlRuntime;
 const ROOT_FIELDS = new Set(['plays']);
 const PLAY_FIELDS = new Set(['name', 'hosts', 'gather_facts', 'tasks']);
 const TASK_FIELDS = new Set(['name', 'type', 'args', 'audit', 'when']);
-const BUILTIN_ARGS_FIELDS = new Set([
-  'check',
-  'disk_medium_percent',
-  'disk_high_percent',
-  'mem_medium_percent',
-  'mem_high_percent',
-]);
+const SIMPLE_BUILTIN_ARGS_FIELDS = new Set(['check']);
+const BUILTIN_ARGS_FIELDS: Record<BuiltinCheckId, Set<string>> = {
+  ssh_config: SIMPLE_BUILTIN_ARGS_FIELDS,
+  ssh_bruteforce: new Set([
+    'check',
+    ...SSH_BRUTEFORCE_FIELDS.map((field) => field.yaml),
+  ]),
+  exposed_ports: new Set([
+    'check',
+    'allowed_ports',
+    EXPOSED_PORTS_COUNT_FIELD.yaml,
+  ]),
+  firewall_fail2ban: SIMPLE_BUILTIN_ARGS_FIELDS,
+  privileged_accounts: SIMPLE_BUILTIN_ARGS_FIELDS,
+  persistence_check: new Set(['check', PERSISTENCE_CPU_FIELD.yaml]),
+  system_health: new Set([
+    'check',
+    ...HEALTH_THRESHOLD_FIELDS.map((field) => field.yaml),
+  ]),
+  pending_updates: SIMPLE_BUILTIN_ARGS_FIELDS,
+  file_permissions: SIMPLE_BUILTIN_ARGS_FIELDS,
+  account_policy: SIMPLE_BUILTIN_ARGS_FIELDS,
+  os_lifecycle: SIMPLE_BUILTIN_ARGS_FIELDS,
+  time_sync: SIMPLE_BUILTIN_ARGS_FIELDS,
+  mandatory_access: SIMPLE_BUILTIN_ARGS_FIELDS,
+  audit_logging: SIMPLE_BUILTIN_ARGS_FIELDS,
+  filesystem_health: SIMPLE_BUILTIN_ARGS_FIELDS,
+  reboot_required: SIMPLE_BUILTIN_ARGS_FIELDS,
+};
 const SERVICE_ARGS_FIELDS = new Set(['unit']);
 const BUILTIN_AUDIT_FIELDS = new Set(['id', 'enabled']);
 const SERVICE_AUDIT_FIELDS = new Set(['id', 'enabled', 'pass_when', 'severity', 'recommendation']);
@@ -184,6 +286,31 @@ function parseThresholdScalar(value: unknown, path: string, field: string): Outc
   return { ok: true, value: String(value) };
 }
 
+function parsePortListScalar(value: unknown, path: string): Outcome<{ text: string; present: boolean }> {
+  if (!Array.isArray(value)) {
+    return failure(path, 'task.portsType', { field: 'allowed_ports' });
+  }
+  const ports: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'number' || !Number.isFinite(entry) || !Number.isInteger(entry)) {
+      return failure(path, 'task.portsType', { field: 'allowed_ports' });
+    }
+    ports.push(String(entry));
+  }
+  return { ok: true, value: { text: ports.join(', '), present: true } };
+}
+
+function checkBuiltinAuditFields(audit: PlainRecord, basePath: string): Outcome<null> {
+  const unknownAudit = firstUnknownKey(audit, BUILTIN_AUDIT_FIELDS);
+  if (unknownAudit !== null) {
+    const code = BUILTIN_FORBIDDEN_AUDIT_FIELDS.has(unknownAudit)
+      ? 'task.auditBuiltinField'
+      : 'task.auditUnknownField';
+    return failure(`${basePath}.audit`, code, { field: unknownAudit });
+  }
+  return { ok: true, value: null };
+}
+
 function parseTask(raw: unknown, index: number): Outcome<AuditPlanTaskDraft> {
   const basePath = `tasks.${index}`;
   if (!isPlainRecord(raw)) return failure(basePath, 'task.notMapping');
@@ -237,48 +364,120 @@ function parseTask(raw: unknown, index: number): Outcome<AuditPlanTaskDraft> {
   }
 
   if (builtin) {
-    const unknownArg = firstUnknownKey(args, BUILTIN_ARGS_FIELDS);
-    if (unknownArg !== null) return failure(`${basePath}.args`, 'task.unsupportedArg', { field: unknownArg });
     if (!hasKey(args, 'check')) return failure(`${basePath}.args.check`, 'task.checkMissing');
-    if (typeof args.check !== 'string') return failure(`${basePath}.args.check`, 'task.checkUnsupported');
+    if (typeof args.check !== 'string') {
+      return failure(`${basePath}.args.check`, 'task.checkUnsupported', { check: typeof args.check });
+    }
     const checkTemplate = assertNoTemplate(args.check, `${basePath}.args.check`);
     if (!checkTemplate.ok) return checkTemplate;
-    if (args.check !== 'system_health') return failure(`${basePath}.args.check`, 'task.checkUnsupported');
-
-    const thresholds: Record<HealthThresholdKey, string> = {
-      diskMediumPercent: '',
-      diskHighPercent: '',
-      memMediumPercent: '',
-      memHighPercent: '',
-    };
-    for (const field of HEALTH_THRESHOLD_FIELDS) {
-      if (!hasKey(args, field.yaml)) continue;
-      const parsed = parseThresholdScalar(args[field.yaml], `${basePath}.args.${field.yaml}`, field.yaml);
-      if (!parsed.ok) return parsed;
-      thresholds[field.key] = parsed.value;
+    const checkId = args.check;
+    if (!isBuiltinCheckId(checkId)) {
+      const shownCheck = checkId.length > 128 ? `${checkId.slice(0, 128)}…` : checkId;
+      return failure(`${basePath}.args.check`, 'task.checkUnsupported', { check: shownCheck });
     }
+    const unknownArg = firstUnknownKey(args, BUILTIN_ARGS_FIELDS[checkId]);
+    if (unknownArg !== null) return failure(`${basePath}.args`, 'task.unsupportedArg', { field: unknownArg });
 
-    const unknownAudit = firstUnknownKey(audit, BUILTIN_AUDIT_FIELDS);
-    if (unknownAudit !== null) {
-      const code = BUILTIN_FORBIDDEN_AUDIT_FIELDS.has(unknownAudit)
-        ? 'task.auditBuiltinField'
-        : 'task.auditUnknownField';
-      return failure(`${basePath}.audit`, code, { field: unknownAudit });
+    const common: AuditTaskCommon = { name, auditId, enabled, enabledPresent, when, whenPresent };
+
+    switch (checkId) {
+      case 'system_health': {
+        const thresholds: Record<HealthThresholdKey, string> = {
+          diskMediumPercent: '',
+          diskHighPercent: '',
+          memMediumPercent: '',
+          memHighPercent: '',
+        };
+        for (const field of HEALTH_THRESHOLD_FIELDS) {
+          if (!hasKey(args, field.yaml)) continue;
+          const parsed = parseThresholdScalar(args[field.yaml], `${basePath}.args.${field.yaml}`, field.yaml);
+          if (!parsed.ok) return parsed;
+          thresholds[field.key] = parsed.value;
+        }
+        const auditCheck = checkBuiltinAuditFields(audit, basePath);
+        if (!auditCheck.ok) return auditCheck;
+        return {
+          ok: true,
+          value: { ...common, kind: 'system_health', ...thresholds },
+        };
+      }
+      case 'ssh_bruteforce': {
+        const values: Record<SshBruteforceFieldKey, string> = {
+          sshBruteforceMedium: '',
+          sshBruteforceHigh: '',
+        };
+        for (const field of SSH_BRUTEFORCE_FIELDS) {
+          if (!hasKey(args, field.yaml)) continue;
+          const parsed = parseThresholdScalar(args[field.yaml], `${basePath}.args.${field.yaml}`, field.yaml);
+          if (!parsed.ok) return parsed;
+          values[field.key] = parsed.value;
+        }
+        const auditCheck = checkBuiltinAuditFields(audit, basePath);
+        if (!auditCheck.ok) return auditCheck;
+        return {
+          ok: true,
+          value: { ...common, kind: 'ssh_bruteforce', ...values },
+        };
+      }
+      case 'exposed_ports': {
+        let allowedPorts = '';
+        let allowedPortsPresent = false;
+        if (hasKey(args, 'allowed_ports')) {
+          const parsed = parsePortListScalar(args.allowed_ports, `${basePath}.args.allowed_ports`);
+          if (!parsed.ok) return parsed;
+          allowedPorts = parsed.value.text;
+          allowedPortsPresent = parsed.value.present;
+        }
+        let exposedPortsMediumCount = '';
+        if (hasKey(args, EXPOSED_PORTS_COUNT_FIELD.yaml)) {
+          const parsed = parseThresholdScalar(
+            args[EXPOSED_PORTS_COUNT_FIELD.yaml],
+            `${basePath}.args.${EXPOSED_PORTS_COUNT_FIELD.yaml}`,
+            EXPOSED_PORTS_COUNT_FIELD.yaml,
+          );
+          if (!parsed.ok) return parsed;
+          exposedPortsMediumCount = parsed.value;
+        }
+        const auditCheck = checkBuiltinAuditFields(audit, basePath);
+        if (!auditCheck.ok) return auditCheck;
+        return {
+          ok: true,
+          value: {
+            ...common,
+            kind: 'exposed_ports',
+            allowedPorts,
+            allowedPortsPresent,
+            exposedPortsMediumCount,
+          },
+        };
+      }
+      case 'persistence_check': {
+        let highCpuPercent = '';
+        if (hasKey(args, PERSISTENCE_CPU_FIELD.yaml)) {
+          const parsed = parseThresholdScalar(
+            args[PERSISTENCE_CPU_FIELD.yaml],
+            `${basePath}.args.${PERSISTENCE_CPU_FIELD.yaml}`,
+            PERSISTENCE_CPU_FIELD.yaml,
+          );
+          if (!parsed.ok) return parsed;
+          highCpuPercent = parsed.value;
+        }
+        const auditCheck = checkBuiltinAuditFields(audit, basePath);
+        if (!auditCheck.ok) return auditCheck;
+        return {
+          ok: true,
+          value: { ...common, kind: 'persistence_check', highCpuPercent },
+        };
+      }
+      default: {
+        const auditCheck = checkBuiltinAuditFields(audit, basePath);
+        if (!auditCheck.ok) return auditCheck;
+        return {
+          ok: true,
+          value: { ...common, kind: checkId },
+        };
+      }
     }
-
-    return {
-      ok: true,
-      value: {
-        kind: 'system_health',
-        name,
-        auditId,
-        enabled,
-        enabledPresent,
-        when,
-        whenPresent,
-        ...thresholds,
-      },
-    };
   }
 
   const unknownArg = firstUnknownKey(args, SERVICE_ARGS_FIELDS);
@@ -628,6 +827,125 @@ function parsePercentField(text: string): PercentParse {
   return { kind: 'value', value };
 }
 
+const PORT_TOKEN_PATTERN = /^[0-9]+$/;
+
+function splitPortTokens(text: string): string[] {
+  const trimmed = text.trim();
+  if (trimmed === '') return [];
+  return trimmed.split(/[\s,]+/).filter((token) => token !== '');
+}
+
+function parseAllowedPorts(text: string): number[] | null {
+  const ports: number[] = [];
+  for (const token of splitPortTokens(text)) {
+    if (!PORT_TOKEN_PATTERN.test(token)) return null;
+    const value = Number(token);
+    if (!Number.isSafeInteger(value) || value < 1 || value > 65535) return null;
+    ports.push(value);
+  }
+  return ports;
+}
+
+function validateAllowedPorts(issues: AuditPlanIssue[], text: string, path: string): void {
+  const tokens = splitPortTokens(text);
+  const uniquePorts = new Set<number>();
+  for (const token of tokens) {
+    const shown = token.length > 32 ? `${token.slice(0, 32)}…` : token;
+    if (!PORT_TOKEN_PATTERN.test(token)) {
+      issues.push({ path, code: 'exposed_ports.ports.integer', params: { value: shown } });
+      continue;
+    }
+    const value = Number(token);
+    if (!Number.isSafeInteger(value) || value < 1 || value > 65535) {
+      issues.push({ path, code: 'exposed_ports.ports.range', params: { port: shown } });
+      continue;
+    }
+    uniquePorts.add(value);
+  }
+  if (uniquePorts.size > MAX_ALLOWED_PORTS) {
+    issues.push({ path, code: 'exposed_ports.ports.tooMany', params: { max: MAX_ALLOWED_PORTS } });
+  }
+}
+
+function validateBuiltinTask(issues: AuditPlanIssue[], task: BuiltinTaskDraft, basePath: string): void {
+  if (task.kind === 'system_health') {
+    const values: Record<string, number | undefined> = {};
+    for (const field of HEALTH_THRESHOLD_FIELDS) {
+      const path = `${basePath}.args.${field.yaml}`;
+      const parsed = parsePercentField(task[field.key]);
+      if (parsed.kind === 'empty') {
+        values[field.yaml] = field.defaultValue;
+      } else if (parsed.kind === 'invalid') {
+        issues.push({ path, code: 'health.percent.integer', params: { field: field.yaml } });
+      } else {
+        values[field.yaml] = parsed.value;
+        if (parsed.value < 1 || parsed.value > 100) {
+          issues.push({ path, code: 'health.percent.range', params: { field: field.yaml } });
+        }
+      }
+    }
+    const diskMedium = values.disk_medium_percent;
+    const diskHigh = values.disk_high_percent;
+    if (diskMedium !== undefined && diskHigh !== undefined && diskMedium >= diskHigh) {
+      issues.push({ path: `${basePath}.args.disk_medium_percent`, code: 'health.order.disk' });
+    }
+    const memMedium = values.mem_medium_percent;
+    const memHigh = values.mem_high_percent;
+    if (memMedium !== undefined && memHigh !== undefined && memMedium >= memHigh) {
+      issues.push({ path: `${basePath}.args.mem_medium_percent`, code: 'health.order.mem' });
+    }
+    return;
+  }
+
+  if (task.kind === 'ssh_bruteforce') {
+    const values: Record<string, number | undefined> = {};
+    for (const field of SSH_BRUTEFORCE_FIELDS) {
+      const path = `${basePath}.args.${field.yaml}`;
+      const parsed = parsePercentField(task[field.key]);
+      if (parsed.kind === 'empty') {
+        values[field.yaml] = field.defaultValue;
+      } else if (parsed.kind === 'invalid') {
+        issues.push({ path, code: 'check.integer', params: { field: field.yaml } });
+      } else {
+        values[field.yaml] = parsed.value;
+        if (parsed.value < 1) {
+          issues.push({ path, code: 'ssh_bruteforce.range', params: { field: field.yaml } });
+        }
+      }
+    }
+    const medium = values.ssh_bruteforce_medium;
+    const high = values.ssh_bruteforce_high;
+    if (medium !== undefined && high !== undefined && medium >= high) {
+      issues.push({ path: `${basePath}.args.ssh_bruteforce_medium`, code: 'ssh_bruteforce.order' });
+    }
+    return;
+  }
+
+  if (task.kind === 'exposed_ports') {
+    validateAllowedPorts(issues, task.allowedPorts, `${basePath}.args.allowed_ports`);
+    const field = EXPOSED_PORTS_COUNT_FIELD;
+    const path = `${basePath}.args.${field.yaml}`;
+    const parsed = parsePercentField(task[field.key]);
+    if (parsed.kind === 'invalid') {
+      issues.push({ path, code: 'check.integer', params: { field: field.yaml } });
+    } else if (parsed.kind === 'value' && parsed.value < 1) {
+      issues.push({ path, code: 'exposed_ports.count.range', params: { field: field.yaml } });
+    }
+    return;
+  }
+
+  if (task.kind === 'persistence_check') {
+    const field = PERSISTENCE_CPU_FIELD;
+    const path = `${basePath}.args.${field.yaml}`;
+    const parsed = parsePercentField(task[field.key]);
+    if (parsed.kind === 'invalid') {
+      issues.push({ path, code: 'check.integer', params: { field: field.yaml } });
+    } else if (parsed.kind === 'value' && (parsed.value < 1 || parsed.value > 100)) {
+      issues.push({ path, code: 'persistence.percent.range', params: { field: field.yaml } });
+    }
+  }
+}
+
 function validateText(
   issues: AuditPlanIssue[],
   value: string,
@@ -684,32 +1002,8 @@ export function validateAuditPlanDraft(draft: AuditPlanDraft): AuditPlanIssue[] 
       issues.push(...validateExpression(task.when, 'host', `${basePath}.when`));
     }
 
-    if (task.kind === 'system_health') {
-      const values: Record<string, number | undefined> = {};
-      for (const field of HEALTH_THRESHOLD_FIELDS) {
-        const path = `${basePath}.args.${field.yaml}`;
-        const parsed = parsePercentField(task[field.key]);
-        if (parsed.kind === 'empty') {
-          values[field.yaml] = field.defaultValue;
-        } else if (parsed.kind === 'invalid') {
-          issues.push({ path, code: 'health.percent.integer', params: { field: field.yaml } });
-        } else {
-          values[field.yaml] = parsed.value;
-          if (parsed.value < 1 || parsed.value > 100) {
-            issues.push({ path, code: 'health.percent.range', params: { field: field.yaml } });
-          }
-        }
-      }
-      const diskMedium = values.disk_medium_percent;
-      const diskHigh = values.disk_high_percent;
-      if (diskMedium !== undefined && diskHigh !== undefined && diskMedium >= diskHigh) {
-        issues.push({ path: `${basePath}.args.disk_medium_percent`, code: 'health.order.disk' });
-      }
-      const memMedium = values.mem_medium_percent;
-      const memHigh = values.mem_high_percent;
-      if (memMedium !== undefined && memHigh !== undefined && memMedium >= memHigh) {
-        issues.push({ path: `${basePath}.args.mem_medium_percent`, code: 'health.order.mem' });
-      }
+    if (task.kind !== 'service_status') {
+      validateBuiltinTask(issues, task, basePath);
       continue;
     }
 
@@ -731,16 +1025,64 @@ export function validateAuditPlanDraft(draft: AuditPlanDraft): AuditPlanIssue[] 
   return issues;
 }
 
-function serializeThresholds(task: SystemHealthTaskDraft, basePath: string, issues: AuditPlanIssue[]): Record<string, unknown> {
-  const args: Record<string, unknown> = { check: 'system_health' };
-  for (const field of HEALTH_THRESHOLD_FIELDS) {
-    const parsed = parsePercentField(task[field.key]);
-    if (parsed.kind === 'empty') continue;
-    if (parsed.kind === 'invalid') {
-      issues.push({ path: `${basePath}.args.${field.yaml}`, code: 'health.percent.integer', params: { field: field.yaml } });
-      continue;
+function serializeBuiltinArgs(task: BuiltinTaskDraft, basePath: string, issues: AuditPlanIssue[]): Record<string, unknown> {
+  if (task.kind === 'system_health') {
+    const args: Record<string, unknown> = { check: 'system_health' };
+    for (const field of HEALTH_THRESHOLD_FIELDS) {
+      const parsed = parsePercentField(task[field.key]);
+      if (parsed.kind === 'empty') continue;
+      if (parsed.kind === 'invalid') {
+        issues.push({ path: `${basePath}.args.${field.yaml}`, code: 'health.percent.integer', params: { field: field.yaml } });
+        continue;
+      }
+      args[field.yaml] = parsed.value;
     }
-    args[field.yaml] = parsed.value;
+    return args;
+  }
+
+  const args: Record<string, unknown> = { check: task.kind };
+
+  if (task.kind === 'ssh_bruteforce') {
+    for (const field of SSH_BRUTEFORCE_FIELDS) {
+      const parsed = parsePercentField(task[field.key]);
+      if (parsed.kind === 'empty') continue;
+      if (parsed.kind === 'invalid') {
+        issues.push({ path: `${basePath}.args.${field.yaml}`, code: 'check.integer', params: { field: field.yaml } });
+        continue;
+      }
+      args[field.yaml] = parsed.value;
+    }
+    return args;
+  }
+
+  if (task.kind === 'exposed_ports') {
+    if (task.allowedPortsPresent || task.allowedPorts.trim() !== '') {
+      const ports = parseAllowedPorts(task.allowedPorts);
+      if (ports === null) {
+        const shown = task.allowedPorts.length > 32 ? `${task.allowedPorts.slice(0, 32)}…` : task.allowedPorts;
+        issues.push({ path: `${basePath}.args.allowed_ports`, code: 'exposed_ports.ports.integer', params: { value: shown } });
+      } else {
+        args.allowed_ports = ports;
+      }
+    }
+    const field = EXPOSED_PORTS_COUNT_FIELD;
+    const parsed = parsePercentField(task[field.key]);
+    if (parsed.kind === 'value') {
+      args[field.yaml] = parsed.value;
+    } else if (parsed.kind === 'invalid') {
+      issues.push({ path: `${basePath}.args.${field.yaml}`, code: 'check.integer', params: { field: field.yaml } });
+    }
+    return args;
+  }
+
+  if (task.kind === 'persistence_check') {
+    const field = PERSISTENCE_CPU_FIELD;
+    const parsed = parsePercentField(task[field.key]);
+    if (parsed.kind === 'value') {
+      args[field.yaml] = parsed.value;
+    } else if (parsed.kind === 'invalid') {
+      issues.push({ path: `${basePath}.args.${field.yaml}`, code: 'check.integer', params: { field: field.yaml } });
+    }
   }
   return args;
 }
@@ -757,13 +1099,7 @@ export function serializeAuditPlanDraft(draft: AuditPlanDraft): SerializeAuditPl
   const tasks = draft.tasks.map((task, index) => {
     const basePath = `tasks.${index}`;
     const taskObject: Record<string, unknown> = { name: task.name };
-    if (task.kind === 'system_health') {
-      taskObject.type = SYSTEM_HEALTH_TYPE;
-      taskObject.args = serializeThresholds(task, basePath, issues);
-      const audit: Record<string, unknown> = { id: task.auditId };
-      if (task.enabledPresent || !task.enabled) audit.enabled = task.enabled;
-      taskObject.audit = audit;
-    } else {
+    if (task.kind === 'service_status') {
       taskObject.type = SERVICE_STATUS_TYPE;
       taskObject.args = { unit: task.unit };
       const audit: Record<string, unknown> = { id: task.auditId };
@@ -771,6 +1107,12 @@ export function serializeAuditPlanDraft(draft: AuditPlanDraft): SerializeAuditPl
       audit.pass_when = task.passWhen;
       audit.severity = task.severity;
       if (task.recommendationPresent) audit.recommendation = task.recommendation;
+      taskObject.audit = audit;
+    } else {
+      taskObject.type = SYSTEM_HEALTH_TYPE;
+      taskObject.args = serializeBuiltinArgs(task, basePath, issues);
+      const audit: Record<string, unknown> = { id: task.auditId };
+      if (task.enabledPresent || !task.enabled) audit.enabled = task.enabled;
       taskObject.audit = audit;
     }
     if (task.whenPresent) taskObject.when = task.when;
@@ -846,15 +1188,67 @@ export function createServiceStatusTask(
   };
 }
 
-export function duplicateAuditTask(
-  task: AuditPlanTaskDraft,
+export function createBuiltinCheckTask(
+  checkId: BuiltinCheckId,
+  usedIds: Iterable<string> = [],
+  name?: string,
+): BuiltinTaskDraft {
+  const common = (auditIdBase: string, fallbackName: string): AuditTaskCommon => ({
+    name: name ?? fallbackName,
+    auditId: nextUniqueAuditId(auditIdBase, usedIds),
+    enabled: true,
+    enabledPresent: false,
+    when: '',
+    whenPresent: false,
+  });
+
+  switch (checkId) {
+    case 'system_health':
+      return {
+        ...common('host_health', '系统资源'),
+        kind: 'system_health',
+        diskMediumPercent: '80',
+        diskHighPercent: '90',
+        memMediumPercent: '85',
+        memHighPercent: '95',
+      };
+    case 'ssh_bruteforce':
+      return {
+        ...common('ssh_bruteforce', 'ssh_bruteforce'),
+        kind: 'ssh_bruteforce',
+        sshBruteforceMedium: '20',
+        sshBruteforceHigh: '200',
+      };
+    case 'exposed_ports':
+      return {
+        ...common('exposed_ports', 'exposed_ports'),
+        kind: 'exposed_ports',
+        allowedPorts: '',
+        allowedPortsPresent: false,
+        exposedPortsMediumCount: '8',
+      };
+    case 'persistence_check':
+      return {
+        ...common('persistence_check', 'persistence_check'),
+        kind: 'persistence_check',
+        highCpuPercent: '85',
+      };
+    default:
+      return {
+        ...common(checkId, checkId),
+        kind: checkId,
+      };
+  }
+}
+
+export function duplicateAuditTask<T extends AuditPlanTaskDraft>(
+  task: T,
   usedIds: Iterable<string>,
-): AuditPlanTaskDraft {
+): T {
   const sourceBase = task.auditId.trim() === '' ? 'check' : sanitizeAuditIdBase(task.auditId);
   const copyBase = sourceBase.slice(0, 128 - '_copy'.length) + '_copy';
   const auditId = nextUniqueAuditId(copyBase, usedIds);
-  if (task.kind === 'system_health') return { ...task, auditId };
-  return { ...task, auditId };
+  return { ...task, auditId } as T;
 }
 
 export function removeAuditTask(draft: AuditPlanDraft, index: number): AuditPlanDraft {

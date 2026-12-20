@@ -3,11 +3,17 @@ import type { KeyboardEvent } from 'react';
 import { useI18n } from '../../i18n';
 import {
   DEFAULT_SERVICE_STATUS_PASS_WHEN,
+  EXPOSED_PORTS_COUNT_FIELD,
   HEALTH_THRESHOLD_FIELDS,
+  MAX_AUDIT_PLAN_TASKS,
+  PERSISTENCE_CPU_FIELD,
+  SERVICE_STATUS_TYPE,
   SEVERITIES,
+  SSH_BRUTEFORCE_FIELDS,
+  createBuiltinCheckTask,
   createServiceStatusTask,
-  createSystemHealthTask,
   duplicateAuditTask,
+  isBuiltinCheckId,
   parseAuditPlanSource,
   removeAuditTask,
   serializeAuditPlanDraft,
@@ -20,8 +26,16 @@ import type {
   AuditSeverity,
   AuditTaskCommon,
   HealthThresholdKey,
+  SshBruteforceFieldKey,
 } from './auditPlanDraft';
+import {
+  BUILTIN_CHECK_CATEGORIES,
+  builtinCheckMeta,
+  builtinChecksInCategory,
+} from './builtinAuditChecks';
 import './AuditPlanEditor.css';
+
+const ADD_SERVICE_STATUS_OPTION = 'service_status';
 
 type Language = 'zh' | 'en';
 
@@ -42,8 +56,9 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.taskCount': '第 {index} 项',
     'editor.systemHealth': '系统资源检查',
     'editor.serviceStatus': '服务状态检查',
-    'editor.addSystemHealth': '新增系统资源检查',
-    'editor.addServiceStatus': '新增服务状态检查',
+    'editor.serviceStatusDesc': '通过外置只读插件 fleetkite/service-status 检查 systemd 服务单元状态。',
+    'editor.addCheck': '添加检查项',
+    'editor.addSelected': '添加所选检查',
     'editor.duplicate': '复制',
     'editor.duplicateTask': '复制第 {index} 项',
     'editor.remove': '移除',
@@ -63,6 +78,15 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.memHigh': '内存高危阈值',
     'editor.defaultValue': '默认 {value}',
     'editor.percentHint': '1–100 的整数；中危必须小于高危。留空表示使用默认阈值。',
+    'editor.sshMedium': 'SSH 暴力破解中危阈值',
+    'editor.sshHigh': 'SSH 暴力破解高危阈值',
+    'editor.sshHint': '不低于 1 的整数；中危必须小于高危。留空表示使用默认阈值。',
+    'editor.allowedPorts': '端口白名单（allowed_ports）',
+    'editor.allowedPortsPlaceholder': '例如 22, 80, 443',
+    'editor.exposedPortsMediumCount': '全网卡监听端口数阈值',
+    'editor.exposedPortsHint': 'allowed_ports 为 1–65535 的整数端口列表，最多 128 个，支持逗号或空格分隔；监听数阈值不低于 1；留空使用默认值。',
+    'editor.cpuPercent': '高 CPU 进程阈值',
+    'editor.cpuPercentHint': '1–100 的整数；留空使用默认阈值。',
     'editor.unit': '服务单元（unit）',
     'editor.unitPlaceholder': 'nginx.service',
     'editor.unitHint': 'systemd 单元名，例如 nginx.service。',
@@ -121,8 +145,9 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.task.enabledType': 'audit.enabled 必须是布尔值（不会自动转换字符串或数字）。',
     'issue.task.unsupportedArg': '不支持的参数：{field}。该检查项只能使用 YAML 编辑。',
     'issue.task.checkMissing': 'audit_check 缺少 args.check。',
-    'issue.task.checkUnsupported': 'audit_check 仅支持 check: system_health。',
+    'issue.task.checkUnsupported': 'audit_check 不支持检查项：{check}。',
     'issue.task.thresholdType': '参数 {field} 必须是整数（不会自动转换字符串或小数）。',
+    'issue.task.portsType': '参数 {field} 必须是整数数组（不会自动转换字符串或小数）。',
     'issue.task.auditBuiltinField': 'audit_check 不支持 audit.{field}。',
     'issue.task.auditUnknownField': 'audit 包含不支持的字段：{field}。',
     'issue.task.unitMissing': '服务状态检查缺少 args.unit。',
@@ -158,6 +183,14 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.health.percent.range': '“{field}”必须在 1 到 100 之间。',
     'issue.health.order.disk': '磁盘中危阈值必须小于高危阈值。',
     'issue.health.order.mem': '内存中危阈值必须小于高危阈值。',
+    'issue.check.integer': '“{field}”必须是整数（不会自动转换字符串或小数）。',
+    'issue.ssh_bruteforce.range': '“{field}”必须大于等于 1。',
+    'issue.ssh_bruteforce.order': 'SSH 暴力破解中危阈值必须小于高危阈值。',
+    'issue.exposed_ports.count.range': '“{field}”必须大于等于 1。',
+    'issue.exposed_ports.ports.integer': 'allowed_ports 只能包含整数端口：{value}。',
+    'issue.exposed_ports.ports.range': '端口 {port} 超出有效范围（1–65535）。',
+    'issue.exposed_ports.ports.tooMany': 'allowed_ports 最多只能包含 {max} 个端口。',
+    'issue.persistence.percent.range': '“{field}”必须在 1 到 100 之间。',
   },
   en: {
     'editor.label': 'Audit plan editor',
@@ -175,8 +208,9 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.taskCount': 'Check {index}',
     'editor.systemHealth': 'System health check',
     'editor.serviceStatus': 'Service status check',
-    'editor.addSystemHealth': 'Add system health check',
-    'editor.addServiceStatus': 'Add service status check',
+    'editor.serviceStatusDesc': 'Checks a systemd service unit through the external read-only fleetkite/service-status plugin.',
+    'editor.addCheck': 'Add a check',
+    'editor.addSelected': 'Add selected check',
     'editor.duplicate': 'Duplicate',
     'editor.duplicateTask': 'Duplicate check {index}',
     'editor.remove': 'Remove',
@@ -196,6 +230,15 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.memHigh': 'Memory high threshold',
     'editor.defaultValue': 'Default {value}',
     'editor.percentHint': 'Integer from 1–100; medium must be below high. Leave blank to use the default threshold.',
+    'editor.sshMedium': 'SSH brute-force medium threshold',
+    'editor.sshHigh': 'SSH brute-force high threshold',
+    'editor.sshHint': 'Integer of at least 1; medium must be below high. Leave blank to use the default thresholds.',
+    'editor.allowedPorts': 'Allowed ports (allowed_ports)',
+    'editor.allowedPortsPlaceholder': 'e.g. 22, 80, 443',
+    'editor.exposedPortsMediumCount': 'Public listener count threshold',
+    'editor.exposedPortsHint': 'allowed_ports is a list of integer ports from 1–65535, at most 128, separated by commas or spaces; the count threshold must be at least 1; leave blank for defaults.',
+    'editor.cpuPercent': 'High CPU process threshold',
+    'editor.cpuPercentHint': 'Integer from 1–100; leave blank to use the default threshold.',
     'editor.unit': 'Service unit (unit)',
     'editor.unitPlaceholder': 'nginx.service',
     'editor.unitHint': 'systemd unit name, e.g. nginx.service.',
@@ -254,8 +297,9 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.task.enabledType': 'audit.enabled must be a boolean (strings and numbers are not coerced).',
     'issue.task.unsupportedArg': 'Unsupported argument: {field}. This check can only be edited in YAML.',
     'issue.task.checkMissing': 'audit_check is missing args.check.',
-    'issue.task.checkUnsupported': 'audit_check only supports check: system_health.',
+    'issue.task.checkUnsupported': 'audit_check does not support check: {check}.',
     'issue.task.thresholdType': 'Argument {field} must be an integer (strings and decimals are not coerced).',
+    'issue.task.portsType': 'Argument {field} must be an array of integers (strings and decimals are not coerced).',
     'issue.task.auditBuiltinField': 'audit_check does not support audit.{field}.',
     'issue.task.auditUnknownField': 'Unsupported audit field: {field}.',
     'issue.task.unitMissing': 'The service status check is missing args.unit.',
@@ -291,6 +335,14 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.health.percent.range': '"{field}" must be between 1 and 100.',
     'issue.health.order.disk': 'Disk medium threshold must be below the high threshold.',
     'issue.health.order.mem': 'Memory medium threshold must be below the high threshold.',
+    'issue.check.integer': '"{field}" must be an integer (strings and decimals are not coerced).',
+    'issue.ssh_bruteforce.range': '"{field}" must be at least 1.',
+    'issue.ssh_bruteforce.order': 'The SSH brute-force medium threshold must be below the high threshold.',
+    'issue.exposed_ports.count.range': '"{field}" must be at least 1.',
+    'issue.exposed_ports.ports.integer': 'allowed_ports may only contain integer ports: {value}.',
+    'issue.exposed_ports.ports.range': 'Port {port} is outside the valid range (1–65535).',
+    'issue.exposed_ports.ports.tooMany': 'allowed_ports may contain at most {max} ports.',
+    'issue.persistence.percent.range': '"{field}" must be between 1 and 100.',
   },
 };
 
@@ -299,6 +351,11 @@ const HEALTH_LABEL_KEYS: Record<HealthThresholdKey, string> = {
   diskHighPercent: 'editor.diskHigh',
   memMediumPercent: 'editor.memMedium',
   memHighPercent: 'editor.memHigh',
+};
+
+const SSH_BRUTEFORCE_LABEL_KEYS: Record<SshBruteforceFieldKey, string> = {
+  sshBruteforceMedium: 'editor.sshMedium',
+  sshBruteforceHigh: 'editor.sshHigh',
 };
 
 function text(lang: Language, key: string, params?: Record<string, string | number>): string {
@@ -334,6 +391,33 @@ function applyHealthField(task: AuditPlanTaskDraft, field: HealthThresholdKey, v
   return { ...task, memHighPercent: value };
 }
 
+function applySshBruteforceField(
+  task: AuditPlanTaskDraft,
+  field: SshBruteforceFieldKey,
+  value: string,
+): AuditPlanTaskDraft {
+  if (task.kind !== 'ssh_bruteforce') return task;
+  if (field === 'sshBruteforceMedium') return { ...task, sshBruteforceMedium: value };
+  return { ...task, sshBruteforceHigh: value };
+}
+
+function applyExposedPortsField(
+  task: AuditPlanTaskDraft,
+  field: 'allowedPorts' | 'exposedPortsMediumCount',
+  value: string,
+): AuditPlanTaskDraft {
+  if (task.kind !== 'exposed_ports') return task;
+  if (field === 'allowedPorts') {
+    return { ...task, allowedPorts: value, allowedPortsPresent: value.trim() !== '' };
+  }
+  return { ...task, exposedPortsMediumCount: value };
+}
+
+function applyPersistenceCpuField(task: AuditPlanTaskDraft, value: string): AuditPlanTaskDraft {
+  if (task.kind !== 'persistence_check') return task;
+  return { ...task, highCpuPercent: value };
+}
+
 export interface AuditPlanEditorProps {
   source: string;
   onChange: (source: string) => void;
@@ -359,6 +443,7 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
   });
   const { mode, draft } = editorState;
   const [incomplete, setIncomplete] = useState(false);
+  const [selectedAddCheck, setSelectedAddCheck] = useState<string>('system_health');
   const lastEmittedSource = useRef<string | null>(null);
   const userMode = useRef<'graph' | 'yaml' | null>(null);
   const graphTabRef = useRef<HTMLButtonElement>(null);
@@ -447,18 +532,23 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
     );
   };
 
-  const handleAddSystemHealth = () => {
-    if (!draft || disabled || draft.tasks.length >= 128) return;
+  const handleAddSelected = () => {
+    if (!draft || disabled || draft.tasks.length >= MAX_AUDIT_PLAN_TASKS) return;
     const usedIds = draft.tasks.map((task) => task.auditId);
-    const name = lang === 'en' ? 'System resources' : '系统资源';
-    updateDraft({ ...draft, tasks: [...draft.tasks, createSystemHealthTask(usedIds, name)] });
-  };
-
-  const handleAddServiceStatus = () => {
-    if (!draft || disabled || draft.tasks.length >= 128) return;
-    const usedIds = draft.tasks.map((task) => task.auditId);
-    const name = lang === 'en' ? 'Nginx service' : 'Nginx 服务';
-    updateDraft({ ...draft, tasks: [...draft.tasks, createServiceStatusTask(usedIds, name)] });
+    if (selectedAddCheck === ADD_SERVICE_STATUS_OPTION) {
+      const name = lang === 'en' ? 'Nginx service' : 'Nginx 服务';
+      updateDraft({ ...draft, tasks: [...draft.tasks, createServiceStatusTask(usedIds, name)] });
+      return;
+    }
+    if (!isBuiltinCheckId(selectedAddCheck)) return;
+    const meta = builtinCheckMeta(selectedAddCheck);
+    updateDraft({
+      ...draft,
+      tasks: [
+        ...draft.tasks,
+        createBuiltinCheckTask(selectedAddCheck, usedIds, meta.defaultName[lang]),
+      ],
+    });
   };
 
   const handleDuplicateTask = (index: number) => {
@@ -483,6 +573,10 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
   const graphTabId = fieldId('tab-graph');
   const yamlTabId = fieldId('tab-yaml');
   const yamlInputId = fieldId('yaml-source');
+  const addSelectId = fieldId('add-check');
+  const selectedBuiltinMeta = isBuiltinCheckId(selectedAddCheck)
+    ? builtinCheckMeta(selectedAddCheck)
+    : null;
 
   return (
     <section className="audit-plan-editor" aria-label={text(lang, 'editor.label')}>
@@ -585,12 +679,13 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
               const enabledId = fieldId(`tasks-${index}-enabled`);
               const whenId = fieldId(`tasks-${index}-when`);
               const whenPath = `${taskPath}.when`;
+              const meta = task.kind === 'service_status' ? null : builtinCheckMeta(task.kind);
               return (
                 <section className="audit-plan-task" key={index} aria-label={text(lang, 'editor.taskCount', { index: index + 1 })}>
                   <div className="audit-plan-task-header">
                     <div className="audit-plan-task-title">
                       <span className="audit-plan-badge">
-                        {text(lang, task.kind === 'system_health' ? 'editor.systemHealth' : 'editor.serviceStatus')}
+                        {meta ? meta.label[lang] : text(lang, 'editor.serviceStatus')}
                       </span>
                       <strong>{text(lang, 'editor.taskCount', { index: index + 1 })}</strong>
                     </div>
@@ -600,7 +695,7 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                         className="btn btn-secondary btn-sm"
                         aria-label={text(lang, 'editor.duplicateTask', { index: index + 1 })}
                         onClick={() => handleDuplicateTask(index)}
-                        disabled={disabled || draft.tasks.length >= 128}
+                        disabled={disabled || draft.tasks.length >= MAX_AUDIT_PLAN_TASKS}
                       >
                         {text(lang, 'editor.duplicate')}
                       </button>
@@ -663,39 +758,7 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                     <span>{text(lang, 'editor.enabled')}</span>
                   </label>
 
-                  {task.kind === 'system_health' ? (
-                    <>
-                      <div className="audit-plan-checkline">
-                        <span>{text(lang, 'editor.check')}</span>
-                        <code>args.check: system_health</code>
-                      </div>
-                      <div className="audit-plan-grid">
-                        {HEALTH_THRESHOLD_FIELDS.map((field) => {
-                          const thresholdId = fieldId(`tasks-${index}-${field.yaml}`);
-                          const thresholdPath = `${taskPath}.args.${field.yaml}`;
-                          return (
-                            <div className="audit-plan-field" key={field.key}>
-                              <label htmlFor={thresholdId}>{text(lang, HEALTH_LABEL_KEYS[field.key])}</label>
-                              <input
-                                id={thresholdId}
-                                className="form-input audit-plan-code"
-                                type="text"
-                                inputMode="numeric"
-                                autoComplete="off"
-                                value={task[field.key]}
-                                placeholder={text(lang, 'editor.defaultValue', { value: field.defaultValue })}
-                                onChange={(event) => updateTask(index, (current) => applyHealthField(current, field.key, event.target.value))}
-                                disabled={disabled}
-                                {...ariaFor(thresholdPath, thresholdId)}
-                              />
-                              {renderIssue(thresholdPath, thresholdId)}
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <small className="audit-plan-hint">{text(lang, 'editor.percentHint')}</small>
-                    </>
-                  ) : (
+                  {task.kind === 'service_status' ? (
                     <div className="audit-plan-field">
                       <label htmlFor={fieldId(`tasks-${index}-unit`)}>{text(lang, 'editor.unit')}</label>
                       <input
@@ -715,6 +778,134 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                       {renderIssue(`${taskPath}.args.unit`, fieldId(`tasks-${index}-unit`))}
                       <small className="audit-plan-hint">{text(lang, 'editor.unitHint')}</small>
                     </div>
+                  ) : (
+                    <>
+                      <div className="audit-plan-checkline">
+                        <span>{text(lang, 'editor.check')}</span>
+                        <code>args.check: {task.kind}</code>
+                      </div>
+                      <small className="audit-plan-hint">{builtinCheckMeta(task.kind).description[lang]}</small>
+                      {task.kind === 'system_health' && (
+                        <>
+                          <div className="audit-plan-grid">
+                            {HEALTH_THRESHOLD_FIELDS.map((field) => {
+                              const thresholdId = fieldId(`tasks-${index}-${field.yaml}`);
+                              const thresholdPath = `${taskPath}.args.${field.yaml}`;
+                              return (
+                                <div className="audit-plan-field" key={field.key}>
+                                  <label htmlFor={thresholdId}>{text(lang, HEALTH_LABEL_KEYS[field.key])}</label>
+                                  <input
+                                    id={thresholdId}
+                                    className="form-input audit-plan-code"
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="off"
+                                    value={task[field.key]}
+                                    placeholder={text(lang, 'editor.defaultValue', { value: field.defaultValue })}
+                                    onChange={(event) => updateTask(index, (current) => applyHealthField(current, field.key, event.target.value))}
+                                    disabled={disabled}
+                                    {...ariaFor(thresholdPath, thresholdId)}
+                                  />
+                                  {renderIssue(thresholdPath, thresholdId)}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <small className="audit-plan-hint">{text(lang, 'editor.percentHint')}</small>
+                        </>
+                      )}
+                      {task.kind === 'ssh_bruteforce' && (
+                        <>
+                          <div className="audit-plan-grid">
+                            {SSH_BRUTEFORCE_FIELDS.map((field) => {
+                              const thresholdId = fieldId(`tasks-${index}-${field.yaml}`);
+                              const thresholdPath = `${taskPath}.args.${field.yaml}`;
+                              return (
+                                <div className="audit-plan-field" key={field.key}>
+                                  <label htmlFor={thresholdId}>{text(lang, SSH_BRUTEFORCE_LABEL_KEYS[field.key])}</label>
+                                  <input
+                                    id={thresholdId}
+                                    className="form-input audit-plan-code"
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="off"
+                                    value={task[field.key]}
+                                    placeholder={text(lang, 'editor.defaultValue', { value: field.defaultValue })}
+                                    onChange={(event) => updateTask(index, (current) => applySshBruteforceField(current, field.key, event.target.value))}
+                                    disabled={disabled}
+                                    {...ariaFor(thresholdPath, thresholdId)}
+                                  />
+                                  {renderIssue(thresholdPath, thresholdId)}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <small className="audit-plan-hint">{text(lang, 'editor.sshHint')}</small>
+                        </>
+                      )}
+                      {task.kind === 'exposed_ports' && (
+                        <>
+                          <div className="audit-plan-grid">
+                            <div className="audit-plan-field">
+                              <label htmlFor={fieldId(`tasks-${index}-allowed-ports`)}>{text(lang, 'editor.allowedPorts')}</label>
+                              <input
+                                id={fieldId(`tasks-${index}-allowed-ports`)}
+                                className="form-input audit-plan-code"
+                                type="text"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={task.allowedPorts}
+                                placeholder={text(lang, 'editor.allowedPortsPlaceholder')}
+                                onChange={(event) => updateTask(index, (current) => applyExposedPortsField(current, 'allowedPorts', event.target.value))}
+                                disabled={disabled}
+                                {...ariaFor(`${taskPath}.args.allowed_ports`, fieldId(`tasks-${index}-allowed-ports`))}
+                              />
+                              {renderIssue(`${taskPath}.args.allowed_ports`, fieldId(`tasks-${index}-allowed-ports`))}
+                            </div>
+                            <div className="audit-plan-field">
+                              <label htmlFor={fieldId(`tasks-${index}-${EXPOSED_PORTS_COUNT_FIELD.yaml}`)}>{text(lang, 'editor.exposedPortsMediumCount')}</label>
+                              <input
+                                id={fieldId(`tasks-${index}-${EXPOSED_PORTS_COUNT_FIELD.yaml}`)}
+                                className="form-input audit-plan-code"
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="off"
+                                value={task[EXPOSED_PORTS_COUNT_FIELD.key]}
+                                placeholder={text(lang, 'editor.defaultValue', { value: EXPOSED_PORTS_COUNT_FIELD.defaultValue })}
+                                onChange={(event) => updateTask(index, (current) => applyExposedPortsField(current, 'exposedPortsMediumCount', event.target.value))}
+                                disabled={disabled}
+                                {...ariaFor(`${taskPath}.args.${EXPOSED_PORTS_COUNT_FIELD.yaml}`, fieldId(`tasks-${index}-${EXPOSED_PORTS_COUNT_FIELD.yaml}`))}
+                              />
+                              {renderIssue(`${taskPath}.args.${EXPOSED_PORTS_COUNT_FIELD.yaml}`, fieldId(`tasks-${index}-${EXPOSED_PORTS_COUNT_FIELD.yaml}`))}
+                            </div>
+                          </div>
+                          <small className="audit-plan-hint">{text(lang, 'editor.exposedPortsHint')}</small>
+                        </>
+                      )}
+                      {task.kind === 'persistence_check' && (
+                        <>
+                          <div className="audit-plan-grid">
+                            <div className="audit-plan-field">
+                              <label htmlFor={fieldId(`tasks-${index}-${PERSISTENCE_CPU_FIELD.yaml}`)}>{text(lang, 'editor.cpuPercent')}</label>
+                              <input
+                                id={fieldId(`tasks-${index}-${PERSISTENCE_CPU_FIELD.yaml}`)}
+                                className="form-input audit-plan-code"
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="off"
+                                value={task[PERSISTENCE_CPU_FIELD.key]}
+                                placeholder={text(lang, 'editor.defaultValue', { value: PERSISTENCE_CPU_FIELD.defaultValue })}
+                                onChange={(event) => updateTask(index, (current) => applyPersistenceCpuField(current, event.target.value))}
+                                disabled={disabled}
+                                {...ariaFor(`${taskPath}.args.${PERSISTENCE_CPU_FIELD.yaml}`, fieldId(`tasks-${index}-${PERSISTENCE_CPU_FIELD.yaml}`))}
+                              />
+                              {renderIssue(`${taskPath}.args.${PERSISTENCE_CPU_FIELD.yaml}`, fieldId(`tasks-${index}-${PERSISTENCE_CPU_FIELD.yaml}`))}
+                            </div>
+                          </div>
+                          <small className="audit-plan-hint">{text(lang, 'editor.cpuPercentHint')}</small>
+                        </>
+                      )}
+                    </>
                   )}
 
                   <div className="audit-plan-field">
@@ -813,23 +1004,51 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                 </section>
               );
             })}
-            <div className="audit-plan-add-actions">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleAddSystemHealth}
-                disabled={disabled || draft.tasks.length >= 128}
-              >
-                {text(lang, 'editor.addSystemHealth')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={handleAddServiceStatus}
-                disabled={disabled || draft.tasks.length >= 128}
-              >
-                {text(lang, 'editor.addServiceStatus')}
-              </button>
+            <div className="audit-plan-add-check">
+              <label htmlFor={addSelectId}>{text(lang, 'editor.addCheck')}</label>
+              <div className="audit-plan-add-row">
+                <select
+                  id={addSelectId}
+                  className="form-input"
+                  value={selectedAddCheck}
+                  onChange={(event) => setSelectedAddCheck(event.target.value)}
+                  disabled={disabled || draft.tasks.length >= MAX_AUDIT_PLAN_TASKS}
+                  aria-describedby={`${addSelectId}-hint`}
+                >
+                  {BUILTIN_CHECK_CATEGORIES.map((category) => {
+                    const checks = builtinChecksInCategory(category.id);
+                    const includeServiceStatus = category.id === 'app_business';
+                    if (checks.length === 0 && !includeServiceStatus) return null;
+                    return (
+                      <optgroup key={category.id} label={category.label[lang]}>
+                        {checks.map((check) => (
+                          <option key={check.id} value={check.id}>
+                            {check.label[lang]} ({check.id})
+                          </option>
+                        ))}
+                        {includeServiceStatus && (
+                          <option value={ADD_SERVICE_STATUS_OPTION}>
+                            {text(lang, 'editor.serviceStatus')} ({SERVICE_STATUS_TYPE})
+                          </option>
+                        )}
+                      </optgroup>
+                    );
+                  })}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={handleAddSelected}
+                  disabled={disabled || draft.tasks.length >= MAX_AUDIT_PLAN_TASKS}
+                >
+                  {text(lang, 'editor.addSelected')}
+                </button>
+              </div>
+              <small className="audit-plan-hint" id={`${addSelectId}-hint`}>
+                {selectedBuiltinMeta
+                  ? selectedBuiltinMeta.description[lang]
+                  : text(lang, 'editor.serviceStatusDesc')}
+              </small>
             </div>
           </div>
         </div>
