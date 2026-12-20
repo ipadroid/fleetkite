@@ -1,7 +1,3 @@
-// Package auditplan implements the offline SA02 audit playbook protocol.
-//
-// Parsing only validates structure and metadata. It does not load plugins,
-// connect to hosts, evaluate conditions, or execute tasks.
 package auditplan
 
 import (
@@ -14,17 +10,15 @@ import (
 	"strings"
 
 	"github.com/ipadroid/fleetkite/pkg/extension"
-	"github.com/ipadroid/fleetkite/pkg/util"
 	"gopkg.in/yaml.v3"
 )
 
 const (
-	maxSourceBytes      = 1 << 20
-	maxTasks            = 128
-	maxNestingDepth     = 16
-	builtinAuditCheck   = "audit_check"
-	builtinSystemHealth = "system_health"
-	allowedHostsAll     = "all"
+	maxSourceBytes    = 1 << 20
+	maxTasks          = 128
+	maxNestingDepth   = 16
+	builtinAuditCheck = "audit_check"
+	allowedHostsAll   = "all"
 )
 
 var (
@@ -44,11 +38,12 @@ type Plan struct {
 
 // Task is one sequential audit check. Args are passed to the plugin untouched.
 type Task struct {
-	Name  string
-	Type  string
-	Args  map[string]any
-	When  string
-	Audit Metadata
+	Name          string
+	Type          string
+	Args          map[string]any
+	When          string
+	Audit         Metadata
+	RunIf, PassIf *Condition `json:"-" yaml:"-"`
 }
 
 // Metadata describes how a task contributes to the audit report.
@@ -244,15 +239,8 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 		return Task{}, err
 	}
 	if builtin {
-		checkNode := findMappingValue(argsField.value, "check")
-		if checkNode == nil {
-			return Task{}, nodeError(argsField.value, "missing required field: check")
-		}
-		if checkNode.Kind != yaml.ScalarNode || checkNode.Tag != "!!str" {
-			return Task{}, nodeError(checkNode, "check must be a string")
-		}
-		if checkNode.Value != builtinSystemHealth {
-			return Task{}, nodeError(checkNode, "unsupported audit check")
+		if _, err := ParseHealthOptions(args); err != nil {
+			return Task{}, nodeError(argsField.value, "%v", err)
 		}
 	}
 
@@ -265,6 +253,13 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 		return Task{}, err
 	}
 
+	var passIf, runIf *Condition
+	if !builtin {
+		passIf, err = CompilePassWhen(metadata.PassWhen)
+		if err != nil {
+			return Task{}, nodeError(findMappingValue(auditField.value, "pass_when"), "pass_when: %v", err)
+		}
+	}
 	when := ""
 	if field, ok := fields["when"]; ok {
 		value, err := stringValue(field.value, "when")
@@ -274,7 +269,8 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 		if strings.TrimSpace(value) == "" {
 			return Task{}, nodeError(field.value, "when must not be blank")
 		}
-		if err := util.ValidateConditionSyntax(value); err != nil {
+		runIf, err = compileCondition(value, "host")
+		if err != nil {
 			return Task{}, nodeError(field.value, "invalid when condition: %v", err)
 		}
 		when = value
@@ -286,6 +282,7 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 		Args:  args,
 		When:  when,
 		Audit: metadata,
+		RunIf: runIf, PassIf: passIf,
 	}, nil
 }
 
@@ -346,8 +343,6 @@ func parseAudit(node *yaml.Node, builtin bool, seenIDs map[string]struct{}) (Met
 		return Metadata{ID: id, Enabled: enabled}, nil
 	}
 
-	// pass_when CEL compilation against result is wired by integration later;
-	// parsing only rejects missing, template-typed, or blank conditions here.
 	passField, err := requireField(fields, node, "pass_when")
 	if err != nil {
 		return Metadata{}, err
@@ -382,6 +377,9 @@ func parseAudit(node *yaml.Node, builtin bool, seenIDs map[string]struct{}) (Met
 		}
 		if err := rejectTemplate(field.value, value); err != nil {
 			return Metadata{}, err
+		}
+		if !validTextField(value, maxRecommendationRunes, false) {
+			return Metadata{}, nodeError(field.value, "invalid recommendation")
 		}
 		recommendation = value
 	}
@@ -588,6 +586,9 @@ func nonBlankString(node *yaml.Node, field string) (string, error) {
 	}
 	if strings.TrimSpace(value) == "" {
 		return "", nodeError(node, "%s must not be blank", field)
+	}
+	if !validTextField(value, maxSummaryRunes, true) {
+		return "", nodeError(node, "invalid %s", field)
 	}
 	if err := rejectTemplate(node, value); err != nil {
 		return "", err

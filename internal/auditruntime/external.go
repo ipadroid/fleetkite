@@ -8,6 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ipadroid/fleetkite/logger"
+	"github.com/ipadroid/fleetkite/pkg/plugin"
+
 	"github.com/ipadroid/fleetkite/internal/auditplan"
 	"github.com/ipadroid/fleetkite/pkg/extension"
 )
@@ -55,28 +58,24 @@ type externalCheck struct {
 	severity, recommendation string
 }
 
-func prepareExternal(resolver *extension.PluginResolver, id string, args map[string]any, expression, severity, recommendation string) (*externalCheck, error) {
-	c, err := auditplan.CompilePassWhen(expression)
-	if err != nil {
-		return nil, err
+func prepareExternal(resolver *extension.PluginResolver, task auditplan.Task, secrets *logger.Logger) (*externalCheck, error) {
+	if task.PassIf == nil {
+		return nil, errors.New("missing pass_when condition")
 	}
-	if severity != "high" && severity != "medium" && severity != "low" {
-		return nil, errors.New("invalid risk severity")
-	}
-	selected, err := resolver.Resolve(id)
+	selected, err := resolver.Resolve(task.Type)
 	if err != nil {
 		return nil, errors.New("audit plugin must be installed, pinned and approved")
 	}
-	for _, permission := range selected.Bundle.Manifest.Permissions {
-		if permission != extension.FactsRead && permission != extension.ServiceStatusPermission {
-			return nil, errors.New("plugin permissions exceed the audit allowlist")
-		}
+	if err := auditplan.ValidatePermissions(selected.Bundle.Manifest.Permissions); err != nil {
+		return nil, errors.New("plugin permissions exceed the audit allowlist")
 	}
-	call, err := selected.Prepare(extension.Invocation{Args: args})
+	call, err := selected.Prepare(extension.Invocation{Args: task.Args})
 	if err != nil {
 		return nil, errors.New("invalid audit plugin arguments")
 	}
-	return &externalCheck{call: call, condition: c, severity: severity, recommendation: recommendation}, nil
+	secrets.AddSecrets(selected.Bundle.SensitiveArgs(task.Args)...)
+	secrets.AddSecrets(plugin.SensitiveValues(task.Args)...)
+	return &externalCheck{call: call, condition: task.PassIf, severity: task.Audit.Severity, recommendation: task.Audit.Recommendation}, nil
 }
 
 func (check *externalCheck) run(ctx context.Context, source ReadHost, redact func(string) string) (auditplan.Verdict, error) {

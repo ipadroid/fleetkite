@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ipadroid/fleetkite/internal/auditplan"
+	"github.com/ipadroid/fleetkite/logger"
 	"github.com/ipadroid/fleetkite/pkg/extension"
 )
 
@@ -62,7 +63,7 @@ func prepareStatus(t *testing.T, script string) *externalCheck {
 	t.Helper()
 	store, lock, bundle := testPlugin(t, "service-status", script)
 	args := map[string]any{"unit": "nginx.service"}
-	check, err := prepareExternal(store.NewResolver(lock, true), bundle.Manifest.ID, args, "result.exists && result.activeState == 'active'", "medium", "check secret")
+	check, err := prepareExample(t, store.NewResolver(lock, true), bundle.Manifest.ID, args, "result.exists && result.activeState == 'active'", "medium", "check secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +130,7 @@ func TestCaughtHostErrorIsStillIncomplete(t *testing.T) {
 
 func TestExternalRequiresReadOnlyApprovedPin(t *testing.T) {
 	store, lock, bundle := testPlugin(t, "test-text-file", "")
-	_, err := prepareExternal(store.NewResolver(lock, true), bundle.Manifest.ID, bundle.Manifest.Examples[0].Args, "true", "medium", "")
+	_, err := prepareExample(t, store.NewResolver(lock, true), bundle.Manifest.ID, bundle.Manifest.Examples[0].Args, "true", "medium", "")
 	if err == nil || !strings.Contains(err.Error(), "permissions") {
 		t.Fatalf("approved write permission not rejected: %v", err)
 	}
@@ -138,7 +139,7 @@ func TestExternalRequiresReadOnlyApprovedPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, pins := range []extension.ProjectLock{lock, {}} {
-		if _, err := prepareExternal(store.NewResolver(pins, true), bundle.Manifest.ID, bundle.Manifest.Examples[0].Args, "true", "medium", ""); err == nil {
+		if _, err := prepareExample(t, store.NewResolver(pins, true), bundle.Manifest.ID, bundle.Manifest.Examples[0].Args, "true", "medium", ""); err == nil {
 			t.Fatal("missing pin or approval accepted")
 		}
 	}
@@ -158,4 +159,13 @@ func TestExternalOutputFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func prepareExample(t *testing.T, resolver *extension.PluginResolver, id string, args map[string]any, expr, severity, recommendation string) (*externalCheck, error) {
+	t.Helper()
+	condition, err := auditplan.CompilePassWhen(expr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepareExternal(resolver, auditplan.Task{Type: id, Args: args, PassIf: condition, Audit: auditplan.Metadata{Severity: severity, Recommendation: recommendation}}, logger.NewDiscardLogger())
 }

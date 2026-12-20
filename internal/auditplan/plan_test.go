@@ -108,6 +108,13 @@ func TestParseDesignExample(t *testing.T) {
 		},
 	}
 	got := mustParse(t, source)
+	for i := range got.Tasks {
+		task := &got.Tasks[i]
+		if (task.When != "") != (task.RunIf != nil) || (task.Audit.PassWhen != "") != (task.PassIf != nil) {
+			t.Fatal("missing or unexpected compiled condition")
+		}
+		task.RunIf, task.PassIf = nil, nil
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Parse mismatch:\n got: %#v\nwant: %#v", got, want)
 	}
@@ -120,8 +127,8 @@ plays:
     gather_facts: false
     tasks:
       - name: nested args
-        type: audit_check
-        when: "mode == 'prod'"
+        type: a1/sample
+        when: "host.name == 'prod'"
         args:
           check: system_health
           nested:
@@ -132,6 +139,8 @@ plays:
             empty: {}
         audit:
           id: host_health
+          pass_when: "result.ok"
+          severity: medium
           enabled: false
       - name: external high
         type: a1/service-check
@@ -155,8 +164,8 @@ plays:
 		Tasks: []Task{
 			{
 				Name: "nested args",
-				Type: "audit_check",
-				When: "mode == 'prod'",
+				Type: "a1/sample",
+				When: "host.name == 'prod'",
 				Args: map[string]any{
 					"check": "system_health",
 					"nested": map[string]any{
@@ -167,7 +176,7 @@ plays:
 						"empty": map[string]any{},
 					},
 				},
-				Audit: Metadata{ID: "host_health", Enabled: false},
+				Audit: Metadata{ID: "host_health", Enabled: false, PassWhen: "result.ok", Severity: "medium"},
 			},
 			{
 				Name:  "external high",
@@ -190,6 +199,13 @@ plays:
 		},
 	}
 	got := mustParse(t, source)
+	for i := range got.Tasks {
+		task := &got.Tasks[i]
+		if (task.When != "") != (task.RunIf != nil) || (task.Audit.PassWhen != "") != (task.PassIf != nil) {
+			t.Fatal("missing or unexpected compiled condition")
+		}
+		task.RunIf, task.PassIf = nil, nil
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Parse mismatch:\n got: %#v\nwant: %#v", got, want)
 	}
@@ -207,8 +223,8 @@ func TestParseValidSeveritiesAndConditions(t *testing.T) {
 	}
 	conditions := []string{
 		"true",
-		"mode == 'prod'",
-		"ansible_os_family == 'RedHat' &&\nansible_distribution_major_version >= 8",
+		"host.name == 'prod'",
+		"host.user == 'ops' &&\nhost.port >= 22",
 	}
 	for i, condition := range conditions {
 		t.Run(fmt.Sprintf("when-%d", i), func(t *testing.T) {

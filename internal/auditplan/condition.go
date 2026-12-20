@@ -21,29 +21,34 @@ const (
 )
 
 var (
-	errConditionTooLong       = errors.New("pass_when expression is too long")
-	errConditionEmpty         = errors.New("pass_when expression must not be empty")
-	errConditionEnvironment   = errors.New("cannot initialize pass_when environment")
-	errConditionInvalid       = errors.New("invalid pass_when expression")
-	errConditionResultType    = errors.New("pass_when expression must evaluate to a boolean")
-	errConditionProgram       = errors.New("cannot prepare pass_when evaluation")
-	errConditionNotReady      = errors.New("pass_when condition is not initialized")
-	errConditionContextNeeded = errors.New("pass_when evaluation requires a context")
-	errConditionEvalFailed    = errors.New("pass_when evaluation failed")
-	errConditionCostExceeded  = errors.New("pass_when evaluation cost limit exceeded")
-	errConditionResultNotBool = errors.New("pass_when result must be a boolean")
+	errConditionTooLong       = errors.New("condition expression is too long")
+	errConditionEmpty         = errors.New("condition expression must not be empty")
+	errConditionEnvironment   = errors.New("cannot initialize condition environment")
+	errConditionInvalid       = errors.New("invalid condition expression")
+	errConditionResultType    = errors.New("condition expression must evaluate to a boolean")
+	errConditionProgram       = errors.New("cannot prepare condition evaluation")
+	errConditionNotReady      = errors.New("condition is not initialized")
+	errConditionContextNeeded = errors.New("condition evaluation requires a context")
+	errConditionEvalFailed    = errors.New("condition evaluation failed")
+	errConditionCostExceeded  = errors.New("condition evaluation cost limit exceeded")
+	errConditionResultNotBool = errors.New("condition result must be a boolean")
 )
 
-// Condition is a compiled pass_when expression. It is immutable and safe for
+// Condition is a compiled condition expression. It is immutable and safe for
 // concurrent evaluation.
 type Condition struct {
 	program cel.Program
+	binding string
 }
 
 // CompilePassWhen compiles an expression that may only read plugin data through
 // the result map binding. The static output must be bool or dyn; dyn results are
 // checked to be real booleans at evaluation time.
 func CompilePassWhen(expression string) (*Condition, error) {
+	return compileCondition(expression, "result")
+}
+
+func compileCondition(expression, binding string) (*Condition, error) {
 	if len(expression) > maxConditionLength {
 		return nil, errConditionTooLong
 	}
@@ -52,12 +57,12 @@ func CompilePassWhen(expression string) (*Condition, error) {
 	}
 	// Check even quoted literals. A leftover interpolation would otherwise
 	// compile as a constant and silently turn a missing input into a risk.
-	if strings.Contains(expression, "{{") {
+	if containsTemplate(expression) {
 		return nil, errConditionInvalid
 	}
 
 	env, err := cel.NewEnv(
-		cel.Variable("result", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable(binding, cel.MapType(cel.StringType, cel.DynType)),
 		cel.ParserExpressionSizeLimit(maxConditionLength),
 		cel.ParserRecursionLimit(maxConditionNesting),
 	)
@@ -84,7 +89,7 @@ func CompilePassWhen(expression string) (*Condition, error) {
 	if err != nil || program == nil {
 		return nil, errConditionProgram
 	}
-	return &Condition{program: program}, nil
+	return &Condition{program: program, binding: binding}, nil
 }
 
 // conditionCompileError reports only a safe location. CEL diagnostics can
@@ -103,7 +108,7 @@ func conditionCompileError(issues *cel.Issues) error {
 	return errConditionInvalid
 }
 
-// Evaluate evaluates the compiled condition with data bound to result. It
+// Evaluate evaluates the compiled condition with data bound to its single input. It
 // short-circuits through CEL evaluation, enforces the runtime cost limit, and
 // honors context cancellation. Errors never include expression source, field
 // names, or data values.
@@ -115,15 +120,15 @@ func (c *Condition) Evaluate(ctx context.Context, data map[string]any) (bool, er
 		return false, errConditionContextNeeded
 	}
 	if err := ctx.Err(); err != nil {
-		return false, fmt.Errorf("pass_when evaluation interrupted: %w", err)
+		return false, fmt.Errorf("condition evaluation interrupted: %w", err)
 	}
 	if data == nil {
 		data = map[string]any{}
 	}
 
-	out, details, err := c.program.ContextEval(ctx, map[string]any{"result": data})
+	out, details, err := c.program.ContextEval(ctx, map[string]any{c.binding: data})
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, fmt.Errorf("pass_when evaluation interrupted: %w", ctxErr)
+		return false, fmt.Errorf("condition evaluation interrupted: %w", ctxErr)
 	}
 	if err != nil || out == nil || types.IsError(out) {
 		if details != nil {
