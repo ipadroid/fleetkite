@@ -580,13 +580,29 @@ export interface ProjectAutomation {
   last_error?: string;
 }
 
+// Only translate the parser's fixed diagnostic. The prefix, if present,
+// is a field path such as plays[0].tasks[1].when[0], never the expression.
+export function conditionSyntaxMessage(message: string, zh: boolean): string {
+  if (!zh) return message;
+  return message.replace(/invalid CEL syntax at line (\d+), column (\d+)(; use == for equality)?$/,
+    (_, line, column, equality) =>
+      `条件表达式第${line}行第${column}列有语法错误。` + (equality ? '判断相等请使用 ==，不能用单个 =。' : ''));
+}
+
 export const projectApi = {
   async preflight(id: number): Promise<import('./pluginImpact').ProjectCheckReport> {
     return getApp().PreflightProject(id);
   },
 
   async validateDraft(kind: 'playbook' | 'tasks' | 'task', source: string): Promise<void> {
-    await getApp().ValidateDesktopDraft(kind, source);
+    try {
+      await getApp().ValidateDesktopDraft(kind, source);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const localized = conditionSyntaxMessage(message, globalThis.localStorage?.getItem('fleetkite.language') !== 'en');
+      if (message !== localized) throw new Error(localized);
+      throw error;
+    }
   },
 
   async localPlugins(): Promise<string[]> {

@@ -65,7 +65,8 @@ async function loadBundle(contents) {
 }
 
 // 2. API bridge forwards optimistic-concurrency arguments and preserves legacy APIs/validation.
-const { api } = await loadBundle(`
+const { api, checkMessage } = await loadBundle(`
+  export { checkMessage } from './src/services/checkMessage.ts';
   export { api } from './src/services/api.ts';
 `);
 
@@ -126,6 +127,18 @@ await assert.rejects(
   /invalid playbook draft/,
 );
 assert.deepEqual(calls, [['ValidateDesktopDraft', 'playbook', 'plays: [']]);
+const syntaxMessage = 'invalid CEL syntax at line 1, column 18; use == for equality';
+const field = 'plays[0].tasks[0].when';
+app.ValidateDesktopDraft = async () => { throw field + ': ' + syntaxMessage; };
+await assert.rejects(() => api.projects.updateIfCurrent(7, project, choices, 'plays: []'), error =>
+  error.message.includes(field) && error.message.includes('第18列') && error.message.includes('=='));
+assert.equal(calls.length, 1, 'invalid conditions must not reach the write bridge');
+assert.match(checkMessage(syntaxMessage, true), /第18列.*==/);
+assert.equal(checkMessage(syntaxMessage, false), syntaxMessage);
+assert.doesNotMatch(checkMessage('invalid CEL syntax at line 2, column 4', true), /==/);
+storage.getItem = () => 'en';
+await assert.rejects(() => api.projects.validateDraft('task', ''), err => err === field + ': ' + syntaxMessage);
+storage.getItem = () => 'zh';
 app.ValidateDesktopDraft = async (kind, source) => { calls.push(['ValidateDesktopDraft', kind, source]); };
 
 // Legacy interfaces remain available and behavior-compatible.

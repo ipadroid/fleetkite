@@ -1,3 +1,5 @@
+import { conditionSyntaxMessage } from './api';
+
 // Backend diagnostics contain only fixed descriptions and optional validated plugin IDs.
 const zhMessages: Record<string, string> = {
   'Issue limit exceeded. Review the project before continuing.': '问题过多，已截断列表。请先处理现有问题再重新检查。',
@@ -69,5 +71,5 @@ export function checkMessage(message: string, zh: boolean): string {
   if (!zh) return message;
   const prefix = message.match(/^[\w.-]+\/[\w.-]+: /)?.[0] ?? '';
   const detail = message.slice(prefix.length);
-  return Object.hasOwn(zhMessages, detail) ? prefix + zhMessages[detail] : message;
+  return Object.hasOwn(zhMessages, detail) ? prefix + zhMessages[detail] : conditionSyntaxMessage(message, zh);
 }
