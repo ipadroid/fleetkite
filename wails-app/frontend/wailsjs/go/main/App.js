@@ -162,6 +162,10 @@ export function DownloadTerminalFile(arg1, arg2) {
   return window['go']['main']['App']['DownloadTerminalFile'](arg1, arg2);
 }
 
+export function DuplicateProject(arg1, arg2) {
+  return window['go']['main']['App']['DuplicateProject'](arg1, arg2);
+}
+
 export function DuplicateQuickConnectTab(arg1) {
   return window['go']['main']['App']['DuplicateQuickConnectTab'](arg1);
 }
@@ -388,6 +392,10 @@ export function ListNotificationChannels() {
 
 export function ListPlays(arg1) {
   return window['go']['main']['App']['ListPlays'](arg1);
+}
+
+export function ListProjectActivity() {
+  return window['go']['main']['App']['ListProjectActivity']();
 }
 
 export function ListProjectExecutionTags(arg1) {
@@ -660,6 +668,10 @@ export function SaveTerminalMacros(arg1) {
 
 export function SaveTerminalPresets(arg1) {
   return window['go']['main']['App']['SaveTerminalPresets'](arg1);
+}
+
+export function SetProjectPinned(arg1, arg2) {
+  return window['go']['main']['App']['SetProjectPinned'](arg1, arg2);
 }
 
 export function SetVaultPassphrase(arg1) {

@@ -87,6 +87,8 @@ export function DismissTerminalTransfer(arg1:string):Promise<void>;
 
 export function DownloadTerminalFile(arg1:string,arg2:string):Promise<boolean>;
 
+export function DuplicateProject(arg1:number,arg2:boolean):Promise<number>;
+
 export function DuplicateQuickConnectTab(arg1:string):Promise<string>;
 
 export function EncryptVaultValue(arg1:string):Promise<string>;
@@ -200,6 +202,8 @@ export function ListHosts():Promise<Array<sdk.Host>>;
 export function ListNotificationChannels():Promise<Array<main.NotificationChannelView>>;
 
 export function ListPlays(arg1:number):Promise<Array<sdk.Play>>;
+
+export function ListProjectActivity():Promise<Array<store.ProjectActivity>>;
 
 export function ListProjectExecutionTags(arg1:number):Promise<Array<string>>;
 
@@ -336,6 +340,8 @@ export function SaveTerminalForward(arg1:string,arg2:util.SSHForwardRule):Promis
 export function SaveTerminalMacros(arg1:Array<sdk.TerminalMacro>):Promise<void>;
 
 export function SaveTerminalPresets(arg1:Array<sdk.TerminalPreset>):Promise<void>;
+
+export function SetProjectPinned(arg1:number,arg2:boolean):Promise<void>;
 
 export function SetVaultPassphrase(arg1:string):Promise<string>;
 

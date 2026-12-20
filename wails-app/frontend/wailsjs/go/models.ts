@@ -3062,6 +3062,24 @@ export namespace securityaudit {
 }
 
 export namespace store {
+	export class ProjectActivity {
+	    project_id: number;
+	    pinned: boolean;
+	    last_status: string;
+	    schedule_count: number;
+
+	    static createFrom(source: any = {}) {
+	        return new ProjectActivity(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.project_id = source["project_id"];
+	        this.pinned = source["pinned"];
+	        this.last_status = source["last_status"];
+	        this.schedule_count = source["schedule_count"];
+	    }
+	}
 	export class SecurityAuditReportSummary {
 	    release_id?: number;
 	    id: number;
