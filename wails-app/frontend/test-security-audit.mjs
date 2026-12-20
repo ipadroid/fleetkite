@@ -421,6 +421,16 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     ),
   );
 
+  const release = report({
+    source_type: 'audit_plan', release_id: 11, audit_protocol: 1, plan_sha256: 'pinned', release_digest: 'digest',
+    hosts: [host({host_id: 8})], comparison: {previous_id: 7, changes: [
+      {host_id: 8, id: 'sshd', state: 'resolved'}, {host_id: 8, id: 'updates', state: 'changed'},
+      {host_id: 99, id: 'other-host-risk', state: 'new'},
+    ]},
+  });
+  assert.match(renderReportHtml('zh', release), /只读体检方案 #11.*发布快照.*digest.*对比报告 #7.*已确认解决.*sshd.*口径变化或已移除/s);
+  assert.match(renderReportHtml('en', release), /Published snapshot.*Compared with report #7.*Confirmed resolved/s);
+  assert.doesNotMatch(renderReportHtml('en', release), /other-host-risk/);
   const dimensions = report({ hosts: [host({ score_version: 'baseline-v1', health_score: 0, findings: [{id:'clock', dimension:'health', title:'Clock', status:'checked', severity:'pass'}] })] });
   assert.match(renderReportHtml('zh', dimensions), /平均综合分.*>健康<.*Clock/s);
   assert.match(renderReportHtml('en', dimensions), />Health<.*Clock/s);

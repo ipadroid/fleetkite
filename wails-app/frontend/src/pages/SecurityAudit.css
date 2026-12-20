@@ -479,3 +479,16 @@
   margin-block: 4px 8px;
   user-select: all;
 }
+
+.audit-findings-comparison {
+  margin-block: 12px;
+  padding: 10px 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.audit-findings-comparison summary { cursor: pointer; font-weight: 600; }
+.audit-findings-comparison ul { margin: 8px 0 0; padding: 0; max-height: 15rem; overflow: auto; }
+.audit-findings-comparison li { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+.audit-findings-comparison code { overflow-wrap: anywhere; }

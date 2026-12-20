@@ -94,6 +94,12 @@ export interface SecurityHostReport {
 }
 
 export interface SecurityAuditReport {
+  release_digest?: string;
+  comparison?: {
+    previous_id: number;
+    changes: {host_id: number; id: string; state: 'new' | 'persistent' | 'resolved' | 'incomplete' | 'disabled' | 'changed'}[];
+  };
+  release_id?: number;
   audit_protocol?: number;
   plan_sha256?: string;
   plugin_digests?: Record<string, string>;
@@ -125,6 +131,7 @@ export interface SecurityAuditReport {
 }
 
 export interface SecurityAuditReportSummary {
+  release_id?: number;
   score_unavailable?: boolean;
   scored_hosts?: number;
   id: number;

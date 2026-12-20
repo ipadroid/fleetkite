@@ -23,16 +23,41 @@ function scoreRingColor(score: number): string {
   return '#dc2626';
 }
 
-function AuditSourceBadge({ report }: { report: Pick<SecurityAuditReport, 'source_type' | 'playbook_name' | 'playbook_id'> }) {
+function AuditSourceBadge({ report }: { report: Pick<SecurityAuditReport, 'source_type' | 'playbook_name' | 'playbook_id' | 'release_id'> }) {
   const { t } = useI18n();
   if (report.source_type === 'audit_plan') {
-    return <span className="badge badge-info">{t('security.sourceAuditPlan')}{report.playbook_name && ` · ${report.playbook_name}`}</span>;
+    return <span className="badge badge-info">{t('security.sourceAuditPlan')}{report.release_id ? ' #' + report.release_id : ''}{report.playbook_name && ` · ${report.playbook_name}`}</span>;
   }
   if (report.source_type === 'playbook') {
     const title = report.playbook_name ? ` · ${report.playbook_name}` : report.playbook_id ? ` #${report.playbook_id}` : '';
     return <span className="badge badge-warning">{t('security.sourcePlaybookBadge')}{title}</span>;
   }
   return <span className="badge badge-secondary">{t('security.sourceBuiltinBadge')}</span>;
+}
+
+function AuditChanges({ report, hostId }: { report: SecurityAuditReport; hostId: number }) {
+  const { language } = useI18n();
+  const en = language === 'en';
+  const comparison = report.comparison;
+  if (!comparison) return null;
+  const changes = (comparison.changes ?? []).filter(item => item.host_id === hostId);
+  if (!changes.length) return null;
+  const labels = en
+    ? { new: 'New risk', persistent: 'Persistent', resolved: 'Confirmed resolved', incomplete: 'Incomplete', disabled: 'Not applicable', changed: 'Changed or removed' }
+    : { new: '新增风险', persistent: '持续风险', resolved: '已确认解决', incomplete: '未完成', disabled: '不适用', changed: '口径变化或已移除' };
+  return (
+    <details className="audit-findings-comparison">
+      <summary>{en ? 'Compared with report' : '对比报告'} #{comparison.previous_id} · {changes.length} {en ? 'checks' : '项'}</summary>
+      <ul>
+        {changes.map(item => (
+          <li key={item.id}>
+            <span className={'badge ' + (item.state === 'resolved' ? 'badge-success' : item.state === 'new' ? 'badge-danger' : 'badge-secondary')}>{labels[item.state]}</span>
+            <code>{item.id}</code>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 function GradeBadge({ grade }: { grade: string | null }) {
@@ -216,6 +241,7 @@ export function SecurityAuditReportView({
               <summary>{t('security.planSnapshot')}</summary>
               <div>#{report.playbook_id} · v{report.audit_protocol} · SHA-256</div>
               <code>{report.plan_sha256}</code>
+              {report.release_digest && <div>{language === 'en' ? 'Published snapshot' : '发布快照'}<code>{report.release_digest}</code></div>}
               {Object.keys(report.plugin_digests ?? {}).sort().map(id => (
                 <div key={id}>{id}<code>{report.plugin_digests?.[id]}</code></div>
               ))}
@@ -386,6 +412,7 @@ export function SecurityAuditReportView({
                 </div>
               </div>
 
+              <AuditChanges report={report} hostId={selectedHost.host_id} />
               {selectedHost.error && (
                 <div className="security-finding-card sev-high" style={{ background: '#fef2f2' }}>
                   <strong>{t('security.hostErrorTitle')}</strong>
