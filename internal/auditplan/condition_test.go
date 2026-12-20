@@ -614,3 +614,12 @@ func TestPassWhenConcurrentEvaluationAndCompilation(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestPassWhenRejectsTemplateInsideCELString(t *testing.T) {
+	expr := "result.activeState == '{{ expected_state }}'"
+	c, err := CompilePassWhen(expr)
+	if c != nil || err == nil {
+		t.Fatal("quoted template must not silently evaluate as a literal")
+	}
+	assertSafeError(t, err, "expected_state", "activeState")
+}

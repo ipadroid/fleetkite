@@ -1,7 +1,3 @@
-// Package auditplan implements the read-only security audit playbook model.
-//
-// Conditions compiled here evaluate pass_when expressions against the data
-// returned by a single plugin invocation.
 package auditplan
 
 import (
@@ -53,6 +49,11 @@ func CompilePassWhen(expression string) (*Condition, error) {
 	}
 	if strings.TrimSpace(expression) == "" {
 		return nil, errConditionEmpty
+	}
+	// Check even quoted literals. A leftover interpolation would otherwise
+	// compile as a constant and silently turn a missing input into a risk.
+	if strings.Contains(expression, "{{") {
+		return nil, errConditionInvalid
 	}
 
 	env, err := cel.NewEnv(
@@ -121,10 +122,10 @@ func (c *Condition) Evaluate(ctx context.Context, data map[string]any) (bool, er
 	}
 
 	out, details, err := c.program.ContextEval(ctx, map[string]any{"result": data})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, fmt.Errorf("pass_when evaluation interrupted: %w", ctxErr)
+	}
 	if err != nil || out == nil || types.IsError(out) {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, fmt.Errorf("pass_when evaluation interrupted: %w", ctxErr)
-		}
 		if details != nil {
 			if cost := details.ActualCost(); cost != nil && *cost > maxConditionEvalCost {
 				return false, errConditionCostExceeded
