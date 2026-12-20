@@ -36,6 +36,7 @@ type NotificationCustomSummary struct {
 
 // SecurityNotificationSummary 为安全体检定时任务的脱敏摘要结构。
 type SecurityNotificationSummary struct {
+	ReleaseID        int64    `json:"release_id,omitempty"`
 	ScoreUnavailable bool     `json:"score_unavailable"`
 	ScoredHosts      int      `json:"scored_hosts"`
 	AverageScore     int      `json:"average_score"`

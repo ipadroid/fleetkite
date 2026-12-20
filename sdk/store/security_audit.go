@@ -14,6 +14,7 @@ var ErrSecurityAuditReportNotFound = errors.New("security audit report not found
 
 // SecurityAuditReportSummary 表示安全体检报告列表项摘要（不含完整主机明细载荷）。
 type SecurityAuditReportSummary struct {
+	ReleaseID         int64     `json:"release_id,omitempty"`
 	ID                int64     `json:"id"`
 	TriggerSource     string    `json:"trigger_source"`
 	SourceType        string    `json:"source_type,omitempty"`
@@ -121,14 +122,14 @@ func (s *Store) CreateSecurityAuditReport(report *securityaudit.Report) (int64, 
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(
 		`INSERT INTO security_audit_reports (
-			trigger_source, source_type, playbook_id, playbook_name,
+			release_id, trigger_source, source_type, playbook_id, playbook_name,
 			scheduled_task_id, scheduled_task_name, target_summary,
 			status, total_hosts, scanned_hosts, unreachable_hosts, average_score,
 			score_unavailable, scored_hosts,
 			high_count, medium_count, low_count, info_count, pass_count,
 			payload, started_at, ended_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		triggerSource, sourceType, report.PlaybookID, report.PlaybookName,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		report.ReleaseID, triggerSource, sourceType, report.PlaybookID, report.PlaybookName,
 		report.ScheduledTaskID, report.ScheduledTaskName, report.TargetSummary,
 		status, report.TotalHosts, report.ScannedHosts, report.UnreachableHosts, report.AverageScore,
 		report.ScoreUnavailable, report.ScoredHosts,
@@ -246,7 +247,7 @@ func (s *Store) ListSecurityAuditReports(limit, offset int) ([]SecurityAuditRepo
 	}
 
 	rows, err := s.db.Query(
-		`SELECT id, trigger_source, COALESCE(source_type, 'builtin'), COALESCE(playbook_id, 0), COALESCE(playbook_name, ''),
+		`SELECT id, release_id, trigger_source, COALESCE(source_type, 'builtin'), COALESCE(playbook_id, 0), COALESCE(playbook_name, ''),
 			scheduled_task_id, scheduled_task_name, target_summary,
 			status, total_hosts, scanned_hosts, unreachable_hosts, average_score,
 			score_unavailable, scored_hosts,
@@ -266,7 +267,7 @@ func (s *Store) ListSecurityAuditReports(limit, offset int) ([]SecurityAuditRepo
 	for rows.Next() {
 		var item SecurityAuditReportSummary
 		if err := rows.Scan(
-			&item.ID, &item.TriggerSource, &item.SourceType, &item.PlaybookID, &item.PlaybookName,
+			&item.ID, &item.ReleaseID, &item.TriggerSource, &item.SourceType, &item.PlaybookID, &item.PlaybookName,
 			&item.ScheduledTaskID, &item.ScheduledTaskName, &item.TargetSummary,
 			&item.Status, &item.TotalHosts, &item.ScannedHosts, &item.UnreachableHosts, &item.AverageScore,
 			&item.ScoreUnavailable, &item.ScoredHosts,
@@ -299,4 +300,22 @@ func (s *Store) DeleteSecurityAuditReport(id int64) error {
 		return ErrSecurityAuditReportNotFound
 	}
 	return nil
+}
+
+// PreviousPublishedAudit looks only at the last published run of this plan.
+// Trial runs and historical legacy payloads are never scanned or re-scored.
+func (s *Store) PreviousPublishedAudit(planID int64) (*securityaudit.Report, error) {
+	var id int64
+	err := s.db.QueryRow("SELECT id FROM security_audit_reports WHERE playbook_id=? AND release_id > 0 ORDER BY id DESC LIMIT 1", planID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	report, err := s.GetSecurityAuditReport(id)
+	if errors.Is(err, ErrSecurityAuditReportNotFound) {
+		return nil, nil
+	}
+	return report, err
 }

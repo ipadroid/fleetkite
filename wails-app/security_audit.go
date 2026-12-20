@@ -135,6 +135,17 @@ func (a *App) RunSecurityAuditByTarget(scope string, groupIDs []int64, hostIDs [
 
 // RunSecurityAuditWithOptions 按目标范围与可选自定义巡检剧本 ID 执行安全体检并持久化报告。
 func (a *App) RunSecurityAuditWithOptions(scope string, groupIDs []int64, hostIDs []int64, playbookID int64) (*securityaudit.Report, error) {
+	return a.runSecurityTarget(scope, groupIDs, hostIDs, playbookID, 0)
+}
+
+func (a *App) RunSecurityAuditRelease(scope string, groupIDs []int64, hostIDs []int64, releaseID int64) (*securityaudit.Report, error) {
+	if releaseID <= 0 {
+		return nil, errors.New("a published audit version is required")
+	}
+	return a.runSecurityTarget(scope, groupIDs, hostIDs, 0, releaseID)
+}
+
+func (a *App) runSecurityTarget(scope string, groupIDs []int64, hostIDs []int64, playbookID, releaseID int64) (*securityaudit.Report, error) {
 	if a.sdk == nil {
 		return nil, errors.New("SDK not initialized")
 	}
@@ -143,6 +154,7 @@ func (a *App) RunSecurityAuditWithOptions(scope string, groupIDs []int64, hostID
 		GroupIDs:   groupIDs,
 		HostIDs:    hostIDs,
 		PlaybookID: playbookID,
+		ReleaseID:  releaseID,
 	}
 	resolvedIDs, summary, err := a.sdk.Store().ResolveSecurityAuditHostIDs(ref)
 	if err != nil {
@@ -162,7 +174,7 @@ func (a *App) RunSecurityAuditWithOptions(scope string, groupIDs []int64, hostID
 		sdk.SecurityAuditOptions{
 			TriggerSource: "manual",
 			TargetSummary: summary,
-			PlaybookID:    playbookID,
+			PlaybookID:    playbookID, ReleaseID: releaseID,
 		},
 		func(p securityaudit.Progress) {
 			a.emitEvent("security:progress", p)

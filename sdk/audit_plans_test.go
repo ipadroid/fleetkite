@@ -82,11 +82,18 @@ func TestSavedAuditPlanTrial(t *testing.T) {
 	if result.AverageScore != 90 || result.ScoredHosts != 1 || result.PassCount != 1 || result.MediumCount != 1 || len(srv.recordedCommands()) != 2 {
 		t.Fatalf("bad result: %+v %+v", result, result.Hosts)
 	}
+	release, err := a.PublishAuditPlan(*loaded)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := a.RevokePlugin(bundle.Manifest.ID, bundle.Digest); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.RunAuditPlanTrial(t.Context(), *loaded, host); err == nil || srv.authAttempts.Load() != 1 {
 		t.Fatalf("revocation not enforced before dial: %v", err)
+	}
+	if _, err := a.RunSecurityAudit(t.Context(), []int64{host}, SecurityAuditOptions{ReleaseID: release.ID}, nil); !errors.Is(err, errReleaseDependency) || srv.authAttempts.Load() != 1 {
+		t.Fatal("revoked release reached SSH", err)
 	}
 	template, err := a.NewAuditPlanTemplate(false)
 	if err != nil {
@@ -153,5 +160,32 @@ func TestSavedAuditPlanTrial(t *testing.T) {
 		if f.RemediationTemplate != "" || strings.Contains(f.Evidence, "SECRET_FROM_HOST") {
 			t.Fatal("unexpected evidence or action")
 		}
+	}
+
+	published, err := a.PublishAuditPlan(*baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.CreateHost(&Host{Name: "same IP", IP: srv.ip, Port: srv.port, User: "ops", Password: "inspect-secret-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int64{host, other}
+	opts := SecurityAuditOptions{ReleaseID: published.ID}
+	first, err := a.RunSecurityAudit(t.Context(), ids, opts, nil)
+	if err != nil || first.TotalHosts != 2 || first.Hosts[0].HostID != host || first.Hosts[1].HostID != other || first.HighCount != 2 || first.Comparison != nil {
+		t.Fatal("published run", err)
+	}
+	opts.TriggerSource = "schedule"
+	second, err := a.RunSecurityAudit(t.Context(), ids, opts, nil)
+	if err != nil || second.Comparison == nil || second.Comparison.PreviousID != first.ID {
+		t.Fatal("missing comparison", err)
+	}
+	if len(srv.recordedCommands()) != 12 {
+		t.Fatal("unexpected number of remote reads")
+	}
+	history, err = a.store.GetSecurityAuditReport(second.ID)
+	if err != nil || history.ReleaseID != published.ID || history.Comparison == nil || history.Comparison.PreviousID != first.ID {
+		t.Fatal("lost comparison", err)
 	}
 }

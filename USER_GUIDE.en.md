@@ -147,7 +147,15 @@ Saving checks the CEL syntax of `when`, `failed_when`, `changed_when` and `until
 
 1. Open **Read-only audit plan** in Security Audit. A new plan copies the current system resource check’s enabled state and four thresholds. Edit the form or YAML and save under a name distinct from all projects and plans. Later workspace changes leave the saved copy intact.
 2. To check Nginx, install and approve `examples/plugins/service-status` in Plugin Manager. Add a service check and select the exact version. Saving validates IDs, conditions, arguments, pins and permissions offline, including disabled checks. External plugins may request only `facts.read` and `service.status`.
-3. Verify the SSH host key, select one asset and run a trial. The trial never applies remediation. Report history and HTML exports retain the plan and plugin digests. Existing one-click audits and traditional playbooks remain available. Scheduling and multi-host trials are outside this pilot.
+3. Verify the SSH host key, select one asset and run a trial. The trial never applies remediation. Report history and HTML exports retain the plan and plugin digests. Existing one-click audits and traditional playbooks remain available. Each trial targets one asset.
+
+**Publish and schedule a read-only plan**
+
+After reviewing the saved plan, publish it locally. The version fixes the YAML, enabled checks, thresholds, scoring revision and exact plugin digests. Choose a published version for a manual run or in the scheduler, then choose up to 32 assets and verify their SSH host keys. Group membership is resolved at run time. Editing or deleting the draft leaves existing schedules on their selected version. A missing version or package, a digest mismatch or withdrawn permission blocks execution. Failure notifications follow the configured policy.
+
+History and offline HTML identify the version. Reports compare the latest published run of the same plan by asset ID and check ID. Only an explicit pass resolves an earlier risk. Incomplete, disabled and changed checks appear separately. A changed version cannot establish resolution. The first run has no comparison. Earlier reports keep their original results.
+
+To roll back a schedule, select the earlier version explicitly. To edit it, open a copy and give it a new name. The legacy migration preview maps recognized fixed checks only. Review unmapped tasks manually. Previewing never runs commands or replaces the original playbook or its schedules. Workspace backups include published snapshots, bindings and report history. Review targets and plugin authorization after restoring.
 
 Start with **New quick plan · 8** to copy the current eight checks, their switches, thresholds and allowed ports. **New standard plan · 16** adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health and reboot hints. Edit individual checks in the form or YAML. Disabled checks collect no data.
 

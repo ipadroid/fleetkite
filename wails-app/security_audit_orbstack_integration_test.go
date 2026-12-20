@@ -114,6 +114,24 @@ func TestOrbStackSecurityAuditReadOnly(t *testing.T) {
 				t.Logf("%s %s %s", f.CheckID, f.Status, f.Severity)
 			}
 		}
+		if kind == "quick" {
+			release, err := app.PublishAuditPlan(*plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = app.DeleteAuditPlan(*plan); err != nil {
+				t.Fatal(err)
+			}
+			report, err := app.RunSecurityAuditRelease("hosts", nil, []int64{nobleID, rockyID}, release.ID)
+			if err != nil || report.ReleaseDigest != release.Digest || report.ScannedHosts != 2 || report.TotalHosts != 2 || report.Comparison != nil {
+				t.Fatal("multi-host release run", err)
+			}
+			for _, h := range report.Hosts {
+				if h.ApplicableChecks != 8 || len(h.Findings) != 8 {
+					t.Fatal("wrong snapshot", h.HostID)
+				}
+			}
+		}
 	}
 	closedLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

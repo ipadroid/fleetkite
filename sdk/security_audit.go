@@ -22,6 +22,7 @@ const (
 
 // SecurityAuditOptions 控制一次安全体检的触发元信息、并发度、自定义剧本和基线规则。
 type SecurityAuditOptions struct {
+	ReleaseID         int64                      `json:"release_id,omitempty"`
 	TriggerSource     string                     `json:"trigger_source"`
 	ScheduledTaskID   int64                      `json:"scheduled_task_id"`
 	ScheduledTaskName string                     `json:"scheduled_task_name"`
@@ -53,6 +54,17 @@ func (a *FleetKite) RunSecurityAudit(
 		return nil, fmt.Errorf("select between 1 and %d assets for security audit", store.MaxSecurityAuditTargets)
 	}
 
+	var release *preparedRelease
+	if opts.ReleaseID != 0 {
+		if opts.ReleaseID < 0 || opts.PlaybookID != 0 || opts.Policy != nil {
+			return nil, errReleaseUnavailable
+		}
+		var err error
+		release, err = a.prepareRelease(opts.ReleaseID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	hosts := make([]*store.Host, 0, len(uniqueIDs))
 	for _, id := range uniqueIDs {
 		h, err := a.store.GetHost(id)
@@ -63,13 +75,13 @@ func (a *FleetKite) RunSecurityAudit(
 	}
 
 	var policy securityaudit.AuditPolicy
-	if opts.Policy != nil {
+	if release == nil && opts.Policy != nil {
 		norm, err := securityaudit.NormalizeAuditPolicy(*opts.Policy)
 		if err != nil {
 			return nil, err
 		}
 		policy = norm
-	} else {
+	} else if release == nil {
 		storedPolicy, err := a.store.GetSecurityAuditPolicy()
 		if err != nil {
 			return nil, err
@@ -119,10 +131,15 @@ func (a *FleetKite) RunSecurityAudit(
 			return nil, err
 		}
 	} else {
-		if len(policy.DisabledChecks) == len(securityaudit.BuiltinCheckIDs()) {
+		var script string
+		if release != nil {
+			sourceType = securityaudit.SourceTypeAuditPlan
+			opts.PlaybookID, playbookName = release.PlanID, release.Name
+		} else if len(policy.DisabledChecks) == len(securityaudit.BuiltinCheckIDs()) {
 			return nil, errors.New("至少启用一项安全检查后再运行体检")
+		} else {
+			script = securityaudit.BuildCollectScriptWithPolicy(policy)
 		}
-		script := securityaudit.BuildCollectScriptWithPolicy(policy)
 		hostReports = make([]securityaudit.HostReport, len(hosts))
 		sem := make(chan struct{}, workerLimit)
 		var scannedCounter atomic.Int32
@@ -142,7 +159,17 @@ func (a *FleetKite) RunSecurityAudit(
 					return
 				}
 
-				hr := a.auditSingleHost(ctx, host, script, policy)
+				var hr securityaudit.HostReport
+				if release != nil {
+					target, open, err := a.auditTarget(host)
+					if err != nil {
+						hr = unreachableHostReport(host, err)
+					} else {
+						hr = runPlanTarget(ctx, release.plan, target, open)
+					}
+				} else {
+					hr = a.auditSingleHost(ctx, host, script, policy)
+				}
 				hostReports[i] = hr
 				emitAuditProgress(onProgress, len(hosts), int(scannedCounter.Add(1)), hr)
 			}()
@@ -166,6 +193,13 @@ func (a *FleetKite) RunSecurityAudit(
 		Hosts:             hostReports,
 	}
 
+	if release != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		report.ReleaseID = opts.ReleaseID
+		release.annotate(a.store, report)
+	}
 	summarizeAudit(report)
 
 	id, err := a.store.CreateSecurityAuditReport(report)

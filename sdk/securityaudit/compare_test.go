@@ -366,3 +366,18 @@ func TestAuditComparisonReportJSONAndHTML(t *testing.T) {
 		t.Fatalf("legacy report HTML must not show new release/comparison metadata")
 	}
 }
+
+func TestAuditComparisonRequiresExplicitCheckAndSameRules(t *testing.T) {
+	prev, curr := comparisonReport(50), comparisonReport(51)
+	prev.Hosts = []HostReport{hostWithFindings(1, "host", checkedFinding("a", SeverityHigh))}
+	curr.Hosts = []HostReport{hostWithFindings(1, "host", statusFinding("a", "", SeverityPass))}
+	if c := CompareAuditReports(prev, curr); len(c.Changes) != 1 || c.Changes[0].State != AuditChangeIncomplete {
+		t.Fatalf("missing check status should not resolve a risk: %+v", c)
+	}
+	prev.Hosts[0].Findings[0].Severity = SeverityPass
+	curr.Hosts[0].Findings[0].Status = CheckChecked
+	curr.ReleaseDigest = "another snapshot"
+	if c := CompareAuditReports(prev, curr); len(c.Changes) != 1 || c.Changes[0].State != AuditChangeChanged {
+		t.Fatalf("snapshot change hidden by pass: %+v", c)
+	}
+}

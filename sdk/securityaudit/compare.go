@@ -73,22 +73,14 @@ func CompareAuditReports(previous, current *Report) *AuditComparison {
 			prevFinding, hasPrevFinding := prevFindings[findingID]
 			currFinding, hasCurrFinding := currFindings[findingID]
 			state := compareFindingState(prevFinding, hasPrevFinding, currFinding, hasCurrFinding, hasCurrHost, currAvailable)
-			if state == "" {
-				continue
-			}
 			if snapshotChanged {
 				state = AuditChangeChanged
+			} else if state == "" {
+				continue
 			}
 			changes = append(changes, AuditChange{HostID: hostID, ID: findingID, State: state})
 		}
 	}
-
-	sort.Slice(changes, func(i, j int) bool {
-		if changes[i].HostID != changes[j].HostID {
-			return changes[i].HostID < changes[j].HostID
-		}
-		return changes[i].ID < changes[j].ID
-	})
 
 	comparison := &AuditComparison{PreviousID: previous.ID, Changes: changes}
 	current.Comparison = comparison
@@ -164,13 +156,6 @@ func isRiskSeverity(severity string) bool {
 	return severity == SeverityHigh || severity == SeverityMedium || severity == SeverityLow
 }
 
-func effectiveFindingStatus(status string) string {
-	if status == "" {
-		return CheckChecked
-	}
-	return status
-}
-
 func compareFindingState(prev Finding, hasPrev bool, curr Finding, hasCurr, currHostPresent, currHostAvailable bool) string {
 	if !currHostAvailable {
 		if !hasPrev || !isRiskSeverity(prev.Severity) {
@@ -191,11 +176,12 @@ func compareFindingState(prev Finding, hasPrev bool, curr Finding, hasCurr, curr
 		}
 		return ""
 	}
-	status := effectiveFindingStatus(curr.Status)
-	switch status {
+	switch curr.Status {
 	case CheckDisabled:
 		return AuditChangeDisabled
-	case CheckIncomplete:
+	case CheckChecked:
+		// Only a completed check can confirm resolution.
+	default:
 		return AuditChangeIncomplete
 	}
 	if isRiskSeverity(curr.Severity) {

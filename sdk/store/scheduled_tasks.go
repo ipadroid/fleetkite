@@ -421,9 +421,14 @@ func (s *Store) ResolveSecurityAuditHostIDs(ref SecurityAuditTargetRef) ([]int64
 		return nil, "", err
 	}
 
+	// A published run must never report a silently truncated asset scope.
+	limit := MaxSecurityAuditTargets
+	if ref.ReleaseID > 0 {
+		limit++
+	}
 	switch ref.Scope {
 	case SecurityAuditScopeAll:
-		rows, err := s.db.Query(`SELECT id FROM hosts ORDER BY id ASC LIMIT ?`, MaxSecurityAuditTargets)
+		rows, err := s.db.Query(`SELECT id FROM hosts ORDER BY id ASC LIMIT ?`, limit)
 		if err != nil {
 			return nil, "", err
 		}
@@ -438,6 +443,9 @@ func (s *Store) ResolveSecurityAuditHostIDs(ref SecurityAuditTargetRef) ([]int64
 		}
 		if err := rows.Err(); err != nil {
 			return nil, "", err
+		}
+		if len(ids) > MaxSecurityAuditTargets {
+			return nil, "", fmt.Errorf("select at most %d assets for a published audit", MaxSecurityAuditTargets)
 		}
 		var totalCount int
 		_ = s.db.QueryRow(`SELECT COUNT(1) FROM hosts`).Scan(&totalCount)
@@ -460,7 +468,7 @@ func (s *Store) ResolveSecurityAuditHostIDs(ref SecurityAuditTargetRef) ([]int64
 		for _, gid := range ref.GroupIDs {
 			args = append(args, gid)
 		}
-		args = append(args, MaxSecurityAuditTargets)
+		args = append(args, limit)
 		rows, err := s.db.Query(
 			`SELECT DISTINCT hg.host_id FROM host_groups hg
 			JOIN hosts h ON h.id = hg.host_id
@@ -482,6 +490,9 @@ func (s *Store) ResolveSecurityAuditHostIDs(ref SecurityAuditTargetRef) ([]int64
 		}
 		if err := rows.Err(); err != nil {
 			return nil, "", err
+		}
+		if len(ids) > MaxSecurityAuditTargets {
+			return nil, "", fmt.Errorf("select at most %d assets for a published audit", MaxSecurityAuditTargets)
 		}
 		groupLabel := strings.Join(groupNames, ", ")
 		if groupLabel == "" {
@@ -513,6 +524,9 @@ func (s *Store) ResolveSecurityAuditHostIDs(ref SecurityAuditTargetRef) ([]int64
 		}
 		if err := rows.Err(); err != nil {
 			return nil, "", err
+		}
+		if ref.ReleaseID > 0 && len(ids) != len(ref.HostIDs) {
+			return nil, "", errors.New("selected audit assets no longer exist")
 		}
 		return ids, fmt.Sprintf("指定 %d 台主机", len(ids)), nil
 

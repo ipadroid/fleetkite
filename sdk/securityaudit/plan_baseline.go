@@ -198,10 +198,12 @@ func lifecycleFinding(raw string, now time.Time) Finding {
 	return f
 }
 
+const BaselineScoreVersion = "baseline-v1"
+
 // FinalizePlanFindings partitions by trusted catalogue ID, never by the
 // user-editable audit ID. External checks default to the security dimension.
 func FinalizePlanFindings(h *HostReport, findings []Finding) {
-	h.ScoreVersion = "baseline-v1"
+	h.ScoreVersion = BaselineScoreVersion
 	var health, security []Finding
 	for i := range findings {
 		f := &findings[i]

@@ -783,6 +783,9 @@ func formatSecurityAuditTargetName(rawRef string, groupNames map[int64]string, p
 	case store.SecurityAuditScopeHosts:
 		base = fmt.Sprintf("安全体检 · %d 台主机", len(ref.HostIDs))
 	}
+	if ref.ReleaseID > 0 {
+		return fmt.Sprintf("%s [只读方案版本 #%d]", base, ref.ReleaseID)
+	}
 	if ref.PlaybookID > 0 {
 		pbName := projectNames[strconv.FormatInt(ref.PlaybookID, 10)]
 		if pbName == "" {
@@ -802,6 +805,11 @@ func (s *projectAutomationService) submitScheduledSecurityAudit(task store.Sched
 		return 0, err
 	}
 	hostIDs, targetSummary, err := s.store.ResolveSecurityAuditHostIDs(ref)
+	if ref.ReleaseID > 0 && (err != nil || len(hostIDs) == 0) {
+		blocked := fmt.Errorf("只读体检版本 #%d 的资产范围无效，请核对目标和数量上限", ref.ReleaseID)
+		s.finalizeScheduledSecurityAudit(task, "只读体检", nil, blocked, now)
+		return 0, blocked
+	}
 	if err != nil {
 		errText := truncateRunes(err.Error(), maxNotificationErrRunes)
 		_ = s.store.UpdateScheduledTaskRunResult(task.ID, now.Unix(), 0, "failed", errText)
@@ -846,12 +854,18 @@ func (s *projectAutomationService) submitScheduledSecurityAudit(task store.Sched
 			ScheduledTaskName: task.Name,
 			TargetSummary:     targetSummary,
 			PlaybookID:        ref.PlaybookID,
+			ReleaseID:         ref.ReleaseID,
 		}
 		report, runErr := runFn(runCtx, hostIDs, opts, func(p securityaudit.Progress) {
 			if s.app != nil {
 				s.app.emitEvent("security:progress", p)
 			}
 		})
+		if ref.ReleaseID > 0 && runErr != nil {
+			targetSummary = fmt.Sprintf("只读体检版本 #%d", ref.ReleaseID)
+			// Never forward an underlying plugin, SSH, storage or schema error.
+			runErr = fmt.Errorf("只读体检版本 #%d 运行失败，请检查版本、依赖授权及资产配置", ref.ReleaseID)
+		}
 		s.finalizeScheduledSecurityAudit(task, targetSummary, report, runErr, now)
 	}()
 	return 0, nil
@@ -956,6 +970,10 @@ func (s *projectAutomationService) finalizeScheduledSecurityAudit(
 	case report == nil:
 		status = "failed"
 		errMsg = "安全体检未生成报告"
+	case report.ReleaseID > 0 && report.Status == securityaudit.ReportStatusCompleted && report.ScannedHosts > 0 && scoreUnavailable:
+		// The read-only runner marks this combination only when no checks apply.
+		status = "success"
+		errMsg = "无适用检查项，未评分"
 	case report.Status == securityaudit.ReportStatusFailed || report.Status == securityaudit.ReportStatusPartial ||
 		report.ScannedHosts == 0 || report.UnreachableHosts > 0 || scoreUnavailable:
 		status = "failed"
@@ -1000,6 +1018,11 @@ func (s *projectAutomationService) finalizeScheduledSecurityAudit(
 			TopRisks:         report.TopRisks,
 		}
 		summaryText = securityAuditNotificationSummary(report, scoreUnavailable, scoredHosts)
+		if report.ReleaseID > 0 {
+			secSummary.ReleaseID = report.ReleaseID
+			secSummary.TopRisks = nil
+			targetSummary = fmt.Sprintf("只读体检版本 #%d · %d 台", report.ReleaseID, report.TotalHosts)
+		}
 	}
 
 	if task.NotifyDesktop {

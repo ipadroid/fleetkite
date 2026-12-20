@@ -55,3 +55,28 @@ func (a *App) NewAuditBaseline(english bool, kind string) (string, error) {
 	}
 	return a.sdk.NewAuditBaseline(english, kind)
 }
+
+func (a *App) PublishAuditPlan(base sdk.AuditPlanDocument) (sdk.AuditPlanRelease, error) {
+	if a.sdk == nil {
+		return sdk.AuditPlanRelease{}, errAuditSDK
+	}
+	return a.sdk.PublishAuditPlan(base)
+}
+func (a *App) ListAuditPlanReleases() ([]sdk.AuditPlanRelease, error) {
+	if a.sdk == nil {
+		return nil, errAuditSDK
+	}
+	return a.sdk.ListAuditPlanReleases()
+}
+func (a *App) GetAuditPlanRelease(id int64) (sdk.AuditPlanDocument, error) {
+	if a.sdk == nil {
+		return sdk.AuditPlanDocument{}, errAuditSDK
+	}
+	return a.sdk.GetAuditPlanRelease(id)
+}
+func (a *App) PreviewAuditMigration(projectID int64, english bool) (sdk.AuditMigrationPreview, error) {
+	if a.sdk == nil {
+		return sdk.AuditMigrationPreview{}, errAuditSDK
+	}
+	return a.sdk.PreviewAuditMigration(projectID, english)
+}

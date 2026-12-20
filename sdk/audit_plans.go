@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -170,26 +169,28 @@ func (a *FleetKite) RunAuditPlanTrial(ctx context.Context, base AuditPlanDocumen
 	if err != nil {
 		return nil, err
 	}
+	target, open, err := a.auditTarget(host)
+	if err != nil {
+		return nil, err
+	}
+	return a.recordAuditTrial(ctx, base, prepared, target, open)
+}
+
+func (a *FleetKite) auditTarget(host *store.Host) (auditruntime.Target, func(context.Context) (auditruntime.Host, error), error) {
 	cfg, err := a.inventory.sshConfigForHost(host)
 	if err != nil {
-		return nil, errors.New("cannot resolve audit asset connection settings")
+		return auditruntime.Target{}, nil, errors.New("cannot resolve audit asset connection settings")
 	}
 	cfg.StrictHostKeyCheck = true
 	cfg.TrustOnFirstUse = false
 	target := auditruntime.Target{ID: host.ID, Name: host.Name, IP: cfg.Host, Port: cfg.Port, User: cfg.User}
-	var closeClient func()
-	defer func() {
-		if closeClient != nil {
-			closeClient()
-		}
-	}()
-	return a.recordAuditTrial(ctx, base, prepared, target, func(runCtx context.Context) (auditruntime.Host, error) {
+	return target, func(runCtx context.Context) (auditruntime.Host, error) {
 		client, err := util.NewSSHClientWithContext(runCtx, cfg)
 		if err != nil {
 			return nil, err
 		}
-		closeClient = sync.OnceFunc(func() { _ = client.Close() })
-		context.AfterFunc(runCtx, closeClient)
+		// Prepared.Run always cancels the per-asset context when it returns.
+		context.AfterFunc(runCtx, func() { _ = client.Close() })
 		return &planHost{AuditHost: executor.NewAuditHost(plugin.NewSSHAdapter(client)), client: client}, nil
-	})
+	}, nil
 }

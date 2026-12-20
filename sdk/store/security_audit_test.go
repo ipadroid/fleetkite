@@ -634,3 +634,27 @@ func TestSecurityAuditReportScoreMetadataBackupRestoreCompatibility(t *testing.T
 		t.Fatalf("new report after legacy restore mismatch: %+v", gotNew)
 	}
 }
+
+func TestPublishedAuditScopeNeverTruncated(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := 0; i <= MaxSecurityAuditTargets; i++ {
+		if _, err := s.CreateHost(&Host{Name: "fixture", IP: "127.0.0.1", User: "ops", Port: 1000 + i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, target := range []SecurityAuditTargetRef{
+		{Scope: "all", ReleaseID: 1},
+		{Scope: "hosts", HostIDs: []int64{1, 9999}, ReleaseID: 1},
+	} {
+		if ids, _, err := s.ResolveSecurityAuditHostIDs(target); err == nil || len(ids) > 0 {
+			t.Fatalf("partial scope accepted: %v", ids)
+		}
+	}
+	if ids, _, err := s.ResolveSecurityAuditHostIDs(SecurityAuditTargetRef{Scope: "all"}); err != nil || len(ids) != MaxSecurityAuditTargets {
+		t.Fatal("legacy scope changed", err)
+	}
+}

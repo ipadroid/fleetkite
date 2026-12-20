@@ -261,6 +261,7 @@ func initSchema(db *sql.DB) error {
 	);
 
 	CREATE TABLE IF NOT EXISTS security_audit_reports (
+		release_id INTEGER NOT NULL DEFAULT 0,
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		trigger_source TEXT NOT NULL DEFAULT 'manual',
 		source_type TEXT NOT NULL DEFAULT 'builtin',
@@ -469,12 +470,16 @@ func initSchema(db *sql.DB) error {
 		return err
 	}
 	if err := addMissingColumns(db, "security_audit_reports", []schemaColumn{
+		{"release_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"source_type", "TEXT NOT NULL DEFAULT 'builtin'"},
 		{"playbook_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"playbook_name", "TEXT NOT NULL DEFAULT ''"},
 		{"score_unavailable", "INTEGER NOT NULL DEFAULT 0"},
 		{"scored_hosts", "INTEGER NOT NULL DEFAULT 0"},
 	}); err != nil {
+		return err
+	}
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_previous_audit_plan ON security_audit_reports(playbook_id,id DESC) WHERE release_id > 0"); err != nil {
 		return err
 	}
 	if err := addMissingColumns(db, "projects", []schemaColumn{
