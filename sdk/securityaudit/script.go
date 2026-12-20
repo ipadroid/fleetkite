@@ -280,19 +280,36 @@ fi`,
 		taskName: "采集磁盘容量、内存与系统负载 (system_health)",
 		script: `echo "===FK_AUDIT:system_health==="
 echo "---DF---"
-df -P -T 2>/dev/null || df -P 2>/dev/null || true
+if command -v df >/dev/null 2>&1; then
+  df -P -T 2>/dev/null || df -P 2>/dev/null || echo "DF_UNAVAILABLE"
+else
+  echo "DF_UNAVAILABLE"
+fi
 echo "---MEM---"
-free -m 2>/dev/null || true
+if command -v free >/dev/null 2>&1; then
+  free -m 2>/dev/null || echo "MEM_UNAVAILABLE"
+else
+  echo "MEM_UNAVAILABLE"
+fi
 echo "---LOAD---"
-cat /proc/loadavg 2>/dev/null || uptime 2>/dev/null || true`,
+if [ -r /proc/loadavg ]; then
+  cat /proc/loadavg 2>/dev/null || uptime 2>/dev/null || echo "LOAD_UNAVAILABLE"
+else
+  uptime 2>/dev/null || echo "LOAD_UNAVAILABLE"
+fi`,
 	},
 	{
 		id:       FindingPendingUpdates,
 		taskName: "采集系统待修复安全更新 (pending_updates)",
 		script: `echo "===FK_AUDIT:pending_updates==="
 if [ -r /var/lib/update-notifier/updates-available ]; then
-  echo "SOURCE=update-notifier"
-  cat /var/lib/update-notifier/updates-available 2>/dev/null || true
+  content=$(cat /var/lib/update-notifier/updates-available 2>/dev/null)
+  if [ -n "$content" ]; then
+    echo "SOURCE=update-notifier"
+    printf "%s\n" "$content"
+  else
+    echo "UNAVAILABLE"
+  fi
 elif command -v apt-get >/dev/null 2>&1; then
   out=$(timeout 5 apt-get -s upgrade 2>/dev/null)
   rc=$?
@@ -312,13 +329,14 @@ elif command -v dnf >/dev/null 2>&1; then
     sec_out=$(timeout 5 dnf -C check-update --security -q 2>/dev/null)
     sec_rc=$?
     total=$(printf "%s\n" "$all_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
-    sec=0
-    if [ "$sec_rc" -eq 0 ] || [ "$sec_rc" -eq 100 ]; then
-      sec=$(printf "%s\n" "$sec_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
-    fi
     echo "SOURCE=dnf"
     echo "TOTAL=$total"
-    echo "SECURITY=$sec"
+    if [ "$sec_rc" -eq 0 ] || [ "$sec_rc" -eq 100 ]; then
+      sec=$(printf "%s\n" "$sec_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
+      echo "SECURITY=$sec"
+    else
+      echo "SECURITY=UNAVAILABLE"
+    fi
   else
     echo "UNAVAILABLE"
   fi
@@ -329,13 +347,14 @@ elif command -v yum >/dev/null 2>&1; then
     sec_out=$(timeout 5 yum -C check-update --security -q 2>/dev/null)
     sec_rc=$?
     total=$(printf "%s\n" "$all_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
-    sec=0
-    if [ "$sec_rc" -eq 0 ] || [ "$sec_rc" -eq 100 ]; then
-      sec=$(printf "%s\n" "$sec_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
-    fi
     echo "SOURCE=yum"
     echo "TOTAL=$total"
-    echo "SECURITY=$sec"
+    if [ "$sec_rc" -eq 0 ] || [ "$sec_rc" -eq 100 ]; then
+      sec=$(printf "%s\n" "$sec_out" | grep -E "^[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+" | wc -l | tr -d " ")
+      echo "SECURITY=$sec"
+    else
+      echo "SECURITY=UNAVAILABLE"
+    fi
   else
     echo "UNAVAILABLE"
   fi

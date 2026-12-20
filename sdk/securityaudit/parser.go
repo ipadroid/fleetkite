@@ -1159,9 +1159,11 @@ func parseSystemHealth(section string, nproc int, policy AuditPolicy) Finding {
 		TitleKey: "security.finding.system_health",
 		Title:    "磁盘容量、内存与系统负载",
 	}
-	if section == "" {
+	if strings.TrimSpace(section) == "" {
+		f.Status = CheckIncomplete
 		f.Severity = SeverityInfo
 		f.Summary = "未能采集磁盘、内存或负载数据。"
+		f.Recommendation = "请确认远端主机提供 df、free 与 uptime 命令且 /proc/loadavg 可读，修复后重新体检。"
 		return f
 	}
 
@@ -1169,94 +1171,73 @@ func parseSystemHealth(section string, nproc int, policy AuditPolicy) Finding {
 	dfSection = strings.TrimPrefix(dfSection, "---DF---")
 	memSection, loadSection, _ := strings.Cut(rest, "---LOAD---")
 
-	maxDiskPct := 0
-	maxDiskMount := ""
-	var diskLines []string
-	for _, line := range strings.Split(dfSection, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 6 || strings.EqualFold(fields[0], "Filesystem") {
-			continue
-		}
-		// 判断是否含 Type 列（df -P -T 共 7+ 列）
-		fsType := ""
-		capField := ""
-		mountPoint := ""
-		if len(fields) >= 7 && strings.HasSuffix(fields[5], "%") {
-			fsType = strings.ToLower(fields[1])
-			capField = fields[5]
-			mountPoint = strings.Join(fields[6:], " ")
-		} else if strings.HasSuffix(fields[4], "%") {
-			capField = fields[4]
-			mountPoint = strings.Join(fields[5:], " ")
-		} else {
-			continue
-		}
-		if isVirtualFilesystem(fields[0], fsType, mountPoint) {
-			continue
-		}
-		pct, err := strconv.Atoi(strings.TrimSuffix(capField, "%"))
-		if err != nil {
-			continue
-		}
-		diskLines = append(diskLines, fmt.Sprintf("%s (%s): %d%%", mountPoint, fields[0], pct))
-		if pct >= maxDiskPct {
-			maxDiskPct = pct
-			maxDiskMount = mountPoint
-		}
-	}
+	diskOK, maxDiskPct, maxDiskMount, diskLines := parseDiskHealth(dfSection)
+	memOK, memPct, memDesc := parseMemoryHealth(memSection)
+	loadOK, load1m := parseLoadHealth(loadSection)
 
-	memPct := 0.0
-	memDesc := ""
-	for _, line := range strings.Split(memSection, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && strings.HasPrefix(fields[0], "Mem:") {
-			total, err1 := strconv.ParseFloat(fields[1], 64)
-			used, err2 := strconv.ParseFloat(fields[2], 64)
-			if err1 == nil && err2 == nil && total > 0 {
-				if len(fields) >= 7 {
-					if avail, err3 := strconv.ParseFloat(fields[6], 64); err3 == nil && avail >= 0 && avail <= total {
-						memPct = ((total - avail) / total) * 100
-						memDesc = fmt.Sprintf("内存已用 %.1f%% (可用 %.0f/%.0f MiB)", memPct, avail, total)
-						break
-					}
-				}
-				memPct = (used / total) * 100
-				memDesc = fmt.Sprintf("内存已用 %.1f%% (%.0f/%.0f MiB)", memPct, used, total)
-			}
-		}
-	}
-
-	load1m := 0.0
-	for _, line := range strings.Split(loadSection, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 1 {
-			if v, err := strconv.ParseFloat(strings.TrimSuffix(fields[0], ","), 64); err == nil {
-				load1m = v
-				break
-			}
-		}
-	}
-
-	var evParts []string
-	if len(diskLines) > 0 {
+	var evParts, missing []string
+	if diskOK {
 		evParts = append(evParts, "磁盘: "+strings.Join(diskLines, "; "))
+	} else {
+		missing = append(missing, "磁盘")
+		evParts = append(evParts, "磁盘: 未获取到有效数据")
 	}
-	if memDesc != "" {
+	if memOK {
 		evParts = append(evParts, memDesc)
+	} else {
+		missing = append(missing, "内存")
+		evParts = append(evParts, "内存: 未获取到有效数据")
 	}
-	evParts = append(evParts, fmt.Sprintf("1分钟负载: %.2f (CPU核数: %d)", load1m, nproc))
+	if loadOK {
+		evParts = append(evParts, fmt.Sprintf("1分钟负载: %.2f (CPU核数: %d)", load1m, nproc))
+	} else {
+		missing = append(missing, "1分钟负载")
+		evParts = append(evParts, "1分钟负载: 未获取到有效数据")
+	}
 	f.Evidence = truncateEvidence(strings.Join(evParts, "\n"), maxEvidenceRunes)
 
-	if maxDiskPct >= policy.DiskHighPercent || memPct >= float64(policy.MemHighPercent) {
+	incomplete := len(missing) > 0
+	if incomplete {
+		f.Status = CheckIncomplete
+	}
+	missingNote := ""
+	if incomplete {
+		missingNote = fmt.Sprintf("（仍缺少指标：%s）", strings.Join(missing, "、"))
+	}
+
+	if (diskOK && maxDiskPct >= policy.DiskHighPercent) || (memOK && memPct >= float64(policy.MemHighPercent)) {
 		f.Severity = SeverityHigh
-		f.Summary = fmt.Sprintf("系统资源告急：挂载点 %s 使用率 %d%%，内存使用率 %.1f%%。", defaultStr(maxDiskMount, "/"), maxDiskPct, memPct)
+		var parts []string
+		if diskOK {
+			parts = append(parts, fmt.Sprintf("挂载点 %s 使用率 %d%%", defaultStr(maxDiskMount, "/"), maxDiskPct))
+		}
+		if memOK {
+			parts = append(parts, fmt.Sprintf("内存使用率 %.1f%%", memPct))
+		}
+		f.Summary = "系统资源告急：" + strings.Join(parts, "，") + "。" + missingNote
 		f.Recommendation = "立即清理大日志/临时文件或扩容磁盘，排查内存占用过高进程防止 OOM。"
 		return f
 	}
-	if maxDiskPct >= policy.DiskMediumPercent || memPct >= float64(policy.MemMediumPercent) || load1m > float64(nproc)*2.0 {
+	if (diskOK && maxDiskPct >= policy.DiskMediumPercent) || (memOK && memPct >= float64(policy.MemMediumPercent)) || (loadOK && load1m > float64(nproc)*2.0) {
 		f.Severity = SeverityMedium
-		f.Summary = fmt.Sprintf("资源负载偏高：最高磁盘 %d%% (%s)，内存 %.1f%%，1m负载 %.2f。", maxDiskPct, defaultStr(maxDiskMount, "/"), memPct, load1m)
+		var parts []string
+		if diskOK {
+			parts = append(parts, fmt.Sprintf("最高磁盘 %d%% (%s)", maxDiskPct, defaultStr(maxDiskMount, "/")))
+		}
+		if memOK {
+			parts = append(parts, fmt.Sprintf("内存 %.1f%%", memPct))
+		}
+		if loadOK {
+			parts = append(parts, fmt.Sprintf("1m负载 %.2f", load1m))
+		}
+		f.Summary = "资源负载偏高：" + strings.Join(parts, "，") + "。" + missingNote
 		f.Recommendation = "关注磁盘增长趋势与系统负载变化，及时归档旧数据。"
+		return f
+	}
+	if incomplete {
+		f.Severity = SeverityInfo
+		f.Summary = fmt.Sprintf("系统资源指标采集不完整，缺少 %s，未能完成完整评估。", strings.Join(missing, "、"))
+		f.Recommendation = "请确认远端主机提供 df、free 与 uptime 命令且 /proc/loadavg 可读，修复后重新体检。"
 		return f
 	}
 	f.Severity = SeverityPass
@@ -1290,57 +1271,141 @@ func parsePendingUpdates(section string) Finding {
 		Title:    "系统待修复安全更新",
 	}
 	trimmed := strings.TrimSpace(section)
-	if trimmed == "" || trimmed == "UNAVAILABLE" {
+	if trimmed == "" || trimmed == "UNAVAILABLE" || containsUnavailableLine(section) {
+		f.Status = CheckIncomplete
 		f.Severity = SeverityInfo
 		f.Summary = "未获取到本地软件源更新缓存（跳过在线更新拉取以确保只读安全）。"
 		f.Evidence = "UNAVAILABLE"
 		f.Recommendation = "可通过系统包管理器手动刷新元数据后查看待安装安全补丁。"
 		return f
 	}
+	f.Evidence = truncateEvidence(trimmed, maxEvidenceRunes)
 
 	var source string
-	total, sec := 0, 0
-	if strings.Contains(trimmed, "SOURCE=update-notifier") {
+	total, security := 0, 0
+	totalKnown, securityKnown := false, false
+	notifier := updateNotifierSource(trimmed)
+	if notifier {
 		source = "update-notifier"
+		totalMatched := false
 		if m := updateNotifTotal.FindStringSubmatch(trimmed); len(m) == 2 {
-			total, _ = strconv.Atoi(m[1])
+			if v, ok := parseUpdateCount(m[1]); ok {
+				total, totalKnown, totalMatched = v, true, true
+			}
 		}
-		if m := updateNotifSec.FindStringSubmatch(trimmed); len(m) == 2 {
-			sec, _ = strconv.Atoi(m[1])
+		if m := updateNotifSecurityPattern.FindStringSubmatch(trimmed); len(m) == 2 {
+			if v, ok := parseUpdateCount(m[1]); ok {
+				security, securityKnown = v, true
+			}
+		} else if totalMatched && !hasUnrecognizedSecurityLine(trimmed) {
+			// apt-check 的 updates-available 正常在无安全更新时省略该行。
+			securityKnown = true
+		}
+		if !totalKnown && !securityKnown {
+			for _, line := range strings.Split(trimmed, "\n") {
+				k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+				if !ok {
+					continue
+				}
+				k = strings.TrimSpace(k)
+				v = strings.TrimSpace(v)
+				switch k {
+				case "TOTAL":
+					if n, ok := parseUpdateCount(v); ok {
+						total, totalKnown = n, true
+					}
+				case "SECURITY":
+					if n, ok := parseUpdateCount(v); ok {
+						security, securityKnown = n, true
+					}
+				}
+			}
 		}
 	} else {
 		for _, line := range strings.Split(trimmed, "\n") {
-			if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-				switch k {
-				case "SOURCE":
-					source = v
-				case "TOTAL":
-					total, _ = strconv.Atoi(v)
-				case "SECURITY":
-					sec, _ = strconv.Atoi(v)
+			k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok {
+				continue
+			}
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			switch k {
+			case "SOURCE":
+				source = v
+			case "TOTAL":
+				totalKnown = false
+				if n, ok := parseUpdateCount(v); ok {
+					total, totalKnown = n, true
+				}
+			case "SECURITY":
+				securityKnown = false
+				if n, ok := parseUpdateCount(v); ok {
+					security, securityKnown = n, true
 				}
 			}
 		}
 	}
 
-	f.Evidence = truncateEvidence(trimmed, maxEvidenceRunes)
+	if totalKnown && securityKnown && security > total {
+		f.Status = CheckIncomplete
+		f.Severity = SeverityInfo
+		f.Summary = fmt.Sprintf("本地软件源更新数据不一致（安全更新数 %d 超过待更新总数 %d），未能确认更新状态（来源: %s）。", security, total, defaultStr(source, "pkg"))
+		f.Recommendation = "请在核对软件源缓存后重新体检。"
+		return f
+	}
+
+	if totalKnown && securityKnown {
+		switch {
+		case security >= 20:
+			f.Severity = SeverityHigh
+			f.Summary = fmt.Sprintf("存在 %d 个待安装安全更新（总待更新 %d 个，来源: %s）。", security, total, defaultStr(source, "pkg"))
+			f.Recommendation = "尽快在维护窗口期创建系统更新剧本并验证后完成安全补丁升级。"
+		case security > 0:
+			f.Severity = SeverityMedium
+			f.Summary = fmt.Sprintf("存在 %d 个待安装安全更新（总待更新 %d 个，来源: %s）。", security, total, defaultStr(source, "pkg"))
+			f.Recommendation = "建议安排维护窗口升级安全补丁。"
+		case total > 0:
+			f.Severity = SeverityLow
+			f.Summary = fmt.Sprintf("存在 %d 个常规软件包可更新（暂未发现安全更新，来源: %s）。", total, defaultStr(source, "pkg"))
+			f.Recommendation = "按常规变更节奏评估更新。"
+		default:
+			f.Severity = SeverityPass
+			f.Summary = fmt.Sprintf("本地软件源缓存显示系统已处于最新状态（来源: %s）。", defaultStr(source, "pkg"))
+			f.Recommendation = "保持定期安全补丁检查。"
+		}
+		return f
+	}
+
+	f.Status = CheckIncomplete
+	f.Severity = SeverityInfo
 	switch {
-	case sec >= 20:
-		f.Severity = SeverityHigh
-		f.Summary = fmt.Sprintf("存在 %d 个待安装安全更新（总待更新 %d 个，来源: %s）。", sec, total, defaultStr(source, "pkg"))
-		f.Recommendation = "尽快在维护窗口期创建系统更新剧本并验证后完成安全补丁升级。"
-	case sec > 0:
-		f.Severity = SeverityMedium
-		f.Summary = fmt.Sprintf("存在 %d 个待安装安全更新（总待更新 %d 个，来源: %s）。", sec, total, defaultStr(source, "pkg"))
-		f.Recommendation = "建议安排维护窗口升级安全补丁。"
-	case total > 0:
+	case securityKnown && security > 0:
+		if security >= 20 {
+			f.Severity = SeverityHigh
+			f.Summary = fmt.Sprintf("存在 %d 个待安装安全更新（待更新总数未能确认，来源: %s）。", security, defaultStr(source, "pkg"))
+			f.Recommendation = "尽快在维护窗口期创建系统更新剧本并验证后完成安全补丁升级。"
+		} else {
+			f.Severity = SeverityMedium
+			f.Summary = fmt.Sprintf("存在 %d 个待安装安全更新（待更新总数未能确认，来源: %s）。", security, defaultStr(source, "pkg"))
+			f.Recommendation = "建议安排维护窗口升级安全补丁。"
+		}
+	case totalKnown && total > 0:
 		f.Severity = SeverityLow
-		f.Summary = fmt.Sprintf("存在 %d 个常规软件包可更新（暂未发现安全更新，来源: %s）。", total, defaultStr(source, "pkg"))
-		f.Recommendation = "按常规变更节奏评估更新。"
+		f.Summary = fmt.Sprintf("存在 %d 个待更新软件包（安全更新数量未能确认，来源: %s）。", total, defaultStr(source, "pkg"))
+		f.Recommendation = "建议确认安全更新情况后安排维护窗口评估更新。"
+	case totalKnown:
+		f.Summary = fmt.Sprintf("待更新总数为 0，但安全更新数量未能确认，未判定系统已为最新（来源: %s）。", defaultStr(source, "pkg"))
+		f.Recommendation = "请检查包管理器安全更新查询与本地缓存后重新体检。"
+	case securityKnown:
+		f.Summary = fmt.Sprintf("安全更新数量为 0，但待更新总数未能确认，未判定系统已为最新（来源: %s）。", defaultStr(source, "pkg"))
+		f.Recommendation = "请检查包管理器更新缓存后重新体检。"
 	default:
-		f.Severity = SeverityPass
-		f.Summary = fmt.Sprintf("本地软件源缓存显示系统已处于最新状态（来源: %s）。", defaultStr(source, "pkg"))
-		f.Recommendation = "保持定期安全补丁检查。"
+		if notifier {
+			f.Summary = "本地更新缓存内容无法辨识，未能确认待更新与安全更新数量。"
+		} else {
+			f.Summary = "本地软件源更新输出无法辨识或缺少有效计数，未判定系统已为最新。"
+		}
+		f.Recommendation = "请手动检查本地更新缓存或包管理器输出后重新体检。"
 	}
 	return f
 }
