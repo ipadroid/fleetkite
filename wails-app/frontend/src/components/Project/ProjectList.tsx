@@ -102,7 +102,7 @@ export function ProjectList({
                     onClick={() => onPin(project, !pinned)} />
                   <IconButton icon="copy" label={en ? 'Duplicate project' : '复制项目'} disabled={actionsDisabled} onClick={() => onCopy(project)} />
                   <IconButton icon="play" label={t('projects.btnRun')} disabled={actionsDisabled} onClick={() => onRun(project)} />
-                  <IconButton icon="edit" label={t('projects.btnEdit')} disabled={actionsDisabled} onClick={() => onEdit(project)} />
+                  <IconButton icon="edit" label={t('projects.modalEditTitle')} disabled={actionsDisabled} onClick={() => onEdit(project)} />
                   <IconButton icon="trash" label={t('projects.btnDelete')} disabled={actionsDisabled} onClick={() => onDelete(project)} />
                 </div>
               </article>;

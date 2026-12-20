@@ -273,6 +273,8 @@ export function ReconnectTerminalTab(arg1:string,arg2:string):Promise<string>;
 
 export function RemoveHostFromGroup(arg1:number,arg2:number):Promise<void>;
 
+export function RenameProject(arg1:number,arg2:string,arg3:string):Promise<void>;
+
 export function RenameProjectRoleFile(arg1:number,arg2:string,arg3:string,arg4:string,arg5:string):Promise<void>;
 
 export function RenameProjectTaskFile(arg1:number,arg2:string,arg3:string):Promise<void>;

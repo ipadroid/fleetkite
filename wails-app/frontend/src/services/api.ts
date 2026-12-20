@@ -603,6 +603,9 @@ export const projectApi = {
   async activity(): Promise<ProjectActivity[]> {
     return await getApp().ListProjectActivity();
   },
+  async rename(id: number, previous: string, name: string): Promise<void> {
+    await getApp().RenameProject(id, previous, name);
+  },
   async setPinned(id: number, pinned: boolean): Promise<void> {
     await getApp().SetProjectPinned(id, pinned);
   },

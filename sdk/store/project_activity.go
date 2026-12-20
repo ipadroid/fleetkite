@@ -1,5 +1,10 @@
 package store
 
+import (
+	"errors"
+	"strings"
+)
+
 // ProjectActivity is the compact desktop list projection. It deliberately
 // excludes execution logs, project YAML and scheduler parameters.
 type ProjectActivity struct {
@@ -44,6 +49,23 @@ func (s *Store) SetProjectPinned(id int64, pinned bool) error {
 	n, err := res.RowsAffected()
 	if err == nil && n == 0 {
 		return ErrProjectNotFound
+	}
+	return err
+}
+
+// RenameProject compares the displayed name and never rewrites the encrypted playbook.
+func (s *Store) RenameProject(id int64, previous, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("project name is required")
+	}
+	res, err := s.db.Exec("UPDATE projects SET name=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND name=? AND audit_protocol=0", name, id, previous)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return errors.New("PROJECT_EDIT_CONFLICT")
 	}
 	return err
 }

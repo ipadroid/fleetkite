@@ -69,3 +69,32 @@ func TestProjectActivity(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameProjectOnlyChangesName(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, err := s.CreateProject(&Project{Name: "Original", Config: "draft: [", InventoryID: 42})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := s.CreateAuditPlan(&Project{Name: "Audit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after string
+	if err := s.db.QueryRow("SELECT config FROM projects WHERE id=?", id).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenameProject(id, "Original", "  New "); err != nil {
+		t.Fatal(err)
+	}
+	if s.RenameProject(id, "Original", "Stale") == nil || s.RenameProject(id, "New", "  ") == nil || s.RenameProject(audit, "Audit", "Change") == nil || s.RenameProject(id, "New", "Audit") == nil {
+		t.Fatal("invalid rename succeeded")
+	}
+	if err := s.db.QueryRow("SELECT config FROM projects WHERE id=? AND name='New' AND inventory_id=42", id).Scan(&after); err != nil || before != after {
+		t.Fatal("project data changed", err)
+	}
+}

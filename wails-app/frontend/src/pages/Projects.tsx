@@ -554,32 +554,26 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
   const handleOpenEdit = (project: Project) => {
     setEditingProject(project);
     setFormName(project.name);
-    setFormConfig(project.config || '');
     setShowEditor(true);
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formName.trim()) {
-      showToast('请输入项目名称', 'warning');
+      showToast(language === 'zh' ? '请输入项目名称' : 'Enter a project name', 'warning');
       return;
     }
 
-    const validation = validatePlaybookYaml(formConfig);
-    if (!validation.valid) {
-      showToast(validation.message || '无效的剧本', 'error');
-      return;
-    }
     try {
       if (editingProject) {
-        await api.projects.updateIfCurrent(editingProject.id, {
-          id: editingProject.id,
-          name: formName.trim(),
-          config: formConfig,
-          inventory_id: editingProject.inventory_id,
-        }, {}, editingProject.config ?? '');
-        showToast('项目更新成功', 'success');
+        await api.projects.rename(editingProject.id, editingProject.name, formName.trim());
+        showToast(language === 'zh' ? '项目已重命名' : 'Project renamed', 'success');
       } else {
+        const validation = validatePlaybookYaml(formConfig);
+        if (!validation.valid) {
+          showToast(validation.message || t('projects.yamlContent'), 'error');
+          return;
+        }
         const newId = await api.projects.create({
           name: formName.trim(),
           config: formConfig,
@@ -595,7 +589,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
     } catch (err: any) {
       if (String(err).includes('PROJECT_EDIT_CONFLICT')) {
         showToast(language === 'zh' ? '项目已经变更，草稿已保留。请复制修改并重新打开项目。' : 'Project changed. Copy your edits and reopen the project.', 'error');
-      } else showToast('保存项目失败: ' + (err?.message || err), 'error');
+      } else showToast((language === 'zh' ? '保存项目失败 · ' : 'Could not save project · ') + (err?.message || err), 'error');
     }
   };
 
@@ -930,10 +924,6 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                             onClick={openCheck}>
                             {language === 'zh' ? '剧本体检' : 'Playbook preflight'}
                           </button>
-                          <button type="button" role="menuitem" className="project-more-item"
-                            onClick={() => openSchedule(currentSelectedProject)}>
-                            {t('automation.title')}
-                          </button>
                           <button
                             type="button"
                             role="menuitem"
@@ -944,7 +934,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                               setAutomationProject(currentSelectedProject);
                             }}
                           >
-                            {language === 'zh' ? '管理定时任务与 Webhook' : 'Schedules and webhooks'}
+                            {t('automation.title')}
                           </button>
                           <button
                             type="button"
@@ -1861,7 +1851,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
       </div>}
       {showEditor && (
         <div className="modal-overlay" onClick={() => setShowEditor(false)}>
-          <div className="modal" style={{ maxWidth: '640px' }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal" style={{ maxWidth: editingProject ? '420px' : '640px' }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h2 className="modal-title">{editingProject ? t('projects.modalEditTitle') : t('projects.modalCreateTitle')}</h2>
               <button className="modal-close" onClick={() => setShowEditor(false)}>✕</button>
@@ -1872,6 +1862,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                 <input
                   type="text"
                   className="form-input"
+                  autoFocus
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder={t('projects.projectNamePlaceholder')}
@@ -1879,7 +1870,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                 />
               </div>
 
-              <div className="form-group">
+              {!editingProject && <div className="form-group">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                   <label className="form-label" style={{ marginBottom: 0 }}>{t('projects.yamlContent')}</label>
                   <button
@@ -1900,7 +1891,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                   placeholder="---&#10;- name: My Play&#10;  hosts: all&#10;  tasks:&#10;    - name: Gather host facts&#10;      type: setup"
                   required
                 />
-              </div>
+              </div>}
 
               <div className="form-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setShowEditor(false)}>
