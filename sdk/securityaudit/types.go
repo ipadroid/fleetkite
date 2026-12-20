@@ -23,8 +23,9 @@ const (
 
 // 体检报告来源类型常量。
 const (
-	SourceTypeBuiltin  = "builtin"
-	SourceTypePlaybook = "playbook"
+	SourceTypeBuiltin   = "builtin"
+	SourceTypePlaybook  = "playbook"
+	SourceTypeAuditPlan = "audit_plan"
 )
 
 // 8 项固定基线检查 ID。
@@ -119,31 +120,34 @@ type HostReport struct {
 
 // Report 表示一次安全体检的完整汇总报告。
 type Report struct {
-	ScoreUnavailable  bool         `json:"score_unavailable,omitempty"`
-	ScoredHosts       int          `json:"scored_hosts,omitempty"`
-	ID                int64        `json:"id"`
-	TriggerSource     string       `json:"trigger_source"`
-	SourceType        string       `json:"source_type,omitempty"`
-	PlaybookID        int64        `json:"playbook_id,omitempty"`
-	PlaybookName      string       `json:"playbook_name,omitempty"`
-	ScheduledTaskID   int64        `json:"scheduled_task_id,omitempty"`
-	ScheduledTaskName string       `json:"scheduled_task_name,omitempty"`
-	TargetSummary     string       `json:"target_summary"`
-	StartedAt         time.Time    `json:"started_at"`
-	EndedAt           time.Time    `json:"ended_at"`
-	DurationMS        int64        `json:"duration_ms"`
-	Status            string       `json:"status"`
-	TotalHosts        int          `json:"total_hosts"`
-	ScannedHosts      int          `json:"scanned_hosts"`
-	UnreachableHosts  int          `json:"unreachable_hosts"`
-	AverageScore      int          `json:"average_score"`
-	HighCount         int          `json:"high_count"`
-	MediumCount       int          `json:"medium_count"`
-	LowCount          int          `json:"low_count"`
-	InfoCount         int          `json:"info_count"`
-	PassCount         int          `json:"pass_count"`
-	TopRisks          []string     `json:"top_risks"`
-	Hosts             []HostReport `json:"hosts"`
+	ScoreUnavailable  bool              `json:"score_unavailable,omitempty"`
+	ScoredHosts       int               `json:"scored_hosts,omitempty"`
+	ID                int64             `json:"id"`
+	TriggerSource     string            `json:"trigger_source"`
+	SourceType        string            `json:"source_type,omitempty"`
+	PlaybookID        int64             `json:"playbook_id,omitempty"`
+	PlaybookName      string            `json:"playbook_name,omitempty"`
+	AuditProtocol     int               `json:"audit_protocol,omitempty"`
+	PlanSHA256        string            `json:"plan_sha256,omitempty"`
+	PluginDigests     map[string]string `json:"plugin_digests,omitempty"`
+	ScheduledTaskID   int64             `json:"scheduled_task_id,omitempty"`
+	ScheduledTaskName string            `json:"scheduled_task_name,omitempty"`
+	TargetSummary     string            `json:"target_summary"`
+	StartedAt         time.Time         `json:"started_at"`
+	EndedAt           time.Time         `json:"ended_at"`
+	DurationMS        int64             `json:"duration_ms"`
+	Status            string            `json:"status"`
+	TotalHosts        int               `json:"total_hosts"`
+	ScannedHosts      int               `json:"scanned_hosts"`
+	UnreachableHosts  int               `json:"unreachable_hosts"`
+	AverageScore      int               `json:"average_score"`
+	HighCount         int               `json:"high_count"`
+	MediumCount       int               `json:"medium_count"`
+	LowCount          int               `json:"low_count"`
+	InfoCount         int               `json:"info_count"`
+	PassCount         int               `json:"pass_count"`
+	TopRisks          []string          `json:"top_risks"`
+	Hosts             []HostReport      `json:"hosts"`
 }
 
 // RemediationHost 表示生成加固剧本时所需的目标主机信息。

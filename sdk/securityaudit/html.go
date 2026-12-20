@@ -3,10 +3,25 @@ package securityaudit
 import (
 	"bytes"
 	"html/template"
+	"sort"
 )
 
 type coverageSummary struct {
 	Completed, Applicable, Incomplete, Disabled int
+}
+
+type pluginDigestEntry struct {
+	ID     string
+	Digest string
+}
+
+func sortedPluginDigests(digests map[string]string) []pluginDigestEntry {
+	entries := make([]pluginDigestEntry, 0, len(digests))
+	for id, digest := range digests {
+		entries = append(entries, pluginDigestEntry{ID: id, Digest: digest})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	return entries
 }
 
 func summarizeCoverage(hosts ...HostReport) coverageSummary {
@@ -27,8 +42,9 @@ func summarizeCoverage(hosts ...HostReport) coverageSummary {
 }
 
 var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(template.FuncMap{
-	"hostCoverage":   func(h HostReport) coverageSummary { return summarizeCoverage(h) },
-	"reportCoverage": func(r Report) coverageSummary { return summarizeCoverage(r.Hosts...) },
+	"hostCoverage":        func(h HostReport) coverageSummary { return summarizeCoverage(h) },
+	"reportCoverage":      func(r Report) coverageSummary { return summarizeCoverage(r.Hosts...) },
+	"sortedPluginDigests": sortedPluginDigests,
 	"statusBadgeClass": func(status string) string {
 		switch status {
 		case CheckChecked:
@@ -221,11 +237,24 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
     <div>
       <h1>FleetKite 服务器安全体检报告 #{{.ID}}</h1>
       <div class="meta">
-        目标范围：{{.TargetSummary}} · 触发来源：{{.TriggerSource}}{{if .ScheduledTaskName}}（{{.ScheduledTaskName}}）{{end}} · 体检方式：{{if eq .SourceType "playbook"}}自定义巡检剧本{{if .PlaybookName}}（{{.PlaybookName}}）{{end}}{{else}}内置 8 项基线{{end}} · 状态：{{.Status}} · 耗时：{{.DurationMS}} ms
+        目标范围：{{.TargetSummary}} · 触发来源：{{.TriggerSource}}{{if .ScheduledTaskName}}（{{.ScheduledTaskName}}）{{end}} · 体检方式：{{if eq .SourceType "audit_plan"}}只读体检方案{{else if eq .SourceType "playbook"}}自定义巡检剧本{{if .PlaybookName}}（{{.PlaybookName}}）{{end}}{{else}}内置 8 项基线{{end}} · 状态：{{.Status}} · 耗时：{{.DurationMS}} ms
       </div>
       <div class="meta">
         开始时间：{{.StartedAt.Format "2006-01-02 15:04:05"}} · 结束时间：{{.EndedAt.Format "2006-01-02 15:04:05"}}
       </div>
+      {{if eq .SourceType "audit_plan"}}
+      <div class="meta">
+        方案名称：{{if .PlaybookName}}{{.PlaybookName}}{{else}}—{{end}} · 方案 ID：{{.PlaybookID}} · 协议版本：{{if .AuditProtocol}}{{.AuditProtocol}}{{else}}—{{end}}
+      </div>
+      <div class="meta">
+        方案摘要：{{if .PlanSHA256}}{{.PlanSHA256}}{{else}}—{{end}}
+      </div>
+      {{if .PluginDigests}}
+      <div class="meta">
+        锁定插件摘要：{{range $i, $entry := sortedPluginDigests .PluginDigests}}{{if $i}} · {{end}}{{$entry.ID}}={{$entry.Digest}}{{end}}
+      </div>
+      {{end}}
+      {{end}}
     </div>
     {{if .ScoreUnavailable}}
     <div class="score-box score-box-unavailable">
