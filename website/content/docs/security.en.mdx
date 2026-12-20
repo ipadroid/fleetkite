@@ -96,23 +96,23 @@ Every version upgrade (a changed digest) requires `lock` and `trust` to run agai
 
 The desktop app has a dedicated security audit workbench that runs **8 agentless read-only baseline checks** against up to 32 Linux hosts:
 
-1. SSH configuration and brute-force exposure
-2. High-risk ports reachable from the internet
-3. Firewall and Fail2ban state
-4. Inventory of high-privilege accounts
-5. Suspicious scheduled tasks and processes
-6. Disk, memory and load health
-7. Pending security updates
-8. Basic security configuration checks
+1. SSH server configuration
+2. SSH authentication failures and unusual login activity
+3. Ports listening on all interfaces
+4. Firewall and Fail2ban status
+5. Privileged accounts and sudo permissions for the current user
+6. Scheduled tasks and processes with high CPU usage
+7. Disk usage, memory and system load
+8. Pending security updates
 
 It produces a 0–100 health score with red / yellow / blue / green risk items, and can export an offline HTML report.
 
-**Development build · Audit results and scoring.** Built-in audits do not collect checks that are disabled. Incomplete checks are shown separately from passed checks, while confirmed risks remain. Only hosts with applicable checks whose checks have all completed receive a formal score; reports show coverage (completed / applicable checks) and the number of scored hosts, and display `—` when no formal score is available. Historical reports keep the results recorded at the time and are not recalculated. A listener on all interfaces only describes the listening scope and does not confirm public reachability. An SSH log sample is not a full 24 hours, and a failed read is not counted as zero.
+**Development build · Audit results and scoring.** Built-in audits skip disabled checks. Reports keep confirmed findings and show how many applicable checks finished on each host. A host needs at least one applicable check and all such checks must finish for it to receive a score. If one of eight checks times out, the report shows 7/8 and a dash (`—`) for the score. The average includes only scored hosts and shows their count. Historical reports keep their original scores. Listening on all interfaces does not establish internet reachability. An SSH log sample may cover less than 24 hours. A log read error does not count as zero failures.
 
 For the frequent risks (SSH hardening, a basic firewall, Fail2ban) the desktop app can generate a standard hardening playbook **with its own safety preconditions** and jump to the playbook workbench. The playbook never changes a live configuration silently: you confirm the change with a diff preview (`--check --diff`) and then run it.
 
 <Callout title="The audit is read-only; hardening needs consent">
-Every script the security audit runs is read-only, and nothing is installed on the managed host — no resident agent, no eBPF, no auditd. The hardening playbooks need you to run them explicitly and preview them first.
+The built-in baseline uses read-only collection scripts, and nothing is installed on the managed host — no resident agent, no eBPF, no auditd. The hardening playbooks need you to run them explicitly and preview them first.
 </Callout>
 
 ## Next steps
