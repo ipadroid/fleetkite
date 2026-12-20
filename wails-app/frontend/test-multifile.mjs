@@ -236,8 +236,8 @@ const editorHtml = renderToStaticMarkup(
       null,
       React.createElement(ProjectTaskFileEditor, {
         filePath: 'tasks/core.yml',
-        content: '- name: Include sub\n  type: include_tasks\n  args:\n    file: ../fixtures/included.yml\n',
-        savedContent: '- name: Include sub\n  type: include_tasks\n  args:\n    file: ../fixtures/included.yml\n',
+        content: '- name: Include sub\n  when: false\n  type: include_tasks\n  args:\n    file: ../fixtures/included.yml\n',
+        savedContent: '- name: Include sub\n  when: false\n  type: include_tasks\n  args:\n    file: ../fixtures/included.yml\n',
         mode: 'visual',
         onModeChange: () => {},
         onDraftChange: () => {},
@@ -254,6 +254,8 @@ const editorHtml = renderToStaticMarkup(
 );
 assert.match(editorHtml, /tasks\/core\.yml/);
 assert.match(editorHtml, /\.\.\/fixtures\/included\.yml/);
+
+assert.match(editorHtml, /class="task-condition-button"[^>]*when: false/);
 
 // 7. 验证任务文件插件版本钉选提取与过滤（含 block/rescue/always/compensate 嵌套与删除过滤）
 const sampleChoices = {

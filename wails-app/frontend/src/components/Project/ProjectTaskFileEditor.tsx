@@ -7,7 +7,7 @@ import { getPluginByType, previewTaskArguments, type PluginDefinition, type Task
 import { isDynamicTemplatePath } from './taskFilePaths';
 import { TaskDrawer } from './TaskDrawer';
 import { ProjectEditorToolbar, type ProjectEditorMode } from './ProjectEditorToolbar';
-import { reorderTasks, TaskDragHandle, TaskRowActions, useTaskRowOrder } from './TaskRowControls';
+import { reorderTasks, TaskConditionButton, TaskDragHandle, TaskRowActions, useTaskRowOrder } from './TaskRowControls';
 
 export const DEFAULT_PROJECT_TASK_FILE_TEMPLATE = `- name: 示例任务步骤
   type: debug
@@ -248,6 +248,8 @@ export function ProjectTaskFileEditor({
                           >
                             {summary}
                           </div>
+                          {task.when && <TaskConditionButton condition={task.when} disabled={saving}
+                            onEdit={() => { setEditingTask(task); setIsDrawerOpen(true); }} />}
                           {includeTargets.length > 0 && (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                               {includeTargets.map((targetPath) => (

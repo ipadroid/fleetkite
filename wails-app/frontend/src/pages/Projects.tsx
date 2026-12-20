@@ -9,7 +9,7 @@ import { useToast } from '../components/common/Toast';
 import { KeyValueEditor } from '../components/common/KeyValueEditor';
 import { TaskDrawer } from '../components/Project/TaskDrawer';
 import { ProjectEditorToolbar, type ProjectEditorMode } from '../components/Project/ProjectEditorToolbar';
-import { reorderTasks, TaskDragHandle, TaskRowActions, useTaskRowOrder } from '../components/Project/TaskRowControls';
+import { reorderTasks, TaskConditionButton, TaskDragHandle, TaskRowActions, useTaskRowOrder } from '../components/Project/TaskRowControls';
 import { FileSwitchBar } from '../components/Project/FileSwitchBar';
 import {
   ProjectTaskFileEditor,
@@ -1500,21 +1500,8 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                                   {/* 控制标志 (when / ignore_errors / register / tags / loop / become / delegate / notify / failed / changed) */}
                                   <td style={{ textAlign: 'center', padding: '10px 8px' }}>
                                     <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                                      {task.when && (
-                                        <span
-                                          style={{
-                                            fontSize: '10px',
-                                            padding: '2px 5px',
-                                            borderRadius: '4px',
-                                            background: '#f5f3ff',
-                                            color: '#7c3aed',
-                                            border: '1px solid #ddd6fe',
-                                          }}
-                                          title={`when: ${task.when}`}
-                                        >
-                                          when
-                                        </span>
-                                      )}
+                                      {task.when && <TaskConditionButton condition={task.when}
+                                        onEdit={() => { setEditingTask(task); setIsDrawerOpen(true); }} />}
                                       {task.tags && task.tags.length > 0 && (
                                         <span
                                           style={{

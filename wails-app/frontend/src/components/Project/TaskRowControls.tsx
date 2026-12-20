@@ -78,6 +78,19 @@ export function TaskDragHandle({ order, index, disabled }: {
     {...order.handle(index, disabled)}>⠿</span>;
 }
 
+export function TaskConditionButton({ condition, onEdit, disabled }: {
+  condition: string;
+  onEdit: () => void;
+  disabled?: boolean;
+}) {
+  const { language } = useI18n();
+  const label = language === 'zh' ? '编辑执行条件' : 'Edit run condition';
+  return <button type="button" className="task-condition-button" disabled={disabled}
+    title={`${label} · when: ${condition}`} aria-label={`${label} (when)`} onClick={onEdit}>
+    when
+  </button>;
+}
+
 export function TaskRowActions({ index, count, disabled = false, onMove, onEdit, onDelete }: {
   index: number;
   count: number;
