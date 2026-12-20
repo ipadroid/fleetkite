@@ -237,19 +237,22 @@ export function SecurityAudit({
   }, [scope, selectedGroupIds, selectedHostIds, effectivePlaybookId, effectiveReleaseId]);
 
   const resolvedTargetHostIds = useMemo(() => {
+    const limit = auditMode === 'release' ? undefined : MAX_SECURITY_AUDIT_HOSTS;
     if (scope === 'all') {
-      return hosts.slice(0, MAX_SECURITY_AUDIT_HOSTS).map((h) => h.id);
+      return hosts.slice(0, limit).map((h) => h.id);
     }
     if (scope === 'groups') {
       const gset = new Set(selectedGroupIds);
       return hosts
         .filter((h) => (h.groups ?? []).some((gid) => gset.has(gid)))
-        .slice(0, MAX_SECURITY_AUDIT_HOSTS)
+        .slice(0, limit)
         .map((h) => h.id);
     }
-    return selectedHostIds.slice(0, MAX_SECURITY_AUDIT_HOSTS);
-  }, [scope, hosts, selectedGroupIds, selectedHostIds]);
+    return selectedHostIds.slice(0, limit);
+  }, [scope, hosts, selectedGroupIds, selectedHostIds, auditMode]);
 
+  const releaseScopeTooLarge = auditMode === 'release' && resolvedTargetHostIds.length > MAX_SECURITY_AUDIT_HOSTS;
+  const [pendingRun, setPendingRun] = useState<(() => Promise<void>) | null>(null);
   const executeAuditNow = async () => {
     if (auditMode === 'release') {
       const releaseError = validateAuditPlanReleaseSelection(selectedReleaseId, releases, releaseState, true);
@@ -293,6 +296,8 @@ export function SecurityAudit({
       const checks = await api.security.checkHostKeys(resolvedTargetHostIds);
       const unknown = checks.filter((item) => item.status === 'unknown' && item.fingerprint);
       if (unknown.length > 0) {
+        // Resume the same confirmed mode, version and target after reviewing SSH keys.
+        setPendingRun(() => executeAuditNow);
         setPendingHostKeys(checks);
         setPendingTargetHostIds(resolvedTargetHostIds);
         setTrustSelected(unknown.map((item) => item.host_id));
@@ -311,7 +316,7 @@ export function SecurityAudit({
     const release = pendingReleaseRun;
     setPendingReleaseRun(null);
     const releaseError = validateAuditPlanReleaseSelection(selectedReleaseId, releases, releaseState, true);
-    if (releaseError || selectedReleaseId !== release.id) {
+    if (auditMode !== 'release' || releaseError || selectedReleaseId !== release.id || selectedRelease?.digest !== release.digest || releaseScopeTooLarge) {
       toast.error(targetErrorText(releaseError || 'security.errorReleaseMissing'));
       return;
     }
@@ -331,7 +336,7 @@ export function SecurityAudit({
         return;
       }
     }
-    const validationErr = validateSecurityAuditTarget(currentTargetRef);
+    const validationErr = releaseScopeTooLarge ? 'security.errorHostLimit' : validateSecurityAuditTarget(currentTargetRef);
     if (validationErr) {
       toast.error(targetErrorText(validationErr));
       return;
@@ -391,7 +396,8 @@ export function SecurityAudit({
       }
       setPendingHostKeys(null);
       setPendingTargetHostIds([]);
-      await executeAuditNow();
+      setPendingRun(null);
+      await pendingRun?.();
     } catch (err) {
       toast.error(String(err));
     } finally {
@@ -403,7 +409,8 @@ export function SecurityAudit({
     if (trustBusy) return;
     setPendingHostKeys(null);
     setPendingTargetHostIds([]);
-    await executeAuditNow();
+    setPendingRun(null);
+    await pendingRun?.();
   };
 
   const handleExportHtml = async (reportId: number) => {
@@ -515,7 +522,7 @@ export function SecurityAudit({
                     return;
                   }
                 }
-                const errKey = validateSecurityAuditTarget(currentTargetRef);
+                const errKey = releaseScopeTooLarge ? 'security.errorHostLimit' : validateSecurityAuditTarget(currentTargetRef);
                 if (errKey) {
                   toast.error(targetErrorText(errKey));
                   return;
@@ -546,7 +553,7 @@ export function SecurityAudit({
             <div className="schedule-segmented" role="tablist">
               {(
                 [
-                  { key: 'all', label: `${t('security.scopeAll')} (${Math.min(hosts.length, MAX_SECURITY_AUDIT_HOSTS)})` },
+                  { key: 'all', label: `${t('security.scopeAll')} (${auditMode === 'release' ? hosts.length : Math.min(hosts.length, MAX_SECURITY_AUDIT_HOSTS)})` },
                   { key: 'groups', label: t('security.scopeGroups') },
                   { key: 'hosts', label: t('security.scopeHosts') },
                 ] as const

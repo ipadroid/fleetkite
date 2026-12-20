@@ -1483,9 +1483,10 @@ const securityApi = {
     if (playbookId > 0 && releaseId > 0) {
       throw new Error('playbook_id and release_id are mutually exclusive');
     }
-    if (releaseId > 0) {
-      if (!app?.RunSecurityAuditWithOptions) throw new Error('Security audit requires the current desktop backend');
-      return await app.RunSecurityAuditWithOptions(scope, groupIds, hostIds, 0, releaseId);
+    if (releaseId !== 0) {
+      if (!Number.isSafeInteger(releaseId) || releaseId < 1) throw new Error('Invalid audit release ID');
+      if (typeof app?.RunSecurityAuditRelease !== 'function') throw new Error('Published audit requires the current desktop backend');
+      return await app.RunSecurityAuditRelease(scope, groupIds, hostIds, releaseId);
     }
     if (playbookId > 0) {
       if (!app?.RunSecurityAuditWithOptions) throw new Error('Security audit requires the current desktop backend');

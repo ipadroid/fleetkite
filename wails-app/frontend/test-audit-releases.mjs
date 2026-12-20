@@ -255,6 +255,10 @@ function planSource(pluginIds) {
       calls.push(['PreviewAuditMigration', projectID, english]);
       return { source: 'plays: []', mapped: 3, pending: 1 };
     },
+    RunSecurityAuditRelease: async (...args) => {
+      calls.push(['RunSecurityAuditRelease', ...args]);
+      return {};
+    },
     RunSecurityAuditWithOptions: async (...args) => {
       calls.push(['RunSecurityAuditWithOptions', ...args]);
       return { id: 1 };
@@ -291,10 +295,10 @@ function planSource(pluginIds) {
   assert.deepEqual(preview, { source: 'plays: []', mapped: 3, pending: 1 });
   assert.deepEqual(calls, [['PreviewAuditMigration', 11, true]]);
 
-  // Manual runs pass release_id through RunSecurityAuditWithOptions with playbook_id cleared.
+  // Published runs require the dedicated four-argument Wails method.
   calls.length = 0;
   await api.security.runByTarget('hosts', [2], [5, 6], 0, 4);
-  assert.deepEqual(calls, [['RunSecurityAuditWithOptions', 'hosts', [2], [5, 6], 0, 4]]);
+  assert.deepEqual(calls, [['RunSecurityAuditRelease', 'hosts', [2], [5, 6], 4]]);
 
   calls.length = 0;
   await api.security.runByTarget('all', [], [], 9);
@@ -308,6 +312,9 @@ function planSource(pluginIds) {
   assert.equal(calls.length, 0, 'conflicting playbook/release must not invoke backend');
 
   calls.length = 0;
+  delete fakeApp.RunSecurityAuditRelease;
+  await assert.rejects(() => api.security.runByTarget('all', [], [], 0, 4), /requires the current desktop backend/);
+  assert.equal(calls.length, 0, 'an older options method would ignore the release ID');
   delete fakeApp.RunSecurityAuditWithOptions;
   await api.security.runByTarget('groups', [3], [], 0, 0);
   assert.deepEqual(calls, [['RunSecurityAuditByTarget', 'groups', [3], []]]);

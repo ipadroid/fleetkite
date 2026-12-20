@@ -251,7 +251,7 @@ export function AuditPlanDialog({ hosts, onClose, onReport, onReleasesChanged }:
   }
 
   function saveMigrationDraft() {
-    if (busy || !migrationPreview) return;
+    if (busy || dirty || !migrationPreview?.source.trim()) return;
     const preview = migrationPreview;
     const project = legacyProjects.find(item => item.id === legacyProjectId);
     setMigrationConfirm(false);
@@ -334,7 +334,7 @@ export function AuditPlanDialog({ hosts, onClose, onReport, onReleasesChanged }:
             <h3>{en ? 'Published fixed versions' : '已发布固定版本'}</h3>
             <p>{en
               ? 'Each published version keeps its own YAML and plugin pins. Open a published version as a rollback copy; saving it creates a new draft and keeps its pins.'
-              : '每个已发布版本保留自己的 YAML 与插件版本锁。可打开已发布版本作为回退副本，保存时创建新草稿并保持其 pins。'}</p>
+              : '每个已发布版本保留自己的 YAML 与插件版本锁。可打开已发布版本作为回退副本，保存时创建新草稿并保留原插件版本锁。'}</p>
           </div>
           <button type="button" className="btn btn-secondary btn-sm" disabled={locked || releasesBusy}
             onClick={() => void refreshReleases()}>
@@ -421,8 +421,9 @@ export function AuditPlanDialog({ hosts, onClose, onReport, onReleasesChanged }:
             <pre className="audit-workbench-migration-source" tabIndex={0} aria-label={en ? 'Migration preview source (read-only)' : '迁移预览内容（只读）'}>
               {migrationPreview.source}
             </pre>
+            {dirty && <p className="form-hint">{en ? 'Save or discard your edits before importing this preview.' : '请先保存或放弃当前修改，再另存迁移草稿。'}</p>}
             <div className="audit-workbench-line">
-              <button type="button" className="btn btn-secondary" disabled={locked || !migrationPreview.source.trim()}
+              <button type="button" className="btn btn-secondary" disabled={locked || dirty || !migrationPreview.source.trim()}
                 onClick={() => setMigrationConfirm(true)}>
                 {en ? 'Save as new draft only…' : '仅另存为新草稿…'}
               </button>
@@ -437,7 +438,7 @@ export function AuditPlanDialog({ hosts, onClose, onReport, onReleasesChanged }:
             <strong id="audit-migration-confirm-title">{en ? 'Confirm saving only as a new draft' : '确认仅另存新草稿'}</strong>
             <p>{en
               ? `This action only saves the migration preview as a new audit plan draft (mapped ${migrationPreview.mapped}, pending ${migrationPreview.pending}). It does not run any commands, does not switch or run the plan, and does not modify or overwrite the legacy project${legacyProjects.find(item => item.id === legacyProjectId) ? ` "${legacyProjects.find(item => item.id === legacyProjectId)!.name}"` : ''} or any old object.`
-              : `此操作仅将迁移预览另存为新的体检方案草稿（已映射 ${migrationPreview.mapped} 项，待处理 ${migrationPreview.pending} 项）。不会运行任何命令，不会切换或运行方案，也不会修改或覆盖原传统项目${legacyProjects.find(item => item.id === legacyProjectId) ? `「${legacyProjects.find(item => item.id === legacyProjectId)!.name}」` : ''}或任何旧对象。`}</p>
+              : `此操作仅将迁移预览另存为新的体检方案草稿（已映射 ${migrationPreview.mapped} 项，待处理 ${migrationPreview.pending} 项）。不会运行任何命令，不会切换或运行方案，也不会修改或覆盖原传统项目${legacyProjects.find(item => item.id === legacyProjectId) ? `「${legacyProjects.find(item => item.id === legacyProjectId)!.name}」` : ''}。`}</p>
             <div className="audit-workbench-confirm-actions">
               <button className="btn btn-secondary" disabled={busy} onClick={() => setMigrationConfirm(false)}>{t('common.cancel')}</button>
               <button className="btn btn-primary" disabled={busy} onClick={() => void saveMigrationDraft()}>
