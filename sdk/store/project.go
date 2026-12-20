@@ -339,3 +339,244 @@ func (s *Store) UpdateProjectIfCurrent(id int64, project *Project, baseConfig st
 
 // Legacy play/task rows are never part of a restricted plan.
 const ordinaryPlaybookOwner = `EXISTS (SELECT 1 FROM projects WHERE id=playbook_id AND audit_protocol=0)`
+
+// duplicateProjectCandidateName 根据来源项目名和语言选项生成递增副本名称。
+func duplicateProjectCandidateName(base string, english bool, seq int) string {
+	name := strings.TrimSpace(base)
+	if name == "" {
+		name = "Project"
+	}
+	suffix := " 副本"
+	if english {
+		suffix = " Copy"
+	}
+	if seq <= 1 {
+		return name + suffix
+	}
+	return fmt.Sprintf("%s%s %d", name, suffix, seq)
+}
+
+// DuplicateProject 在单个事务内复制普通项目的配置、引用以及关联的旧版 plays/tasks 记录。
+// 仅允许复制 audit_protocol=0 的普通项目，排除 audit_plan、定时任务、触发器和执行历史。
+// bundleDir 仅在来源项目为 bundle 项目时非空且必须通过 validBundleDirectory 校验。
+// attach（可选）在取得新项目 ID 后、事务提交前执行（例如将临时私有目录重命名为最终目录）；
+// 若 attach 返回 rollback 函数，则当事务提交失败时会调用该 rollback 函数以清理文件系统残留。
+func (s *Store) DuplicateProject(sourceID int64, english bool, bundleDir string, attach func(newID int64) (func(), error)) (int64, error) {
+	if bundleDir != "" && !validBundleDirectory(bundleDir) {
+		return 0, fmt.Errorf("invalid project bundle directory")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	committed := false
+	var rollbackFS func()
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+			if rollbackFS != nil {
+				rollbackFS()
+			}
+		}
+	}()
+
+	var srcName, srcConfigSealed, srcBundle string
+	var srcInventoryID int64
+	err = tx.QueryRow(
+		`SELECT p.name, COALESCE(p.config, ''), COALESCE(p.inventory_id, 0), COALESCE(b.directory, '')
+		 FROM projects p
+		 LEFT JOIN project_bundles b ON b.project_id = p.id
+		 WHERE p.id = ? AND p.audit_protocol = ?`,
+		sourceID, projectAuditProtocolNormal,
+	).Scan(&srcName, &srcConfigSealed, &srcInventoryID, &srcBundle)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrProjectNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if srcBundle != "" {
+		if bundleDir == "" {
+			return 0, fmt.Errorf("bundle directory copy is required for bundle project")
+		}
+	} else if bundleDir != "" {
+		return 0, fmt.Errorf("unexpected bundle directory for non-bundle project")
+	}
+
+	srcConfig, err := s.open(srcConfigSealed)
+	if err != nil {
+		return 0, err
+	}
+	newConfigSealed, err := s.seal(srcConfig)
+	if err != nil {
+		return 0, err
+	}
+
+	var newID int64
+	for seq := 1; ; seq++ {
+		candidate := duplicateProjectCandidateName(srcName, english, seq)
+		result, err := tx.Exec(
+			`INSERT INTO projects (name, config, inventory_id, audit_protocol) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(name) DO NOTHING`,
+			candidate, newConfigSealed, srcInventoryID, projectAuditProtocolNormal,
+		)
+		if err != nil {
+			return 0, err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if inserted == 0 {
+			continue
+		}
+		newID, err = result.LastInsertId()
+		if err != nil {
+			return 0, err
+		}
+		break
+	}
+
+	if bundleDir != "" {
+		if _, err := tx.Exec(`INSERT INTO project_bundles (project_id, directory) VALUES (?, ?)`, newID, bundleDir); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := s.copyPlaysAndTasksTx(tx, sourceID, newID); err != nil {
+		return 0, err
+	}
+
+	if attach != nil {
+		rollbackFS, err = attach(newID)
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	committed = true
+	return newID, nil
+}
+
+// copyPlaysAndTasksTx 在同一事务内复制普通项目关联的旧版 plays 和 tasks 记录，并重映射 play_id。
+func (s *Store) copyPlaysAndTasksTx(tx *sql.Tx, sourceID, targetID int64) error {
+	playRows, err := tx.Query(
+		`SELECT id, name, hosts, COALESCE(vars, ''), sort_order
+		 FROM plays WHERE playbook_id = ? ORDER BY sort_order, id`,
+		sourceID,
+	)
+	if err != nil {
+		return err
+	}
+	type playRow struct {
+		oldID int64
+		name  string
+		hosts string
+		vars  string
+		order int
+	}
+	var plays []playRow
+	for playRows.Next() {
+		var p playRow
+		if err := playRows.Scan(&p.oldID, &p.name, &p.hosts, &p.vars, &p.order); err != nil {
+			playRows.Close()
+			return err
+		}
+		plays = append(plays, p)
+	}
+	if err := playRows.Err(); err != nil {
+		playRows.Close()
+		return err
+	}
+	playRows.Close()
+
+	playIDMap := make(map[int64]int64, len(plays))
+	for _, p := range plays {
+		plainVars, err := s.open(p.vars)
+		if err != nil {
+			return err
+		}
+		sealedVars, err := s.seal(plainVars)
+		if err != nil {
+			return err
+		}
+		res, err := tx.Exec(
+			`INSERT INTO plays (playbook_id, name, hosts, vars, sort_order) VALUES (?, ?, ?, ?, ?)`,
+			targetID, p.name, p.hosts, sealedVars, p.order,
+		)
+		if err != nil {
+			return err
+		}
+		newPlayID, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		playIDMap[p.oldID] = newPlayID
+	}
+
+	taskRows, err := tx.Query(
+		`SELECT play_id, name, action_type, COALESCE(action_args, ''), when_cond, tags, loop_text, retries, delay, ignore_errors, sort_order
+		 FROM tasks WHERE playbook_id = ? ORDER BY sort_order, id`,
+		sourceID,
+	)
+	if err != nil {
+		return err
+	}
+	type taskRow struct {
+		playID       sql.NullInt64
+		name         string
+		actionType   string
+		actionArgs   string
+		when         string
+		tags         string
+		loop         string
+		retries      int
+		delay        int
+		ignoreErrors bool
+		order        int
+	}
+	var tasks []taskRow
+	for taskRows.Next() {
+		var t taskRow
+		if err := taskRows.Scan(&t.playID, &t.name, &t.actionType, &t.actionArgs, &t.when, &t.tags, &t.loop, &t.retries, &t.delay, &t.ignoreErrors, &t.order); err != nil {
+			taskRows.Close()
+			return err
+		}
+		tasks = append(tasks, t)
+	}
+	if err := taskRows.Err(); err != nil {
+		taskRows.Close()
+		return err
+	}
+	taskRows.Close()
+
+	for _, t := range tasks {
+		plainArgs, err := s.open(t.actionArgs)
+		if err != nil {
+			return err
+		}
+		sealedArgs, err := s.seal(plainArgs)
+		if err != nil {
+			return err
+		}
+		var newPlayID interface{}
+		if t.playID.Valid {
+			mapped, ok := playIDMap[t.playID.Int64]
+			if ok {
+				newPlayID = mapped
+			}
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO tasks (playbook_id, play_id, name, action_type, action_args, when_cond, tags, loop_text, retries, delay, ignore_errors, sort_order)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			targetID, newPlayID, t.name, t.actionType, sealedArgs, t.when, t.tags, t.loop, t.retries, t.delay, t.ignoreErrors, t.order,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
