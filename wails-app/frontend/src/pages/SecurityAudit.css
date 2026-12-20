@@ -152,6 +152,10 @@
   margin-top: 2px;
 }
 
+.security-score-number.unavailable {
+  color: var(--text-muted, #64748b);
+}
+
 .security-summary-card {
   padding: 18px 20px;
   display: flex;
@@ -330,6 +334,14 @@
 
 .security-finding-card.sev-pass {
   border-left: 4px solid #16a34a;
+}
+
+.security-finding-card.sev-incomplete {
+  border-left: 4px solid #d97706;
+}
+
+.security-finding-card.sev-disabled {
+  border-left: 4px solid #94a3b8;
 }
 
 .security-finding-head {

@@ -1,10 +1,12 @@
 export type SecuritySeverity = 'high' | 'medium' | 'low' | 'info' | 'pass';
 export type SecurityGrade = 'excellent' | 'good' | 'warning' | 'critical' | 'unreachable';
+export type SecurityFindingStatus = 'checked' | 'incomplete' | 'disabled';
 export type SecurityAuditScope = 'all' | 'groups' | 'hosts';
 export type SecurityFindingFilter = 'all' | 'risks' | 'high' | 'medium';
 
 export const MAX_SECURITY_AUDIT_HOSTS = 32;
 export const MAX_ALLOWED_PORTS = 128;
+export const NO_SCORE_PLACEHOLDER = '—';
 
 export const BUILTIN_AUDIT_CHECKS = [
   'ssh_config',
@@ -51,6 +53,7 @@ export interface SecurityAuditTargetRef {
 }
 
 export interface SecurityFinding {
+  status?: SecurityFindingStatus;
   id: string;
   category: string;
   severity: SecuritySeverity;
@@ -63,6 +66,9 @@ export interface SecurityFinding {
 }
 
 export interface SecurityHostReport {
+  score_unavailable?: boolean;
+  completed_checks?: number;
+  applicable_checks?: number;
   host_id: number;
   name: string;
   ip: string;
@@ -83,6 +89,8 @@ export interface SecurityHostReport {
 }
 
 export interface SecurityAuditReport {
+  score_unavailable?: boolean;
+  scored_hosts?: number;
   id: number;
   trigger_source: string;
   source_type?: string;
@@ -109,6 +117,8 @@ export interface SecurityAuditReport {
 }
 
 export interface SecurityAuditReportSummary {
+  score_unavailable?: boolean;
+  scored_hosts?: number;
   id: number;
   trigger_source: string;
   source_type?: string;
@@ -165,18 +175,137 @@ export function getScoreGrade(score: number, status: string = 'scanned'): Securi
   return 'critical';
 }
 
+export function getFindingStatus(finding: Pick<SecurityFinding, 'status'>): SecurityFindingStatus {
+  if (finding.status === 'incomplete' || finding.status === 'disabled') return finding.status;
+  return 'checked';
+}
+
 export function filterFindings(findings: SecurityFinding[], filter: SecurityFindingFilter): SecurityFinding[] {
   const sorted = sortFindingsBySeverity(findings);
+  const judged = (f: SecurityFinding) => getFindingStatus(f) === 'checked';
   switch (filter) {
     case 'risks':
-      return sorted.filter((f) => f.severity === 'high' || f.severity === 'medium' || f.severity === 'low');
+      return sorted.filter(
+        (f) => judged(f) && (f.severity === 'high' || f.severity === 'medium' || f.severity === 'low'),
+      );
     case 'high':
-      return sorted.filter((f) => f.severity === 'high');
+      return sorted.filter((f) => judged(f) && f.severity === 'high');
     case 'medium':
-      return sorted.filter((f) => f.severity === 'medium');
+      return sorted.filter((f) => judged(f) && f.severity === 'medium');
     default:
       return sorted;
   }
+}
+
+export interface HostCoverageSummary {
+  state: 'unknown' | 'complete' | 'incomplete' | 'no_applicable';
+  known: boolean;
+  completed: number;
+  applicable: number;
+}
+
+function nonNegativeCount(value?: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+export function getHostCoverage(
+  host: Pick<SecurityHostReport, 'score_unavailable' | 'completed_checks' | 'applicable_checks'>,
+): HostCoverageSummary {
+  const hasCoverageSignal =
+    host.score_unavailable !== undefined ||
+    host.completed_checks !== undefined ||
+    host.applicable_checks !== undefined;
+  if (!hasCoverageSignal) {
+    return { state: 'unknown', known: false, completed: 0, applicable: 0 };
+  }
+  const applicable = nonNegativeCount(host.applicable_checks);
+  if (applicable === 0) {
+    return { state: 'no_applicable', known: true, completed: 0, applicable: 0 };
+  }
+  const completed = Math.min(nonNegativeCount(host.completed_checks), applicable);
+  return {
+    state: completed < applicable ? 'incomplete' : 'complete',
+    known: true,
+    completed,
+    applicable,
+  };
+}
+
+export function isHostScoreUnavailable(host: Pick<SecurityHostReport, 'score_unavailable'>): boolean {
+  return host.score_unavailable === true;
+}
+
+export function getHostScoreText(
+  host: Pick<SecurityHostReport, 'status' | 'score' | 'score_unavailable'>,
+): string | null {
+  if (host.status !== 'scanned') return null;
+  return isHostScoreUnavailable(host) ? NO_SCORE_PLACEHOLDER : String(host.score);
+}
+
+export function isReportScoreUnavailable(
+  report: Pick<SecurityAuditReport, 'score_unavailable'>,
+): boolean {
+  return report.score_unavailable === true;
+}
+
+export function getScoredHosts(
+  report: Pick<
+    SecurityAuditReport,
+    'scored_hosts' | 'scanned_hosts' | 'total_hosts' | 'score_unavailable'
+  >,
+): number {
+  if (typeof report.scored_hosts === 'number' && Number.isFinite(report.scored_hosts)) {
+    return nonNegativeCount(report.scored_hosts);
+  }
+  if (isReportScoreUnavailable(report)) return 0;
+  if (typeof report.scanned_hosts === 'number' && Number.isFinite(report.scanned_hosts)) {
+    return nonNegativeCount(report.scanned_hosts);
+  }
+  return nonNegativeCount(report.total_hosts);
+}
+
+export function formatReportScore(
+  report: Pick<SecurityAuditReport, 'average_score' | 'score_unavailable'>,
+): string {
+  return isReportScoreUnavailable(report) ? NO_SCORE_PLACEHOLDER : String(report.average_score);
+}
+
+export function getReportGrade(
+  report: Pick<SecurityAuditReport, 'average_score' | 'scanned_hosts' | 'score_unavailable'>,
+): SecurityGrade | null {
+  if (isReportScoreUnavailable(report)) return null;
+  if (report.scanned_hosts === 0) return 'unreachable';
+  return getScoreGrade(report.average_score, 'scanned');
+}
+
+export interface SecurityAuditCompletionToast {
+  key: 'security.scanCompletedToast' | 'security.scanCompletedNoScoreToast';
+  params: Record<string, number>;
+}
+
+export function getSecurityAuditCompletionToast(
+  report: Pick<
+    SecurityAuditReport,
+    'average_score' | 'score_unavailable' | 'scored_hosts' | 'scanned_hosts' | 'total_hosts'
+  >,
+): SecurityAuditCompletionToast {
+  const scanned = nonNegativeCount(report.scanned_hosts);
+  const total = nonNegativeCount(report.total_hosts);
+  if (isReportScoreUnavailable(report)) {
+    return {
+      key: 'security.scanCompletedNoScoreToast',
+      params: { scanned, total },
+    };
+  }
+  return {
+    key: 'security.scanCompletedToast',
+    params: {
+      score: report.average_score,
+      scanned,
+      total,
+      scored: getScoredHosts(report),
+    },
+  };
 }
 
 export function normalizePositiveIds(ids?: number[]): number[] {

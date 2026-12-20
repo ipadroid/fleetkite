@@ -4,6 +4,10 @@ import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useToast } from '../components/common/Toast';
 import { AuditPolicyModal } from '../components/SecurityAudit/AuditPolicyModal';
 import { AuditScriptModal } from '../components/SecurityAudit/AuditScriptModal';
+import {
+  SecurityAuditHistoryTable,
+  SecurityAuditReportView,
+} from '../components/SecurityAudit/SecurityAuditReportView';
 import { useI18n } from '../i18n';
 import {
   api,
@@ -16,10 +20,9 @@ import {
   type SecurityAuditReportSummary,
   type SecurityAuditScope,
   type SecurityAuditTargetRef,
-  type SecurityHostReport,
 } from '../services/api';
 import {
-  filterFindings,
+  getSecurityAuditCompletionToast,
   MAX_SECURITY_AUDIT_HOSTS,
   normalizePositiveIds,
   type SecurityFindingFilter,
@@ -204,7 +207,8 @@ export function SecurityAudit({
       setActiveTab('report');
       const list = await api.security.listReports(50);
       setReports(list);
-      toast.success(t('security.scanCompletedToast', { score: rep.average_score }));
+      const completedMessage = getSecurityAuditCompletionToast(rep);
+      toast.success(t(completedMessage.key, completedMessage.params));
     } catch (err) {
       toast.error(String(err));
     } finally {
@@ -355,53 +359,6 @@ export function SecurityAudit({
       setDeleteReportError(String(err));
     } finally {
       setDeletingReport(false);
-    }
-  };
-
-  const selectedHost: SecurityHostReport | null = useMemo(() => {
-    if (!currentReport?.hosts?.length) return null;
-    return currentReport.hosts.find((h) => h.host_id === selectedHostId) ?? currentReport.hosts[0];
-  }, [currentReport, selectedHostId]);
-
-  const visibleFindings = useMemo(() => {
-    if (!selectedHost?.findings) return [];
-    return filterFindings(selectedHost.findings, findingFilter);
-  }, [selectedHost, findingFilter]);
-
-  const scoreRingColor = (score: number) => {
-    if (score >= 90) return '#16a34a';
-    if (score >= 75) return '#2563eb';
-    if (score >= 50) return '#d97706';
-    return '#dc2626';
-  };
-
-  const renderSeverityBadge = (sev: string) => {
-    switch (sev) {
-      case 'high':
-        return <span className="badge badge-danger">{t('security.sev.high')}</span>;
-      case 'medium':
-        return <span className="badge badge-warning">{t('security.sev.medium')}</span>;
-      case 'low':
-        return <span className="badge badge-info">{t('security.sev.low')}</span>;
-      case 'pass':
-        return <span className="badge badge-success">{t('security.sev.pass')}</span>;
-      default:
-        return <span className="badge badge-secondary">{t('security.sev.info')}</span>;
-    }
-  };
-
-  const renderGradeBadge = (grade: string) => {
-    switch (grade) {
-      case 'excellent':
-        return <span className="badge badge-success">{t('security.grade.excellent')}</span>;
-      case 'good':
-        return <span className="badge badge-info">{t('security.grade.good')}</span>;
-      case 'warning':
-        return <span className="badge badge-warning">{t('security.grade.warning')}</span>;
-      case 'critical':
-        return <span className="badge badge-danger">{t('security.grade.critical')}</span>;
-      default:
-        return <span className="badge badge-secondary">{t('security.grade.unreachable')}</span>;
     }
   };
 
@@ -683,108 +640,15 @@ export function SecurityAudit({
             <div className="spinner" />
           </div>
         ) : activeTab === 'history' ? (
-          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-            {reports.length === 0 ? (
-              <div className="empty-state" style={{ padding: '56px 20px' }}>
-                <div className="empty-icon">🛡️</div>
-                <div className="empty-title">{t('security.emptyHistory')}</div>
-                <div className="empty-description">{t('security.emptyHistoryDesc')}</div>
-              </div>
-            ) : (
-              <div className="table-container" style={{ margin: 0, border: 'none', borderRadius: 0 }}>
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th style={{ paddingLeft: '20px' }}>{t('security.colTime')}</th>
-                      <th>{t('security.colSource')}</th>
-                      <th>{t('security.colTarget')}</th>
-                      <th>{t('security.colScore')}</th>
-                      <th>{t('security.colRisks')}</th>
-                      <th style={{ textAlign: 'right', paddingRight: '20px' }}>{t('schedules.colActions')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {reports.map((item) => (
-                      <tr key={item.id}>
-                        <td style={{ paddingLeft: '20px', fontSize: '12.5px', color: '#334155' }}>
-                          <div>{new Date(item.started_at).toLocaleString()}</div>
-                          <div style={{ fontSize: '11.5px', color: '#64748b' }}>#{item.id} · {item.duration_ms} ms</div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                            {item.trigger_source === 'schedule' ? (
-                              <span className="badge badge-info">
-                                {t('security.sourceSchedule')}{item.scheduled_task_name ? ` · ${item.scheduled_task_name}` : ''}
-                              </span>
-                            ) : (
-                              <span className="badge badge-secondary">{t('security.sourceManual')}</span>
-                            )}
-                            {item.source_type === 'playbook' ? (
-                              <span className="badge badge-warning">
-                                {t('security.sourcePlaybookBadge')}
-                                {item.playbook_name ? ` · ${item.playbook_name}` : ''}
-                              </span>
-                            ) : (
-                              <span className="badge badge-secondary">{t('security.sourceBuiltinBadge')}</span>
-                            )}
-                          </div>
-                        </td>
-                        <td style={{ fontSize: '12.5px', color: '#334155' }}>
-                          <div>{item.target_summary}</div>
-                          <div style={{ fontSize: '11.5px', color: '#64748b' }}>
-                            {t('security.hostCoverage', { scanned: item.scanned_hosts, total: item.total_hosts })}
-                          </div>
-                        </td>
-                        <td>
-                          <strong style={{ color: scoreRingColor(item.average_score), fontSize: '15px' }}>
-                            {item.average_score}
-                          </strong>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                            {item.high_count > 0 && <span className="badge badge-danger">{t('security.sev.high')} {item.high_count}</span>}
-                            {item.medium_count > 0 && <span className="badge badge-warning">{t('security.sev.medium')} {item.medium_count}</span>}
-                            {item.low_count > 0 && <span className="badge badge-info">{t('security.sev.low')} {item.low_count}</span>}
-                            {item.high_count === 0 && item.medium_count === 0 && item.low_count === 0 && (
-                              <span className="badge badge-success">{t('security.sev.pass')}</span>
-                            )}
-                          </div>
-                        </td>
-                        <td style={{ textAlign: 'right', paddingRight: '20px' }}>
-                          <div style={{ display: 'inline-flex', gap: '6px' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => void handleOpenReportFromHistory(item)}
-                            >
-                              {t('security.viewReport')}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => void handleExportHtml(item.id)}
-                            >
-                              HTML
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm"
-                              onClick={() => {
-                                setDeleteReportError('');
-                                setReportToDelete(item);
-                              }}
-                            >
-                              {t('common.delete')}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          <SecurityAuditHistoryTable
+            reports={reports}
+            onOpenReport={(item) => void handleOpenReportFromHistory(item)}
+            onExportHtml={(id) => void handleExportHtml(id)}
+            onDeleteReport={(item) => {
+              setDeleteReportError('');
+              setReportToDelete(item);
+            }}
+          />
         ) : !currentReport ? (
           <div className="card empty-state" style={{ padding: '64px 20px' }}>
             <div className="empty-icon">🛡️</div>
@@ -792,272 +656,20 @@ export function SecurityAudit({
             <div className="empty-description">{t('security.emptyReportDesc')}</div>
           </div>
         ) : (
-          <>
-            {/* 报告总览区 */}
-            <div className="security-overview-grid">
-              <div className="card security-score-card">
-                <div className="security-score-ring-wrap">
-                  <svg width="124" height="124" viewBox="0 0 124 124">
-                    <circle cx="62" cy="62" r="52" fill="none" stroke="#e2e8f0" strokeWidth="10" />
-                    <circle
-                      cx="62"
-                      cy="62"
-                      r="52"
-                      fill="none"
-                      stroke={scoreRingColor(currentReport.average_score)}
-                      strokeWidth="10"
-                      strokeLinecap="round"
-                      strokeDasharray={`${(Math.max(0, Math.min(100, currentReport.average_score)) / 100) * 326.7} 326.7`}
-                      transform="rotate(-90 62 62)"
-                    />
-                  </svg>
-                  <div className="security-score-ring-text">
-                    <span className="security-score-number">{currentReport.average_score}</span>
-                    <span className="security-score-unit">/ 100</span>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
-                  <strong>{t('security.avgHealthScore')}</strong>
-                  {renderGradeBadge(
-                    currentReport.scanned_hosts === 0
-                      ? 'unreachable'
-                      : currentReport.average_score >= 90
-                        ? 'excellent'
-                        : currentReport.average_score >= 75
-                          ? 'good'
-                          : currentReport.average_score >= 50
-                            ? 'warning'
-                            : 'critical',
-                  )}
-                </div>
-                <div style={{ fontSize: '12px', color: '#64748b' }}>
-                  #{currentReport.id} · {currentReport.target_summary} · {currentReport.duration_ms} ms
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'center' }}>
-                  {currentReport.source_type === 'playbook' ? (
-                    <span className="badge badge-warning">
-                      {t('security.sourcePlaybookBadge')}
-                      {currentReport.playbook_name
-                        ? ` · ${currentReport.playbook_name}`
-                        : currentReport.playbook_id
-                          ? ` #${currentReport.playbook_id}`
-                          : ''}
-                    </span>
-                  ) : (
-                    <span className="badge badge-secondary">{t('security.sourceBuiltinBadge')}</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="card security-summary-card">
-                <div className="security-stat-cards">
-                  <div className="security-stat-box high">
-                    <div className="security-stat-count" style={{ color: '#dc2626' }}>{currentReport.high_count}</div>
-                    <div className="security-stat-label">{t('security.sev.high')}</div>
-                  </div>
-                  <div className="security-stat-box medium">
-                    <div className="security-stat-count" style={{ color: '#d97706' }}>{currentReport.medium_count}</div>
-                    <div className="security-stat-label">{t('security.sev.medium')}</div>
-                  </div>
-                  <div className="security-stat-box low">
-                    <div className="security-stat-count" style={{ color: '#2563eb' }}>{currentReport.low_count}</div>
-                    <div className="security-stat-label">{t('security.sev.low')}</div>
-                  </div>
-                  <div className="security-stat-box pass">
-                    <div className="security-stat-count" style={{ color: '#16a34a' }}>{currentReport.pass_count}</div>
-                    <div className="security-stat-label">{t('security.sev.pass')}</div>
-                  </div>
-                </div>
-
-                <div style={{ fontSize: '12.5px', color: '#475569' }}>
-                  {t('security.hostCoverage', {
-                    scanned: currentReport.scanned_hosts,
-                    total: currentReport.total_hosts,
-                  })}
-                  {currentReport.unreachable_hosts > 0 &&
-                    ` · ${t('security.unreachableCount', { count: currentReport.unreachable_hosts })}`}
-                  {` · ${new Date(currentReport.started_at).toLocaleString()}`}
-                </div>
-
-                {currentReport.top_risks?.length > 0 && (
-                  <div>
-                    <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '6px', color: '#0f172a' }}>
-                      {t('security.topRisksTitle')}
-                    </div>
-                    <ul className="security-top-risks">
-                      {currentReport.top_risks.map((risk, idx) => (
-                        <li key={idx}>{risk}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* 主机列表与风险明细 */}
-            <div className="security-workspace-split">
-              <div className="card security-host-list">
-                <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#334155', padding: '2px 4px' }}>
-                  {t('security.hostsListTitle')} ({currentReport.hosts.length})
-                </div>
-                {currentReport.hosts.map((h) => {
-                  const isActive = selectedHost?.host_id === h.host_id;
-                  const dotClass =
-                    h.status !== 'scanned' || h.high_count > 0 ? 'high' : h.medium_count > 0 ? 'medium' : 'ok';
-                  return (
-                    <div
-                      key={h.host_id}
-                      role="button"
-                      tabIndex={0}
-                      className={`security-host-item ${isActive ? 'active' : ''}`}
-                      onClick={() => setSelectedHostId(h.host_id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setSelectedHostId(h.host_id);
-                        }
-                      }}
-                    >
-                      <div className="security-host-item-top">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                          <span className={`security-host-dot ${dotClass}`} />
-                          <strong style={{ fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {h.name || h.ip}
-                          </strong>
-                        </div>
-                        <span style={{ fontSize: '13px', fontWeight: 700, color: h.status === 'scanned' ? scoreRingColor(h.score) : '#dc2626' }}>
-                          {h.status === 'scanned' ? `${h.score}` : t('security.grade.unreachable')}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: '#64748b' }}>
-                        <span>{h.user ? `${h.user}@` : ''}{h.ip}:{h.port || 22}</span>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          style={{ padding: '2px 8px', fontSize: '11px' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenTerminal({ id: h.host_id, name: h.name || h.ip, ip: h.ip, port: h.port || 22, user: h.user });
-                          }}
-                        >
-                          {t('security.openTerminal')}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="card security-findings-panel">
-                {selectedHost && (
-                  <>
-                    <div className="security-host-detail-header">
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <h2 style={{ margin: 0, fontSize: '17px' }}>
-                            {selectedHost.name ? `${selectedHost.name} (${selectedHost.ip})` : selectedHost.ip}
-                          </h2>
-                          {renderGradeBadge(selectedHost.grade)}
-                        </div>
-                        <div style={{ fontSize: '12.5px', color: '#64748b', marginTop: '4px' }}>
-                          {selectedHost.user}@{selectedHost.ip}:{selectedHost.port || 22}
-                          {selectedHost.hostname ? ` · ${selectedHost.hostname}` : ''}
-                          {selectedHost.os ? ` · ${selectedHost.os}` : ''}
-                        </div>
-                      </div>
-
-                      <div className="schedule-segmented">
-                        {(
-                          [
-                            { key: 'all', label: t('security.filterAll') },
-                            { key: 'risks', label: t('security.filterRisks') },
-                            { key: 'high', label: t('security.sev.high') },
-                            { key: 'medium', label: t('security.sev.medium') },
-                          ] as const
-                        ).map((item) => (
-                          <button
-                            key={item.key}
-                            type="button"
-                            className={`schedule-segmented-btn ${findingFilter === item.key ? 'active' : ''}`}
-                            onClick={() => setFindingFilter(item.key)}
-                          >
-                            {item.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {selectedHost.error && (
-                      <div className="security-finding-card sev-high" style={{ background: '#fef2f2' }}>
-                        <strong>{t('security.hostErrorTitle')}</strong>
-                        <div style={{ fontSize: '13px', color: '#991b1b' }}>{selectedHost.error}</div>
-                      </div>
-                    )}
-
-                    {selectedHost.status === 'scanned' && visibleFindings.length === 0 && (
-                      <div className="empty-state" style={{ padding: '36px 16px' }}>
-                        <div className="empty-title">{t('security.noMatchingFindings')}</div>
-                      </div>
-                    )}
-
-                    {visibleFindings.map((finding) => {
-                      const evKey = `${selectedHost.host_id}:${finding.id}`;
-                      const evOpen = expandedEvidence[evKey] ?? (finding.severity === 'high' || finding.severity === 'medium');
-                      const busyKey = `${finding.remediation_template}:${selectedHost.host_id}`;
-                      return (
-                        <div key={finding.id} className={`security-finding-card sev-${finding.severity}`}>
-                          <div className="security-finding-head">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              {renderSeverityBadge(finding.severity)}
-                              <strong style={{ fontSize: '14px', color: '#0f172a' }}>
-                                {finding.title_key ? t(finding.title_key) : finding.title}
-                              </strong>
-                            </div>
-                            {finding.evidence && (
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                onClick={() => setExpandedEvidence((prev) => ({ ...prev, [evKey]: !evOpen }))}
-                              >
-                                {evOpen ? t('security.hideEvidence') : t('security.showEvidence')}
-                              </button>
-                            )}
-                          </div>
-
-                          <div style={{ fontSize: '13.5px', color: '#1e293b' }}>{finding.summary}</div>
-
-                          {finding.recommendation && (
-                            <div style={{ fontSize: '12.5px', color: '#475569' }}>
-                              <strong>{t('security.recommendationLabel')}：</strong>
-                              {finding.recommendation}
-                            </div>
-                          )}
-
-                          {evOpen && finding.evidence && (
-                            <pre className="security-finding-evidence">{finding.evidence}</pre>
-                          )}
-
-                          {finding.remediation_template && (
-                            <div className="security-remediation-row">
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                disabled={Boolean(creatingTemplate)}
-                                onClick={() => void handleCreateRemediation(finding.remediation_template!, selectedHost.host_id)}
-                              >
-                                {creatingTemplate === busyKey ? t('common.loading') : t('security.generateRemediationBtn')}
-                              </button>
-                              <span className="security-remediation-hint">{t('security.remediationDryRunHint')}</span>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </>
-                )}
-              </div>
-            </div>
-          </>
+          <SecurityAuditReportView
+            report={currentReport}
+            selectedHostId={selectedHostId}
+            findingFilter={findingFilter}
+            expandedEvidence={expandedEvidence}
+            creatingTemplate={creatingTemplate}
+            onSelectHost={setSelectedHostId}
+            onFindingFilterChange={setFindingFilter}
+            onSetEvidenceOpen={(key, open) =>
+              setExpandedEvidence((prev) => ({ ...prev, [key]: open }))
+            }
+            onCreateRemediation={(templateId, hostId) => void handleCreateRemediation(templateId, hostId)}
+            onOpenTerminal={onOpenTerminal}
+          />
         )}
 
         {/* 首次主机 SSH 公钥指纹信任确认弹窗 */}
