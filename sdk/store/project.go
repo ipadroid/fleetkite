@@ -224,3 +224,31 @@ func (s *Store) decodeProject(value *Project) error {
 	value.BundleDirectory, err = s.bundlePath(value.BundleDirectory)
 	return err
 }
+
+// UpdateProjectIfCurrent compares the original ciphertext in the UPDATE itself.
+// This also detects another store writing between the SDK check and pin commit.
+func (s *Store) UpdateProjectIfCurrent(id int64, project *Project, baseConfig string) (bool, error) {
+	var original string
+	err := s.db.QueryRow("SELECT config FROM projects WHERE id=?", id).Scan(&original)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	plain, err := s.open(original)
+	if err != nil || plain != baseConfig {
+		return false, err
+	}
+	sealed, err := s.seal(project.Config)
+	if err != nil {
+		return false, err
+	}
+	result, err := s.db.Exec(`UPDATE projects SET name=?,config=?,inventory_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND config=?`,
+		project.Name, sealed, project.InventoryID, id, original)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed == 1, err
+}

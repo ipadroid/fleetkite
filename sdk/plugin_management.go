@@ -246,7 +246,14 @@ func (a *FleetKite) UpdateProjectIfCurrent(id int64, project *Project, choices m
 	if current.Config != baseConfig {
 		return ErrProjectEditConflict
 	}
-	err = a.saveWithPluginPinsLocked(id, choices, func() error { return a.updateProjectLocked(id, project) })
+	err = a.saveWithPluginPinsLocked(id, choices, func() error {
+		next := &store.Project{Name: project.Name, Config: project.Config, InventoryID: project.InventoryID}
+		saved, err := a.store.UpdateProjectIfCurrent(id, next, baseConfig)
+		if err == nil && !saved {
+			return ErrProjectEditConflict
+		}
+		return err
+	})
 	if errors.Is(err, store.ErrProjectNotFound) {
 		return ErrProjectEditConflict
 	}

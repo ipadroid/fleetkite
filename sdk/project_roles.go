@@ -234,10 +234,7 @@ func (a *FleetKite) SaveProjectRoleIfCurrent(projectID int64, name string, files
 		}
 		return err
 	}
-	if current.TasksContent != base.TasksContent ||
-		current.VarsContent != base.VarsContent ||
-		current.HandlersContent != base.HandlersContent ||
-		current.TemplatesContent != base.TemplatesContent {
+	if *current != *base {
 		return ErrProjectEditConflict
 	}
 	return a.saveProjectRoleLocked(projectID, name, files)
