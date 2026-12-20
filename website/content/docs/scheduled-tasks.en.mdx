@@ -1,0 +1,156 @@
+---
+title: Scheduled Tasks & Notifications
+description: Configure standard 5-field Cron schedules, re-entrancy protection, execution audit links, desktop and IM notifications, and Linux crontab exports in the desktop app.
+---
+
+The desktop app includes a dedicated **Scheduled Tasks** center (in the left sidebar between Plugin Manager and Execution Audit). You can create multiple standard 5-field Cron schedules for both **playbooks** and **security audits**, and deliver result summaries through desktop notifications and reusable encrypted IM webhook channels.
+
+<Callout title="When schedules run">
+Scheduled tasks trigger in your **local time zone while the FleetKite desktop app is running**. They do not run when the app is closed or the machine is asleep. For 24×7 unattended execution, export the CLI bundle from your playbook and use the task's **Linux crontab** template on a server.
+</Callout>
+
+## Quick start
+
+Open **Scheduled Tasks** in the sidebar to access two tabs:
+
+- **Tasks**: view all scheduled tasks, toggle switches, Cron expressions, next run times, last run statuses, and notification settings. Search by task name, target, or Cron expression, and filter by **All**, **Enabled**, or **Paused**.
+- **Notification Channels**: manage reusable IM webhook channels (Feishu, DingTalk, WeCom, Telegram, Slack, Discord, and Custom Webhook) with credentials encrypted in your local workspace.
+
+![The Scheduled Tasks center (Chinese interface) showing the task list, switches, next run times, and actions](/screenshots/schedules.png)
+
+## Creating and managing tasks
+
+You can create a scheduled task from three places:
+
+- Click **+ New Scheduled Task** in **Scheduled Tasks → Tasks**.
+- In the **Playbook Workbench**, click the clock icon at the top-right of a project card (when no schedule exists yet), or open **More → Automation** to manage both linked schedules and local webhooks in place.
+- In **Security Audit**, schedule your selected target scope (all hosts, groups, or hosts) together with a published audit plan version.
+
+![The Create Scheduled Task modal (Chinese interface) showing target type, the visual Cron builder, misfire policy, and notification settings](/screenshots/schedule-create.png)
+
+### Task fields
+
+| Field | Description |
+| --- | --- |
+| **Task Name** | Identifies the schedule in the list and notification summaries. |
+| **Target Type** | **Playbook** (`playbook`) or **Security Audit** (`security_audit`). Locked to the current project when opened from Playbook **Automation**. |
+| **Project / Audit Scope** | Pick one playbook project, or choose all hosts / groups / hosts for a security audit (up to 32 target hosts). |
+| **Execution Mode / Audit Plan** | Playbook tasks choose **Run** or **Dry Run (Check)**. Security audit tasks choose built-in checks or a fixed **published audit plan version**. Editing a draft does not affect a task pinned to a published version; if the version is missing or the scope is invalid, submission is blocked rather than falling back. |
+| **Extra Vars** | Playbook tasks only. Optional YAML / JSON variables passed at runtime. |
+| **Schedule** | Standard 5-field Cron builder with live backend validation and a preview of the next 5 trigger times. |
+| **Misfire Policy** | Controls what happens if runs are missed while the app is closed or asleep. Defaults to **Skip missed runs (recommended)**. |
+| **Notify Policy** | Controls when desktop and IM notifications are sent. |
+| **Enable immediately** | Determines whether the task starts scheduling as soon as it is saved. |
+
+### Day-to-day actions
+
+- **Enable / Pause**: toggle the switch in the table. Paused tasks show **Paused** and do not schedule a next run.
+- **Run Now**: triggers one immediate execution through the same runner and notification pipeline **without disturbing the Cron `next_run` rhythm**. If the task already has a queued or running execution, Run Now returns an error instead of submitting a duplicate.
+- **Edit / Delete**: update schedules, parameters, or channels at any time. Deleting uses an in-app confirmation dialog and preserves past execution records.
+- **Jump from Playbook Workbench**: when a project card's clock icon is blue, clicking it opens **Scheduled Tasks**, clears active filters, and highlights every schedule linked to that project (including paused ones).
+
+## Cron builder and syntax
+
+The builder provides six visual modes and calls the backend preview API (debounced by 150 ms) to display a human-readable summary plus the **next 5 trigger times in your local time zone**:
+
+- **Every N min/hr**: quick chips for `1 / 5 / 10 / 15 / 30` minutes or `1 / 2 / 4 / 6 / 12` hours.
+- **Hourly**: choose the minute within each hour.
+- **Daily**: choose hour and minute (24-hour clock).
+- **Weekly**: pick one or more weekdays plus hour and minute.
+- **Monthly**: pick day 1–31 plus hour and minute.
+- **Custom Cron**: enter a raw 5-field Linux Cron expression.
+
+### Expression rules
+
+Format: **`minute(0-59) hour(0-23) day-of-month(1-31) month(1-12) day-of-week(0-7)`**, aligned with Linux `crontab`:
+
+- Supports `*`, step `*/n`, range `a-b`, range step `a-b/n`, and list `a,b,c`.
+- Both `0` and `7` represent Sunday.
+- When both **day-of-month** and **day-of-week** are non-wildcard, standard Vixie Cron **OR semantics** apply (triggers when either matches).
+- Single-value steps (such as `5/10`), 6-field second expressions, and `@reboot` macros are rejected.
+- Next-run search is capped at **5 years**; impossible dates such as `0 2 30 2 *` (February 30) fail validation in the preview.
+
+## Concurrency, re-entrancy, and misfires
+
+- **Shared execution queue**: scheduled playbook runs share the desktop execution queue with manual runs. If the queue is full when a task is due, the run is marked **Skipped** and retried in **10 seconds** when that retry falls before the next Cron trigger.
+- **Re-entrancy guard**: if the previous run of the same scheduled task is still `queued` or `running`, the due trigger is skipped and recorded in `last_error` (`skipped: previous run is still active`) so slow tasks do not pile up.
+- **Misfire policy (`misfire_policy`)**:
+  - `skip` (default): skips missed triggers after sleep or shutdown and advances to the next future trigger.
+  - `run_once`: runs once after the app restarts if a trigger was missed, then advances to the next future trigger.
+
+## Execution records and Linux crontab export
+
+### Linked audit history
+
+- Scheduled playbook runs record `trigger_source = "schedule"` along with the scheduled task ID and name.
+- The **Last Run** column displays statuses such as `Queued`, `Running`, `Success`, `Failed`, `Risk found`, `Stopped`, `Skipped`, and `Never run`.
+- Clicking a status badge with a recorded run opens the **Execution Audit** (for playbooks) or the **Security Audit report** (for security audits).
+
+### Exporting Linux crontab
+
+For playbook tasks (hidden for security audit tasks), click **Linux crontab** to generate a ready-to-copy command template:
+
+```bash
+0 2 * * * /usr/local/bin/fleetkite run --config /opt/fleetkite/<slug>/playbook.yml >> /var/log/fleetkite-<id>.log 2>&1
+```
+
+If check mode is enabled on the task, `--check` is appended automatically. Export the CLI bundle from the Playbook Workbench, unpack it on your server, and add the line via `crontab -e`.
+
+## Notifications and channel security
+
+### Desktop notifications
+
+With **Send desktop notification** enabled, matching completions emit an in-app toast event (`scheduled:notification`) and trigger an OS notification where supported:
+
+- **macOS**: uses `osascript` to display a native banner.
+- **Linux**: uses `notify-send` when installed (silently skipped if absent).
+- **Windows and others**: silently falls back to the in-app toast event.
+
+### Notification policies
+
+| Policy | Playbooks | Security audits |
+| --- | --- | --- |
+| **None** (`none`) | Never sends | Never sends |
+| **On failure** (`on_failure`, default) | Status is not `success` | Scan failure, unreachable hosts, or high-risk findings |
+| **On change or failure** (`on_change_or_failure`) | Status is not `success` or `changed > 0` | Scan failure, unreachable hosts, or medium-risk and higher findings |
+| **Always** (`always`) | Every completion | Every completion |
+
+### Supported IM webhook channels
+
+Add any of these seven channel types under **Notification Channels** and reuse them across multiple tasks:
+
+- **Feishu (`feishu`)**: webhook URL with optional HMAC-SHA256 signing secret.
+- **DingTalk (`dingtalk`)**: webhook URL with optional HMAC-SHA256 signing secret appended as query parameters.
+- **WeCom (`wecom`)**: markdown webhook URL.
+- **Telegram (`telegram`)**: Bot Token and Chat ID.
+- **Slack (`slack`)**: incoming webhook URL.
+- **Discord (`discord`)**: webhook URL.
+- **Custom Webhook (`custom`)**: structured JSON POST with optional custom HTTP headers (task, target, status, timestamps, count summary, and optional security audit summary).
+
+Click **Send Test** after saving to verify connectivity and signing settings.
+
+### Encryption and outbound boundaries
+
+- Webhook URLs, signing secrets, bot tokens, and custom headers are stored AEAD-encrypted in the local SQLite database; list views only show masked previews.
+- When editing an existing channel, **leave secret fields blank to keep their current values**; Feishu and DingTalk also support explicitly clearing the signing secret.
+- Only **`https://`** URLs are allowed (`http://` is permitted solely for `localhost`, `127.0.0.1`, and `::1` for local testing).
+- Requests time out after **10 seconds** and **do not follow HTTP redirects**, preventing credential leakage.
+- Payloads contain only the task name, target name, status, summary counts, and a truncated error summary (up to 500 characters) — **never raw task stdout or sensitive variables**.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Task did not run on time | Confirm the FleetKite desktop app is open, the machine was not asleep, the task switch is **Enabled**, and your local time zone matches **Next Run**. |
+| Last status shows **Skipped** | Check `last_error`: `previous run is still active` means the prior execution has not finished yet; queue-full skips retry in 10 seconds if before the next Cron tick. |
+| Invalid Cron expression | Verify standard 5-field syntax; remove 6-field seconds, `@reboot`, single-value steps (like `5/10`), or impossible dates (like Feb 30). |
+| Webhook test failed | Confirm `https://`, network reachability, no 3xx redirect (blocked by design), and accurate signing secret / system clock for Feishu or DingTalk. |
+| Scheduled security audit blocked | Ensure the target scope is non-empty and within 32 hosts; if pinned to a published plan version, verify that the version still exists and its approvals are valid. |
+| No native notification on Linux | Install `libnotify` / `notify-send`. In-app toasts still appear without it. |
+
+## Next steps
+
+- [The Desktop Workbench](/docs/desktop) — link schedules straight from the playbook card clock and **Automation**
+- [Security Audit](/docs/security-audit) — learn about published audit plan versions and recurring checks
+- [CLI commands](/docs/cli) — pair exported `crontab` lines with the standalone CLI for 24×7 runs
+- [Security practices](/docs/security) — review credential encryption and outbound boundaries
