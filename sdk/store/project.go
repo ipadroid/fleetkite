@@ -10,6 +10,16 @@ import (
 	"strings"
 )
 
+const (
+	projectAuditProtocolNormal    = 0
+	projectAuditProtocolAuditPlan = 1
+)
+
+const (
+	projectSelectColumns = `p.id, p.name, p.config, p.inventory_id, p.created_at, p.updated_at, COALESCE(b.directory, '')`
+	projectFromClause    = `FROM projects p LEFT JOIN project_bundles b ON b.project_id=p.id`
+)
+
 // Project represents a project in the database
 type Project struct {
 	ID              int64
@@ -24,24 +34,31 @@ type Project struct {
 // ErrProjectNotFound is returned when a project is not found
 var ErrProjectNotFound = errors.New("project not found")
 
-// CreateProject creates a new project
-func (s *Store) CreateProject(project *Project) (int64, error) {
-	encoded := *project
-	var sealErr error
-	encoded.Config, sealErr = s.seal(project.Config)
-	if sealErr != nil {
-		return 0, sealErr
+func (s *Store) createProject(project *Project, auditProtocol int) (int64, error) {
+	if project == nil {
+		return 0, errors.New("project is required")
 	}
-	project = &encoded
-
+	sealed, err := s.seal(project.Config)
+	if err != nil {
+		return 0, err
+	}
+	inventoryID := project.InventoryID
+	if auditProtocol != projectAuditProtocolNormal {
+		inventoryID = 0
+	}
 	result, err := s.db.Exec(
-		`INSERT INTO projects (name, config, inventory_id) VALUES (?, ?, ?)`,
-		project.Name, project.Config, project.InventoryID,
+		`INSERT INTO projects (name, config, inventory_id, audit_protocol) VALUES (?, ?, ?, ?)`,
+		project.Name, sealed, inventoryID, auditProtocol,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+// CreateProject creates a new project
+func (s *Store) CreateProject(project *Project) (int64, error) {
+	return s.createProject(project, projectAuditProtocolNormal)
 }
 
 // CreateImportedProject saves a new project with a unique name and an optional bundle directory.
@@ -124,14 +141,12 @@ func validBundleDirectory(directory string) bool {
 	return filepath.IsLocal(directory) && filepath.Base(directory) == directory && strings.HasPrefix(directory, "bundle-")
 }
 
-// GetProject retrieves a project by ID
-func (s *Store) GetProject(id int64) (*Project, error) {
+func (s *Store) getProjectByProtocol(id int64, auditProtocol int) (*Project, error) {
 	p := &Project{}
 	err := s.db.QueryRow(
-		`SELECT p.id, p.name, p.config, p.inventory_id, p.created_at, p.updated_at, COALESCE(b.directory, '')
-		 FROM projects p LEFT JOIN project_bundles b ON b.project_id=p.id WHERE p.id=?`, id,
+		`SELECT `+projectSelectColumns+` `+projectFromClause+` WHERE p.id=? AND p.audit_protocol=?`, id, auditProtocol,
 	).Scan(&p.ID, &p.Name, &p.Config, &p.InventoryID, &p.CreatedAt, &p.UpdatedAt, &p.BundleDirectory)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrProjectNotFound
 	}
 	if err != nil {
@@ -143,10 +158,15 @@ func (s *Store) GetProject(id int64) (*Project, error) {
 	return p, nil
 }
 
-// ListProjects retrieves all projects
-func (s *Store) ListProjects() ([]Project, error) {
-	rows, err := s.db.Query(`SELECT p.id, p.name, p.config, p.inventory_id, p.created_at, p.updated_at, COALESCE(b.directory, '')
-		FROM projects p LEFT JOIN project_bundles b ON b.project_id=p.id`)
+// GetProject retrieves a project by ID
+func (s *Store) GetProject(id int64) (*Project, error) {
+	return s.getProjectByProtocol(id, projectAuditProtocolNormal)
+}
+
+func (s *Store) listProjectsByProtocol(auditProtocol int) ([]Project, error) {
+	rows, err := s.db.Query(
+		`SELECT `+projectSelectColumns+` `+projectFromClause+` WHERE p.audit_protocol=?`, auditProtocol,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -167,30 +187,78 @@ func (s *Store) ListProjects() ([]Project, error) {
 	return projects, rows.Err()
 }
 
-// UpdateProject updates an existing project
-func (s *Store) UpdateProject(id int64, project *Project) error {
-	encoded := *project
-	var sealErr error
-	encoded.Config, sealErr = s.seal(project.Config)
-	if sealErr != nil {
-		return sealErr
-	}
-	project = &encoded
-
-	_, err := s.db.Exec(
-		`UPDATE projects SET name=?, config=?, inventory_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
-		project.Name, project.Config, project.InventoryID, id,
-	)
-	return err
+// ListProjects retrieves all projects
+func (s *Store) ListProjects() ([]Project, error) {
+	return s.listProjectsByProtocol(projectAuditProtocolNormal)
 }
 
-// DeleteProject deletes a project
-func (s *Store) DeleteProject(id int64) error {
+func (s *Store) updateProjectByProtocol(id int64, project *Project, auditProtocol int) error {
+	if project == nil {
+		return errors.New("project is required")
+	}
+	sealed, err := s.seal(project.Config)
+	if err != nil {
+		return err
+	}
+	inventoryID := project.InventoryID
+	if auditProtocol != projectAuditProtocolNormal {
+		inventoryID = 0
+	}
+	result, err := s.db.Exec(
+		`UPDATE projects SET name=?, config=?, inventory_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND audit_protocol=?`,
+		project.Name, sealed, inventoryID, id, auditProtocol,
+	)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		var storedProtocol int
+		err := s.db.QueryRow(`SELECT audit_protocol FROM projects WHERE id=?`, id).Scan(&storedProtocol)
+		if errors.Is(err, sql.ErrNoRows) {
+			if auditProtocol == projectAuditProtocolNormal {
+				return nil
+			}
+			return ErrProjectNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if storedProtocol == auditProtocol {
+			return nil
+		}
+		return ErrProjectNotFound
+	}
+	return nil
+}
+
+// UpdateProject updates an existing project
+func (s *Store) UpdateProject(id int64, project *Project) error {
+	return s.updateProjectByProtocol(id, project, projectAuditProtocolNormal)
+}
+
+func (s *Store) deleteProjectByProtocol(id int64, auditProtocol int) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var storedProtocol int
+	err = tx.QueryRow(`SELECT audit_protocol FROM projects WHERE id=?`, id).Scan(&storedProtocol)
+	if errors.Is(err, sql.ErrNoRows) {
+		if auditProtocol == projectAuditProtocolAuditPlan {
+			return ErrProjectNotFound
+		}
+		// Preserve legacy DeleteProject behavior for a missing ID.
+		storedProtocol = projectAuditProtocolNormal
+	} else if err != nil {
+		return err
+	} else if storedProtocol != auditProtocol {
+		return ErrProjectNotFound
+	}
 	var directory string
 	if err := tx.QueryRow(`DELETE FROM project_bundles WHERE project_id=? RETURNING directory`, id).Scan(&directory); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -198,7 +266,7 @@ func (s *Store) DeleteProject(id int64) error {
 	if directory != "" && !validBundleDirectory(directory) {
 		return fmt.Errorf("invalid project bundle directory")
 	}
-	if _, err := tx.Exec(`DELETE FROM projects WHERE id=?`, id); err != nil {
+	if _, err := tx.Exec(`DELETE FROM projects WHERE id=? AND audit_protocol=?`, id, auditProtocol); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -215,6 +283,11 @@ func (s *Store) DeleteProject(id int64) error {
 	return root.RemoveAll(filepath.Join("project-roles", strconv.FormatInt(id, 10)))
 }
 
+// DeleteProject deletes a project
+func (s *Store) DeleteProject(id int64) error {
+	return s.deleteProjectByProtocol(id, projectAuditProtocolNormal)
+}
+
 func (s *Store) decodeProject(value *Project) error {
 	var err error
 	value.Config, err = s.open(value.Config)
@@ -225,11 +298,12 @@ func (s *Store) decodeProject(value *Project) error {
 	return err
 }
 
-// UpdateProjectIfCurrent compares the original ciphertext in the UPDATE itself.
-// This also detects another store writing between the SDK check and pin commit.
-func (s *Store) UpdateProjectIfCurrent(id int64, project *Project, baseConfig string) (bool, error) {
+func (s *Store) updateProjectIfCurrentByProtocol(id int64, project *Project, baseConfig string, auditProtocol int) (bool, error) {
+	if project == nil {
+		return false, errors.New("project is required")
+	}
 	var original string
-	err := s.db.QueryRow("SELECT config FROM projects WHERE id=?", id).Scan(&original)
+	err := s.db.QueryRow(`SELECT config FROM projects WHERE id=? AND audit_protocol=?`, id, auditProtocol).Scan(&original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -244,11 +318,21 @@ func (s *Store) UpdateProjectIfCurrent(id int64, project *Project, baseConfig st
 	if err != nil {
 		return false, err
 	}
-	result, err := s.db.Exec(`UPDATE projects SET name=?,config=?,inventory_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND config=?`,
-		project.Name, sealed, project.InventoryID, id, original)
+	inventoryID := project.InventoryID
+	if auditProtocol != projectAuditProtocolNormal {
+		inventoryID = 0
+	}
+	result, err := s.db.Exec(`UPDATE projects SET name=?,config=?,inventory_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND config=? AND audit_protocol=?`,
+		project.Name, sealed, inventoryID, id, original, auditProtocol)
 	if err != nil {
 		return false, err
 	}
 	changed, err := result.RowsAffected()
 	return changed == 1, err
+}
+
+// UpdateProjectIfCurrent compares the original ciphertext in the UPDATE itself.
+// This also detects another store writing between the SDK check and pin commit.
+func (s *Store) UpdateProjectIfCurrent(id int64, project *Project, baseConfig string) (bool, error) {
+	return s.updateProjectIfCurrentByProtocol(id, project, baseConfig, projectAuditProtocolNormal)
 }

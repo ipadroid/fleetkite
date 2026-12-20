@@ -320,7 +320,7 @@ func (s *Store) verifyTaskTargetAndChannelsTx(tx *sql.Tx, targetType, targetRef 
 			return errors.New("valid playbook project is required")
 		}
 		var exists bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)`, projectID).Scan(&exists); err != nil {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND audit_protocol=0)`, projectID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -359,7 +359,7 @@ func (s *Store) verifyTaskTargetAndChannelsTx(tx *sql.Tx, targetType, targetRef 
 		}
 		if ref.PlaybookID > 0 {
 			var pExists bool
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects WHERE id=?)`, ref.PlaybookID).Scan(&pExists); err != nil {
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND audit_protocol=0)`, ref.PlaybookID).Scan(&pExists); err != nil {
 				return err
 			}
 			if !pExists {
@@ -612,7 +612,7 @@ func (s *Store) ToggleScheduledTask(id int64, enabled bool, now time.Time) error
 	defer s.mu.Unlock()
 
 	var cronExpr string
-	err := s.db.QueryRow(`SELECT cron_expr FROM scheduled_tasks WHERE id=?`, id).Scan(&cronExpr)
+	err := s.db.QueryRow(`SELECT cron_expr FROM scheduled_tasks WHERE id=? AND `+normalScheduledTaskTarget, id).Scan(&cronExpr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrScheduledTaskNotFound
 	}
@@ -668,6 +668,11 @@ const scheduledTaskColumns = `id, name, enabled, cron_expr, target_type, target_
 	misfire_policy, notify_policy, notify_desktop, next_run, last_run_at, last_execution_id, last_status, last_error,
 	created_at, updated_at`
 
+// normalScheduledTaskTarget hides tasks targeting read-only audit plans from ordinary scheduling paths.
+const normalScheduledTaskTarget = `(target_type <> 'playbook' OR EXISTS (
+	SELECT 1 FROM projects p WHERE p.id = CAST(scheduled_tasks.target_ref AS INTEGER) AND p.audit_protocol = 0
+))`
+
 func scanScheduledTask(row interface{ Scan(...any) error }) (ScheduledTask, error) {
 	var t ScheduledTask
 	var enabledInt, checkInt, desktopInt int
@@ -717,7 +722,7 @@ func (s *Store) attachChannelIDs(tasks []ScheduledTask) error {
 
 // GetScheduledTask 读取单条定时任务及其关联通知渠道 ID。
 func (s *Store) GetScheduledTask(id int64) (*ScheduledTask, error) {
-	t, err := scanScheduledTask(s.db.QueryRow(`SELECT `+scheduledTaskColumns+` FROM scheduled_tasks WHERE id=?`, id))
+	t, err := scanScheduledTask(s.db.QueryRow(`SELECT `+scheduledTaskColumns+` FROM scheduled_tasks WHERE id=? AND `+normalScheduledTaskTarget, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrScheduledTaskNotFound
 	}
@@ -733,7 +738,7 @@ func (s *Store) GetScheduledTask(id int64) (*ScheduledTask, error) {
 
 // ListScheduledTasks 列出全部定时任务。
 func (s *Store) ListScheduledTasks() ([]ScheduledTask, error) {
-	rows, err := s.db.Query(`SELECT ` + scheduledTaskColumns + ` FROM scheduled_tasks ORDER BY id DESC`)
+	rows, err := s.db.Query(`SELECT ` + scheduledTaskColumns + ` FROM scheduled_tasks WHERE ` + normalScheduledTaskTarget + ` ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -758,7 +763,7 @@ func (s *Store) ListScheduledTasks() ([]ScheduledTask, error) {
 // ListProjectScheduledTasks 列出绑定到指定剧本项目的定时任务。
 func (s *Store) ListProjectScheduledTasks(projectID int64) ([]ScheduledTask, error) {
 	rows, err := s.db.Query(
-		`SELECT `+scheduledTaskColumns+` FROM scheduled_tasks WHERE target_type=? AND target_ref=? ORDER BY id DESC`,
+		`SELECT `+scheduledTaskColumns+` FROM scheduled_tasks WHERE target_type=? AND target_ref=? AND `+normalScheduledTaskTarget+` ORDER BY id DESC`,
 		TargetTypePlaybook, strconv.FormatInt(projectID, 10),
 	)
 	if err != nil {
@@ -786,7 +791,7 @@ func (s *Store) ListProjectScheduledTasks(projectID int64) ([]ScheduledTask, err
 func (s *Store) DueScheduledTasks(now time.Time) ([]ScheduledTask, error) {
 	rows, err := s.db.Query(
 		`SELECT `+scheduledTaskColumns+` FROM scheduled_tasks
-		WHERE enabled=1 AND next_run > 0 AND next_run <= ?
+		WHERE enabled=1 AND next_run > 0 AND next_run <= ? AND `+normalScheduledTaskTarget+`
 		ORDER BY next_run ASC, id ASC LIMIT 32`,
 		now.Unix(),
 	)
@@ -813,7 +818,7 @@ func (s *Store) ClaimScheduledTask(id int64, expectedNextRun, newNextRun int64) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res, err := s.db.Exec(
-		`UPDATE scheduled_tasks SET next_run=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND enabled=1 AND next_run=?`,
+		`UPDATE scheduled_tasks SET next_run=?, updated_at=CURRENT_TIMESTAMP WHERE id=? AND enabled=1 AND next_run=? AND `+normalScheduledTaskTarget,
 		newNextRun, id, expectedNextRun,
 	)
 	if err != nil {
@@ -843,7 +848,7 @@ func (s *Store) StartupNormalizeScheduledTasks(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, cron_expr, misfire_policy, next_run FROM scheduled_tasks WHERE enabled=1`)
+	rows, err := s.db.Query(`SELECT id, cron_expr, misfire_policy, next_run FROM scheduled_tasks WHERE enabled=1 AND ` + normalScheduledTaskTarget)
 	if err != nil {
 		return err
 	}
@@ -907,7 +912,7 @@ func (s *Store) MigrateLegacyProjectSchedules(now time.Time) error {
 		SELECT pa.project_id, pa.interval_seconds, pa.check_mode, p.name
 		FROM project_automation pa
 		JOIN projects p ON p.id = pa.project_id
-		WHERE pa.interval_seconds > 0
+		WHERE p.audit_protocol = 0 AND pa.interval_seconds > 0
 		ORDER BY pa.project_id ASC
 	`)
 	if err != nil {
