@@ -231,9 +231,13 @@ export function PingHost(arg1:number):Promise<main.PingResult>;
 
 export function PingHostICMP(arg1:number):Promise<main.PingResult>;
 
+export function PreflightProject(arg1:number):Promise<sdk.ProjectCheckReport>;
+
 export function PreviewCronSchedule(arg1:string,arg2:number):Promise<main.CronPreviewResult>;
 
 export function PreviewInventoryImportFile(arg1:string,arg2:string):Promise<sdk.InventoryImportPreview>;
+
+export function PreviewPluginChange(arg1:number,arg2:string,arg3:string):Promise<sdk.ProjectCheckReport>;
 
 export function PreviewProjectTargets(arg1:number,arg2:number,arg3:string):Promise<sdk.TargetPreview>;
 
@@ -283,13 +287,21 @@ export function SaveHostSSHProxy(arg1:number,arg2:sdk.SSHProxyInput):Promise<voi
 
 export function SaveProjectRole(arg1:number,arg2:string,arg3:boolean,arg4:sdk.ProjectRoleFiles):Promise<void>;
 
+export function SaveProjectRoleChanges(arg1:number,arg2:string,arg3:Array<sdk.RoleFileChange>):Promise<void>;
+
 export function SaveProjectRoleFile(arg1:number,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean):Promise<void>;
+
+export function SaveProjectRoleIfCurrent(arg1:number,arg2:string,arg3:sdk.ProjectRoleFiles,arg4:sdk.ProjectRoleFiles):Promise<void>;
 
 export function SaveProjectSchedule(arg1:number,arg2:number,arg3:boolean):Promise<void>;
 
 export function SaveProjectTaskFile(arg1:number,arg2:string,arg3:string,arg4:boolean):Promise<void>;
 
+export function SaveProjectTaskFileIfCurrent(arg1:number,arg2:string,arg3:string,arg4:Record<string, string>,arg5:string):Promise<void>;
+
 export function SaveProjectTaskFileWithPluginPins(arg1:number,arg2:string,arg3:string,arg4:boolean,arg5:Record<string, string>):Promise<void>;
+
+export function SavePublicRoleChanges(arg1:number,arg2:Array<sdk.RoleFileChange>):Promise<void>;
 
 export function SavePublicRoleFile(arg1:number,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<void>;
 
@@ -357,6 +369,8 @@ export function UpdatePlay(arg1:number,arg2:sdk.Play):Promise<void>;
 
 export function UpdateProject(arg1:number,arg2:sdk.Project):Promise<void>;
 
+export function UpdateProjectIfCurrent(arg1:number,arg2:sdk.Project,arg3:Record<string, string>,arg4:string):Promise<void>;
+
 export function UpdateProjectWithPluginPins(arg1:number,arg2:sdk.Project,arg3:Record<string, string>):Promise<void>;
 
 export function UpdateRole(arg1:number,arg2:sdk.Role):Promise<void>;
@@ -366,6 +380,8 @@ export function UpdateSSHCredential(arg1:number,arg2:sdk.SSHCredentialInput):Pro
 export function UpdateScheduledTask(arg1:number,arg2:main.ScheduledTaskInput):Promise<void>;
 
 export function UpdateTask(arg1:number,arg2:sdk.Task):Promise<void>;
+
+export function UpgradeProjectPlugin(arg1:number,arg2:string,arg3:string,arg4:string):Promise<void>;
 
 export function UploadDroppedTerminalFiles(arg1:string,arg2:string,arg3:Array<string>):Promise<void>;
 

@@ -450,12 +450,20 @@ export function PingHostICMP(arg1) {
   return window['go']['main']['App']['PingHostICMP'](arg1);
 }
 
+export function PreflightProject(arg1) {
+  return window['go']['main']['App']['PreflightProject'](arg1);
+}
+
 export function PreviewCronSchedule(arg1, arg2) {
   return window['go']['main']['App']['PreviewCronSchedule'](arg1, arg2);
 }
 
 export function PreviewInventoryImportFile(arg1, arg2) {
   return window['go']['main']['App']['PreviewInventoryImportFile'](arg1, arg2);
+}
+
+export function PreviewPluginChange(arg1, arg2, arg3) {
+  return window['go']['main']['App']['PreviewPluginChange'](arg1, arg2, arg3);
 }
 
 export function PreviewProjectTargets(arg1, arg2, arg3) {
@@ -554,8 +562,16 @@ export function SaveProjectRole(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SaveProjectRole'](arg1, arg2, arg3, arg4);
 }
 
+export function SaveProjectRoleChanges(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SaveProjectRoleChanges'](arg1, arg2, arg3);
+}
+
 export function SaveProjectRoleFile(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['SaveProjectRoleFile'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
+export function SaveProjectRoleIfCurrent(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SaveProjectRoleIfCurrent'](arg1, arg2, arg3, arg4);
 }
 
 export function SaveProjectSchedule(arg1, arg2, arg3) {
@@ -566,8 +582,16 @@ export function SaveProjectTaskFile(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['SaveProjectTaskFile'](arg1, arg2, arg3, arg4);
 }
 
+export function SaveProjectTaskFileIfCurrent(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['SaveProjectTaskFileIfCurrent'](arg1, arg2, arg3, arg4, arg5);
+}
+
 export function SaveProjectTaskFileWithPluginPins(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['SaveProjectTaskFileWithPluginPins'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function SavePublicRoleChanges(arg1, arg2) {
+  return window['go']['main']['App']['SavePublicRoleChanges'](arg1, arg2);
 }
 
 export function SavePublicRoleFile(arg1, arg2, arg3, arg4, arg5) {
@@ -702,6 +726,10 @@ export function UpdateProject(arg1, arg2) {
   return window['go']['main']['App']['UpdateProject'](arg1, arg2);
 }
 
+export function UpdateProjectIfCurrent(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['UpdateProjectIfCurrent'](arg1, arg2, arg3, arg4);
+}
+
 export function UpdateProjectWithPluginPins(arg1, arg2, arg3) {
   return window['go']['main']['App']['UpdateProjectWithPluginPins'](arg1, arg2, arg3);
 }
@@ -720,6 +748,10 @@ export function UpdateScheduledTask(arg1, arg2) {
 
 export function UpdateTask(arg1, arg2) {
   return window['go']['main']['App']['UpdateTask'](arg1, arg2);
+}
+
+export function UpgradeProjectPlugin(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['UpgradeProjectPlugin'](arg1, arg2, arg3, arg4);
 }
 
 export function UploadDroppedTerminalFiles(arg1, arg2, arg3) {
