@@ -84,9 +84,36 @@ fi`,
 		taskName: "采集全网卡监听端口暴露情况 (exposed_ports)",
 		script: `echo "===FK_AUDIT:exposed_ports==="
 if command -v ss >/dev/null 2>&1; then
-  ss -tulnp 2>/dev/null || ss -tuln 2>/dev/null || true
+  ss_out=$(ss -tulnp 2>/dev/null)
+  ss_rc=$?
+  if [ "$ss_rc" -ne 0 ] || [ -z "$ss_out" ]; then
+    ss_out=$(ss -tuln 2>/dev/null)
+    ss_rc=$?
+  fi
+  if [ "$ss_rc" -eq 0 ] && [ -n "$ss_out" ]; then
+    printf "%s\n" "$ss_out"
+    echo "SOURCE=ss"
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat_out=$(netstat -tuln 2>/dev/null)
+    netstat_rc=$?
+    if [ "$netstat_rc" -eq 0 ] && [ -n "$netstat_out" ]; then
+      printf "%s\n" "$netstat_out"
+      echo "SOURCE=netstat"
+    else
+      echo "COMMAND_FAILED=netstat"
+    fi
+  else
+    echo "COMMAND_FAILED=ss"
+  fi
 elif command -v netstat >/dev/null 2>&1; then
-  netstat -tuln 2>/dev/null || true
+  netstat_out=$(netstat -tuln 2>/dev/null)
+  netstat_rc=$?
+  if [ "$netstat_rc" -eq 0 ] && [ -n "$netstat_out" ]; then
+    printf "%s\n" "$netstat_out"
+    echo "SOURCE=netstat"
+  else
+    echo "COMMAND_FAILED=netstat"
+  fi
 else
   echo "UNAVAILABLE"
 fi`,
@@ -96,12 +123,20 @@ fi`,
 		taskName: "采集主机防火墙与 Fail2Ban 状态 (firewall_fail2ban)",
 		script: `echo "===FK_AUDIT:firewall_fail2ban==="
 if command -v ufw >/dev/null 2>&1; then
-  echo "UFW_OUT=$(ufw status 2>&1 | tr "\n" ";" || true)"
+  ufw_out=$(ufw status 2>&1)
+  ufw_rc=$?
+  ufw_out=$(printf "%s" "$ufw_out" | tr "\n" ";")
+  echo "UFW_OUT=$ufw_out"
+  echo "UFW_RC=$ufw_rc"
 else
   echo "UFW_OUT=NOT_INSTALLED"
 fi
 if command -v firewall-cmd >/dev/null 2>&1; then
-  echo "FIREWALLD_OUT=$(firewall-cmd --state 2>&1 | tr "\n" ";" || true)"
+  fwd_out=$(firewall-cmd --state 2>&1)
+  fwd_rc=$?
+  fwd_out=$(printf "%s" "$fwd_out" | tr "\n" ";")
+  echo "FIREWALLD_OUT=$fwd_out"
+  echo "FIREWALLD_RC=$fwd_rc"
 else
   echo "FIREWALLD_OUT=NOT_INSTALLED"
 fi
@@ -114,10 +149,18 @@ for svc in ufw firewalld nftables fail2ban; do
   [ -z "$st" ] && st="unknown"
   echo "SVC_${svc}=$st"
 done
-if pgrep -x fail2ban-server >/dev/null 2>&1; then
-  echo "FAIL2BAN_PROC=running"
+if command -v pgrep >/dev/null 2>&1; then
+  pgrep -x fail2ban-server >/dev/null 2>&1
+  pg_rc=$?
+  if [ "$pg_rc" -eq 0 ]; then
+    echo "FAIL2BAN_PROC=running"
+  elif [ "$pg_rc" -eq 1 ]; then
+    echo "FAIL2BAN_PROC=stopped"
+  else
+    echo "FAIL2BAN_PROC=unknown"
+  fi
 else
-  echo "FAIL2BAN_PROC=stopped"
+  echo "FAIL2BAN_PROC=unknown"
 fi`,
 	},
 	{

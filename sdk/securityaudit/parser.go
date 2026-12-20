@@ -747,11 +747,15 @@ func parseExposedPorts(section string, policy AuditPolicy) Finding {
 		TitleKey: "security.finding.exposed_ports",
 		Title:    "公网/全网卡监听端口暴露",
 	}
-	if section == "" || strings.TrimSpace(section) == "UNAVAILABLE" {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(section, "\r\n", "\n"))
+	if trimmed == "" || trimmed == "UNAVAILABLE" {
+		f.Status = CheckIncomplete
 		f.Severity = SeverityInfo
-		f.Summary = "远端主机未找到 ss 或 netstat 工具，无法检查监听端口。"
-		f.Evidence = "UNAVAILABLE"
-		f.Recommendation = "安装 iproute2 (ss) 后重新体检。"
+		f.Summary = "未能获取监听端口数据（缺少 ss/netstat 或未执行采集），无法判断端口暴露情况。"
+		if trimmed != "" {
+			f.Evidence = truncateEvidence(trimmed, maxEvidenceRunes)
+		}
+		f.Recommendation = "安装 iproute2 (ss) 或 net-tools (netstat) 后重新体检。"
 		return f
 	}
 
@@ -772,31 +776,66 @@ func parseExposedPorts(section string, policy AuditPolicy) Finding {
 	var highFound, medFound []string
 	unwhitelistedCount := 0
 	whitelistedCount := 0
+	validListeners := 0
+	hasHeader := false
+	malformedLines := 0
+	var malformedSamples []string
+	commandFailed := false
+	unavailable := false
 
-	for _, line := range strings.Split(section, "\n") {
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if line == "UNAVAILABLE" {
+			unavailable = true
+			continue
+		}
+		if strings.HasPrefix(line, "SOURCE=") {
+			continue
+		}
+		if strings.HasPrefix(line, "COMMAND_FAILED=") || strings.HasPrefix(line, "ERROR=") {
+			commandFailed = true
+			continue
+		}
+		if isSocketHeaderLine(line) {
+			hasHeader = true
+			continue
+		}
 		fields := strings.Fields(line)
-		if len(fields) < 4 {
-			continue
+		proto := ""
+		if len(fields) > 0 {
+			proto = normalizeListenProto(fields[0])
 		}
-		proto := strings.ToLower(fields[0])
-		if !strings.HasPrefix(proto, "tcp") && !strings.HasPrefix(proto, "udp") {
-			continue
-		}
-		// ss 输出第 5 列为 Local Address:Port，netstat 第 4 列为 Local Address:Port
-		localAddr := ""
-		if strings.HasPrefix(fields[1], "LISTEN") || strings.HasPrefix(fields[1], "UNCONN") || fields[1] == "0" {
-			// ss -tulnp: Netid State Recv-Q Send-Q Local_Address:Port Peer_Address:Port Process
-			if len(fields) >= 5 {
-				localAddr = fields[4]
+		if proto == "" {
+			malformedLines++
+			if len(malformedSamples) < 3 {
+				malformedSamples = append(malformedSamples, line)
 			}
-		} else {
-			localAddr = fields[3]
-		}
-		port, wildcard := extractWildcardPort(localAddr)
-		if !wildcard || port <= 0 {
 			continue
 		}
-		proc := extractProcessName(line)
+		localAddr, proc, ok := parseListenerFields(fields, line)
+		if !ok {
+			malformedLines++
+			if len(malformedSamples) < 3 {
+				malformedSamples = append(malformedSamples, line)
+			}
+			continue
+		}
+		port, host, ok := parseListenAddrPort(localAddr)
+		if !ok {
+			malformedLines++
+			if len(malformedSamples) < 3 {
+				malformedSamples = append(malformedSamples, line)
+			}
+			continue
+		}
+		validListeners++
+		// 仅全网卡监听（0.0.0.0 / [::] / *）纳入暴露判定；公网可达性需结合防火墙与网络路径另行判断。
+		if classifyListenScope(host) != "all" {
+			continue
+		}
 		key := fmt.Sprintf("%s:%d", proto, port)
 		if seen[key] {
 			continue
@@ -814,6 +853,31 @@ func parseExposedPorts(section string, policy AuditPolicy) Finding {
 		} else if svc, ok := mediumRiskPorts[port]; ok {
 			medFound = append(medFound, fmt.Sprintf("%s/%d (%s)", proto, port, svc))
 		}
+	}
+
+	if commandFailed || unavailable {
+		f.Status = CheckIncomplete
+		f.Severity = SeverityInfo
+		f.Summary = "监听端口采集命令执行失败或未返回有效数据，无法判断端口暴露情况。"
+		f.Evidence = truncateEvidence(trimmed, maxEvidenceRunes)
+		f.Recommendation = "使用具备相应权限的账号确认 ss 或 netstat 可正常执行后重新体检。"
+		return f
+	}
+	if !hasHeader && validListeners == 0 && malformedLines == 0 {
+		f.Status = CheckIncomplete
+		f.Severity = SeverityInfo
+		f.Summary = "未获取到可解析的监听端口输出，无法判断端口暴露情况。"
+		f.Evidence = truncateEvidence(trimmed, maxEvidenceRunes)
+		f.Recommendation = "使用具备相应权限的账号确认 ss 或 netstat 输出正常后重新体检。"
+		return f
+	}
+	if !hasHeader && validListeners == 0 && malformedLines > 0 {
+		f.Status = CheckIncomplete
+		f.Severity = SeverityInfo
+		f.Summary = "监听端口输出无法识别或已损坏，未能完成端口暴露判定。"
+		f.Evidence = truncateEvidence(strings.Join(append([]string{trimmed, "无效输出示例:"}, malformedSamples...), "\n"), maxEvidenceRunes)
+		f.Recommendation = "检查远端 ss/netstat 版本与输出格式后重新体检。"
+		return f
 	}
 
 	slices.SortFunc(entries, func(a, b exposedEntry) int {
@@ -834,15 +898,43 @@ func parseExposedPorts(section string, policy AuditPolicy) Finding {
 		}
 		evLines = append(evLines, line)
 	}
-	if len(evLines) == 0 {
-		f.Evidence = "未发现绑定在 0.0.0.0 / [::] / * 的对外监听端口。"
-	} else {
-		f.Evidence = truncateEvidence(strings.Join(evLines, "\n"), maxEvidenceRunes)
+	evidence := "未发现绑定在 0.0.0.0 / [::] / * 的全网卡监听端口。"
+	if len(evLines) > 0 {
+		evidence = strings.Join(evLines, "\n")
+	}
+	evidence += "\n说明: 以上为全网卡监听范围（0.0.0.0 / [::] / *），仅凭本机监听表无法确认公网可达性，需结合防火墙与网络路径判断。"
+	if malformedLines > 0 {
+		evidence += fmt.Sprintf("\n无法识别的输出行数: %d（%s）", malformedLines, strings.Join(malformedSamples, " | "))
+	}
+	f.Evidence = truncateEvidence(evidence, maxEvidenceRunes)
+
+	if malformedLines > 0 {
+		f.Status = CheckIncomplete
+		if len(highFound) > 0 {
+			f.Severity = SeverityHigh
+			f.Summary = fmt.Sprintf("发现高危管理/数据库端口在全网卡监听: %s；输出存在无法识别的行，结果可能不完整。", strings.Join(highFound, "、"))
+			f.Recommendation = "立即将数据库或管理端口绑定至 127.0.0.1/内网，并通过防火墙仅放行受信任来源；同时核查采集输出格式。"
+			return f
+		}
+		if len(medFound) > 0 || unwhitelistedCount > policy.ExposedPortsMediumCount {
+			f.Severity = SeverityMedium
+			if len(medFound) > 0 {
+				f.Summary = fmt.Sprintf("发现明文/高风险远程端口在全网卡监听 (%s)，共 %d 个全网卡监听端口；输出存在无法识别的行，结果可能不完整。", strings.Join(medFound, "、"), len(entries))
+			} else {
+				f.Summary = fmt.Sprintf("全网卡监听端口过多（未放行 %d 个，超过阈值 %d）；输出存在无法识别的行，结果可能不完整。", unwhitelistedCount, policy.ExposedPortsMediumCount)
+			}
+			f.Recommendation = "收紧不必要的监听端口并开启主机防火墙策略；同时核查采集输出格式。"
+			return f
+		}
+		f.Severity = SeverityInfo
+		f.Summary = "监听端口输出包含无法识别的行，未能完成端口暴露判定。"
+		f.Recommendation = "检查远端 ss/netstat 输出格式后重新体检。"
+		return f
 	}
 
 	if len(highFound) > 0 {
 		f.Severity = SeverityHigh
-		f.Summary = fmt.Sprintf("发现高危管理/数据库端口直接暴露于全网卡: %s。", strings.Join(highFound, "、"))
+		f.Summary = fmt.Sprintf("发现高危管理/数据库端口在全网卡监听: %s。", strings.Join(highFound, "、"))
 		f.Recommendation = "立即将数据库或管理端口绑定至 127.0.0.1/内网，并通过防火墙仅放行受信任来源。"
 		f.RemediationTemplate = TemplateEnableFirewall
 		return f
@@ -850,11 +942,11 @@ func parseExposedPorts(section string, policy AuditPolicy) Finding {
 	if len(medFound) > 0 || unwhitelistedCount > policy.ExposedPortsMediumCount {
 		f.Severity = SeverityMedium
 		if len(medFound) > 0 {
-			f.Summary = fmt.Sprintf("发现明文/高风险远程端口暴露 (%s)，共 %d 个全网卡监听端口。", strings.Join(medFound, "、"), len(entries))
+			f.Summary = fmt.Sprintf("发现明文/高风险远程端口在全网卡监听 (%s)，共 %d 个全网卡监听端口。", strings.Join(medFound, "、"), len(entries))
 		} else {
 			f.Summary = fmt.Sprintf("全网卡监听端口过多（未放行 %d 个，超过阈值 %d）。", unwhitelistedCount, policy.ExposedPortsMediumCount)
 		}
-		f.Recommendation = "收紧不必要的公网监听端口并开启主机防火墙策略。"
+		f.Recommendation = "收紧不必要的监听端口并开启主机防火墙策略。"
 		f.RemediationTemplate = TemplateEnableFirewall
 		return f
 	}
@@ -869,26 +961,11 @@ func parseExposedPorts(section string, policy AuditPolicy) Finding {
 }
 
 func extractWildcardPort(addr string) (int, bool) {
-	idx := strings.LastIndex(addr, ":")
-	if idx < 0 {
+	port, host, ok := parseListenAddrPort(addr)
+	if !ok || classifyListenScope(host) != "all" {
 		return 0, false
 	}
-	hostPart := strings.TrimSpace(addr[:idx])
-	portStr := strings.TrimSpace(addr[idx+1:])
-	// 某些 ss 输出可能包含 %iface，例如 0.0.0.0%eth0:22
-	if pct := strings.Index(hostPart, "%"); pct >= 0 {
-		hostPart = hostPart[:pct]
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 {
-		return 0, false
-	}
-	switch hostPart {
-	case "0.0.0.0", "*", "[::]", "::", "":
-		return port, true
-	default:
-		return 0, false
-	}
+	return port, true
 }
 
 func extractProcessName(line string) string {
@@ -911,52 +988,150 @@ func parseFirewallFail2ban(section string) Finding {
 		TitleKey: "security.finding.firewall_fail2ban",
 		Title:    "主机防火墙与防爆破防护",
 	}
-	if section == "" {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(section, "\r\n", "\n"))
+	markIncomplete := func(summary, recommendation string) Finding {
+		f.Status = CheckIncomplete
 		f.Severity = SeverityInfo
-		f.Summary = "未采集到防火墙与 Fail2Ban 状态。"
+		f.Summary = summary
+		f.Recommendation = recommendation
+		f.RemediationTemplate = ""
 		return f
 	}
-
-	kv := make(map[string]string)
-	for _, line := range strings.Split(section, "\n") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-			kv[k] = v
+	if trimmed == "" || trimmed == "UNAVAILABLE" {
+		if trimmed != "" {
+			f.Evidence = truncateEvidence(trimmed, maxEvidenceRunes)
 		}
+		return markIncomplete("未能获取防火墙与 Fail2Ban 状态，无法判断防护是否启用。", "使用具备相应权限的账号重新采集 ufw/firewalld/nftables 与 Fail2Ban 状态后再评估。")
 	}
 
-	ufwActive := kv["SVC_ufw"] == "active" || strings.Contains(strings.ToLower(kv["UFW_OUT"]), "status: active")
-	firewalldActive := kv["SVC_firewalld"] == "active" || strings.TrimSpace(strings.TrimSuffix(kv["FIREWALLD_OUT"], ";")) == "running"
-	nftActive := kv["SVC_nftables"] == "active"
-	firewallActive := ufwActive || firewalldActive || nftActive
-	fail2banActive := kv["SVC_fail2ban"] == "active" || kv["FAIL2BAN_PROC"] == "running"
+	recognizedKeys := map[string]bool{
+		"UFW_OUT": true, "UFW_RC": true,
+		"FIREWALLD_OUT": true, "FIREWALLD_RC": true,
+		"SVC_ufw": true, "SVC_firewalld": true, "SVC_nftables": true, "SVC_fail2ban": true,
+		"FAIL2BAN_PROC": true,
+	}
+	kv := make(map[string]string)
+	hasRecognized := false
+	malformedLines := 0
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			malformedLines++
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if !recognizedKeys[k] {
+			malformedLines++
+			continue
+		}
+		kv[k] = strings.TrimSpace(v)
+		hasRecognized = true
+	}
+	f.Evidence = truncateEvidence(trimmed, maxEvidenceRunes)
+	if !hasRecognized || malformedLines > 0 {
+		return markIncomplete("防火墙与 Fail2Ban 输出无法识别或已损坏，无法判断防护是否启用。", "检查远端采集脚本与命令执行状态后重新体检。")
+	}
+
+	ufwState := protectionUnknown
+	ufwSvc := strings.ToLower(strings.TrimSpace(kv["SVC_ufw"]))
+	ufwOut := strings.ToLower(strings.TrimSpace(kv["UFW_OUT"]))
+	switch {
+	case ufwSvc == "active" || (rcAllowsSuccess(kv["UFW_RC"]) && strings.Contains(ufwOut, "status: active")):
+		ufwState = protectionActive
+	case strings.Trim(ufwOut, "; ") == "not_installed" || strings.Contains(ufwOut, "status: inactive") || isInactiveServiceState(ufwSvc):
+		ufwState = protectionInactive
+	}
+
+	firewalldState := protectionUnknown
+	firewalldSvc := strings.ToLower(strings.TrimSpace(kv["SVC_firewalld"]))
+	firewalldOut := strings.ToLower(strings.TrimSpace(strings.TrimRight(strings.TrimSpace(kv["FIREWALLD_OUT"]), ";")))
+	switch {
+	case firewalldSvc == "active" || firewalldOut == "running":
+		firewalldState = protectionActive
+	case firewalldOut == "not running" || firewalldOut == "not_installed" || isInactiveServiceState(firewalldSvc):
+		firewalldState = protectionInactive
+	}
+
+	nftState := protectionUnknown
+	nftSvc := strings.ToLower(strings.TrimSpace(kv["SVC_nftables"]))
+	switch {
+	case nftSvc == "active":
+		nftState = protectionActive
+	case isInactiveServiceState(nftSvc):
+		nftState = protectionInactive
+	}
+
+	firewallState := protectionUnknown
+	switch {
+	case ufwState == protectionActive || firewalldState == protectionActive || nftState == protectionActive:
+		firewallState = protectionActive
+	case ufwState == protectionInactive && firewalldState == protectionInactive && nftState == protectionInactive:
+		firewallState = protectionInactive
+	}
+
+	fail2banState := protectionUnknown
+	f2bSvc := strings.ToLower(strings.TrimSpace(kv["SVC_fail2ban"]))
+	f2bProc := strings.ToLower(strings.TrimSpace(kv["FAIL2BAN_PROC"]))
+	switch {
+	case f2bSvc == "active" || f2bProc == "running":
+		fail2banState = protectionActive
+	case isInactiveServiceState(f2bSvc) || f2bProc == "stopped":
+		fail2banState = protectionInactive
+	}
 
 	fwStatus := "未启用"
 	switch {
-	case ufwActive:
+	case ufwState == protectionActive:
 		fwStatus = "UFW 已启用"
-	case firewalldActive:
+	case firewalldState == protectionActive:
 		fwStatus = "firewalld 已启用"
-	case nftActive:
+	case nftState == protectionActive:
 		fwStatus = "nftables 已启用"
 	}
 	f2bStatus := "Fail2Ban 未运行"
-	if fail2banActive {
+	if fail2banState == protectionActive {
 		f2bStatus = "Fail2Ban 运行中"
 	}
-	f.Evidence = truncateEvidence(section, maxEvidenceRunes)
+
+	if firewallState == protectionUnknown || fail2banState == protectionUnknown {
+		// 任一防护状态未知时不能判定为通过或高危；已确认的独立关闭项仍保留风险提示，但不生成加固模板。
+		switch {
+		case firewallState == protectionInactive && fail2banState == protectionUnknown:
+			f.Status = CheckIncomplete
+			f.Severity = SeverityMedium
+			f.Summary = "主机防火墙（ufw/firewalld/nftables）已确认未启用，但 Fail2Ban 状态未知，无法确认整体防护。"
+			f.Recommendation = "先确认 Fail2Ban 服务与进程状态，再评估是否生成防火墙启用剧本。"
+		case firewallState == protectionUnknown && fail2banState == protectionInactive:
+			f.Status = CheckIncomplete
+			f.Severity = SeverityMedium
+			f.Summary = "Fail2Ban 已确认未运行，但主机防火墙状态未知，无法确认整体防护。"
+			f.Recommendation = "先确认主机防火墙状态，再评估是否生成 Fail2Ban 防护剧本。"
+		case firewallState == protectionUnknown && fail2banState == protectionUnknown:
+			return markIncomplete("主机防火墙与 Fail2Ban 状态均未知，无法判断防护是否启用。", "使用具备相应权限的账号确认 systemctl/服务与进程状态后重新体检。")
+		case firewallState == protectionActive && fail2banState == protectionUnknown:
+			return markIncomplete(fmt.Sprintf("%s，但 Fail2Ban 状态未知，无法确认防爆破防护。", fwStatus), "确认 Fail2Ban 服务与进程状态后重新体检。")
+		default:
+			return markIncomplete("Fail2Ban 运行中，但主机防火墙状态未知，无法确认防火墙防护。", "使用具备相应权限的账号确认 ufw/firewalld/nftables 状态后重新体检。")
+		}
+		return f
+	}
 
 	switch {
-	case !firewallActive && !fail2banActive:
+	case firewallState == protectionInactive && fail2banState == protectionInactive:
 		f.Severity = SeverityHigh
 		f.Summary = "主机防火墙（ufw/firewalld/nftables）与 Fail2Ban 均未启用。"
 		f.Recommendation = "优先生成防火墙放行当前 SSH 端口并开启防护的剧本，随后部署 Fail2Ban。"
 		f.RemediationTemplate = TemplateEnableFirewall
-	case !firewallActive && fail2banActive:
+	case firewallState == protectionInactive && fail2banState == protectionActive:
 		f.Severity = SeverityMedium
-		f.Summary = fmt.Sprintf("主机防火墙未启用（%s），仅 Fail2Ban 运行中。", fwStatus)
+		f.Summary = "主机防火墙未启用，仅 Fail2Ban 运行中。"
 		f.Recommendation = "生成防锁死防火墙启用剧本（自动先放行 SSH 端口）。"
 		f.RemediationTemplate = TemplateEnableFirewall
-	case firewallActive && !fail2banActive:
+	case firewallState == protectionActive && fail2banState == protectionInactive:
 		f.Severity = SeverityMedium
 		f.Summary = fmt.Sprintf("%s，但未检测到 Fail2Ban 防爆破守护进程。", fwStatus)
 		f.Recommendation = "生成 Fail2Ban 安装与 sshd 防护配置剧本。"
