@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 )
@@ -84,6 +85,20 @@ func SetProjectPin(dir, id, previous string, next *Pin) error {
 
 // SaveWithProjectPins adds first-use dependencies while holding the project lock.
 func SaveWithProjectPins(dir string, pins map[string]Pin, save func() error) error {
+	return saveProjectPins(dir, nil, pins, save)
+}
+
+// SaveWithExactProjectPins is for self-contained documents whose complete
+// dependency set is known. It removes unused pins only if the lock still
+// matches the reviewed snapshot. Changing an existing version is forbidden.
+func SaveWithExactProjectPins(dir string, previous ProjectLock, pins map[string]Pin, save func() error) error {
+	if previous.Version != 1 || previous.Plugins == nil {
+		return errors.New("missing project lock snapshot")
+	}
+	return saveProjectPins(dir, &previous, pins, save)
+}
+
+func saveProjectPins(dir string, previous *ProjectLock, pins map[string]Pin, save func() error) error {
 	if err := validateProjectPins(pins); err != nil {
 		return err
 	}
@@ -93,34 +108,32 @@ func SaveWithProjectPins(dir string, pins map[string]Pin, save func() error) err
 		if err != nil {
 			return err
 		}
+		if previous != nil && !maps.Equal(previous.Plugins, lock.Plugins) {
+			return errors.New("project plugin selection changed; refresh the project")
+		}
+		next := ProjectLock{Version: 1, Plugins: make(map[string]Pin)}
+		if previous == nil {
+			maps.Copy(next.Plugins, lock.Plugins)
+		}
 		for id, pin := range pins {
 			if current, exists := lock.Plugins[id]; exists && current != pin {
 				return fmt.Errorf("project plugin %s uses version %s (%s); reload the project before saving", id, current.Version, current.Digest)
 			}
+			next.Plugins[id] = pin
 		}
-		var added []string
-		for id, pin := range pins {
-			if _, exists := lock.Plugins[id]; !exists {
-				lock.Plugins[id] = pin
-				added = append(added, id)
-			}
-		}
-		if len(added) == 0 {
+		if maps.Equal(next.Plugins, lock.Plugins) {
 			return save()
 		}
 		_, statErr := os.Lstat(filename)
 		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
 		}
-		if err := atomicJSON(filename, lock); err != nil {
+		if err := atomicJSON(filename, next); err != nil {
 			return err
 		}
 		if err := save(); err != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
 				return errors.Join(err, os.Remove(filename))
-			}
-			for _, id := range added {
-				delete(lock.Plugins, id)
 			}
 			return errors.Join(err, atomicJSON(filename, lock))
 		}
