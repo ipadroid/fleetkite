@@ -337,6 +337,7 @@ function applyHealthField(task: AuditPlanTaskDraft, field: HealthThresholdKey, v
 export interface AuditPlanEditorProps {
   source: string;
   onChange: (source: string) => void;
+  onInvalidEdit?: (invalid: boolean) => void;
   disabled?: boolean;
 }
 
@@ -345,7 +346,7 @@ interface EditorState {
   draft: AuditPlanDraft | null;
 }
 
-export function AuditPlanEditor({ source, onChange, disabled }: AuditPlanEditorProps) {
+export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: AuditPlanEditorProps) {
   const { language } = useI18n();
   const lang: Language = language === 'en' ? 'en' : 'zh';
   const rawId = useId();
@@ -357,6 +358,7 @@ export function AuditPlanEditor({ source, onChange, disabled }: AuditPlanEditorP
     return initial.ok ? { mode: 'graph', draft: initial.draft } : { mode: 'yaml', draft: null };
   });
   const { mode, draft } = editorState;
+  const [incomplete, setIncomplete] = useState(false);
   const lastEmittedSource = useRef<string | null>(null);
   const userMode = useRef<'graph' | 'yaml' | null>(null);
   const graphTabRef = useRef<HTMLButtonElement>(null);
@@ -386,6 +388,10 @@ export function AuditPlanEditor({ source, onChange, disabled }: AuditPlanEditorP
   const updateDraft = (next: AuditPlanDraft) => {
     setEditorState((previous) => ({ ...previous, draft: next, mode: 'graph' }));
     const serialized = serializeAuditPlanDraft(next);
+    // While a field is incomplete, the parent's source is still the previous
+    // valid document. Never save, run or switch views using that stale text.
+    setIncomplete(!serialized.ok);
+    onInvalidEdit?.(!serialized.ok);
     if (!serialized.ok) return;
     if (serialized.source !== source) {
       lastEmittedSource.current = serialized.source;
@@ -402,13 +408,13 @@ export function AuditPlanEditor({ source, onChange, disabled }: AuditPlanEditorP
   };
 
   const activateGraph = () => {
-    if (disabled || !parsed.ok) return;
+    if (disabled || showGraph || !parsed.ok) return;
     userMode.current = 'graph';
     setEditorState({ mode: 'graph', draft: parsed.draft });
   };
 
   const activateYaml = () => {
-    if (disabled) return;
+    if (disabled || incomplete) return;
     userMode.current = 'yaml';
     setEditorState((previous) => ({ ...previous, mode: 'yaml' }));
   };
@@ -417,7 +423,7 @@ export function AuditPlanEditor({ source, onChange, disabled }: AuditPlanEditorP
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     if (showGraph) {
-      if (disabled) return;
+      if (disabled || incomplete) return;
       activateYaml();
       yamlTabRef.current?.focus();
     } else if (parsed.ok && !disabled) {
@@ -511,7 +517,7 @@ export function AuditPlanEditor({ source, onChange, disabled }: AuditPlanEditorP
             aria-controls={yamlPanelId}
             tabIndex={showGraph ? -1 : 0}
             className="audit-plan-tab"
-            disabled={disabled}
+            disabled={disabled || incomplete}
             onClick={activateYaml}
             onKeyDown={handleTabKeyDown}
           >

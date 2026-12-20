@@ -1,0 +1,19 @@
+dialog.audit-workbench {
+  margin: auto;
+  width: min(920px, 94vw);
+  padding: 0;
+  color: var(--text-primary);
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+.audit-workbench[open] { display: flex; flex-direction: column; }
+.audit-workbench::backdrop { background: rgb(15 23 42 / 45%); }
+.audit-workbench > header, .audit-workbench > footer { padding: 16px 22px; margin: 0; }
+.audit-workbench > header { border-bottom: 1px solid var(--border-default); }
+.audit-workbench-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; padding: 18px 22px; overflow-y: auto; }
+.audit-workbench-line { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.audit-workbench-line > select { width: auto; flex: 1 1 220px; min-width: 0; }
+.audit-workbench-line > strong { flex: 1; font-size: 14px; }
+.audit-workbench > footer { border-top: 1px solid var(--border-default); background: var(--bg-subtle); }
+.audit-workbench-error { margin: 0; padding: 10px 22px; background: var(--danger-bg); color: var(--danger-text); overflow-wrap: anywhere; font-size: 13px; }
+.audit-workbench-notice { margin: 0; padding: 10px 22px; background: var(--success-bg); color: var(--success-text); font-size: 13px; }

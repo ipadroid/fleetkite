@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useToast } from '../components/common/Toast';
+import { AuditPlanDialog } from '../components/SecurityAudit/AuditPlanDialog';
 import { AuditPolicyModal } from '../components/SecurityAudit/AuditPolicyModal';
 import { AuditScriptModal } from '../components/SecurityAudit/AuditScriptModal';
 import {
@@ -74,6 +75,7 @@ export function SecurityAudit({
   const [progress, setProgress] = useState<SecurityAuditProgress | null>(null);
   const [creatingTemplate, setCreatingTemplate] = useState<string>('');
   const [creatingAuditPlaybook, setCreatingAuditPlaybook] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
   const [scriptModalOpen, setScriptModalOpen] = useState(false);
   const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({});
@@ -377,6 +379,9 @@ export function SecurityAudit({
             <p className="page-subtitle">{t('security.subtitle')}</p>
           </div>
           <div className="inventory-toolbar">
+            <button className="btn btn-secondary" disabled={scanning || loading} onClick={() => setPlanOpen(true)}>
+              {t('security.sourceAuditPlan')}
+            </button>
             <button
               type="button"
               className="btn btn-secondary"
@@ -777,6 +782,16 @@ export function SecurityAudit({
           onCancel={() => setReportToDelete(null)}
         />
 
+        {planOpen && <AuditPlanDialog hosts={hosts} onClose={() => setPlanOpen(false)}
+          onReport={report => {
+            setPlanOpen(false);
+            setCurrentReport(report);
+            setSelectedHostId(report.hosts[0]?.host_id ?? null);
+            setFindingFilter('all');
+            setExpandedEvidence({});
+            setActiveTab('report');
+            void api.security.listReports(50).then(setReports).catch(err => toast.error(String(err)));
+          }} />}
         <AuditPolicyModal
           open={policyModalOpen}
           onClose={() => setPolicyModalOpen(false)}
