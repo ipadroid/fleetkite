@@ -107,6 +107,8 @@ The desktop app has a dedicated security audit workbench that runs **8 agentless
 
 It produces a 0–100 health score with red / yellow / blue / green risk items, and can export an offline HTML report.
 
+**Development build · Audit results and scoring.** Built-in audits do not collect checks that are disabled. Incomplete checks are shown separately from passed checks, while confirmed risks remain. Only hosts with applicable checks whose checks have all completed receive a formal score; reports show coverage (completed / applicable checks) and the number of scored hosts, and display `—` when no formal score is available. Historical reports keep the results recorded at the time and are not recalculated. A listener on all interfaces only describes the listening scope and does not confirm public reachability. An SSH log sample is not a full 24 hours, and a failed read is not counted as zero.
+
 For the frequent risks (SSH hardening, a basic firewall, Fail2ban) the desktop app can generate a standard hardening playbook **with its own safety preconditions** and jump to the playbook workbench. The playbook never changes a live configuration silently: you confirm the change with a diff preview (`--check --diff`) and then run it.
 
 <Callout title="The audit is read-only; hardening needs consent">
