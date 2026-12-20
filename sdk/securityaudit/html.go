@@ -101,6 +101,36 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
 			return g
 		}
 	},
+	"comparisonStateLabel": func(state string) string {
+		switch state {
+		case AuditChangeNew:
+			return "新增"
+		case AuditChangePersistent:
+			return "持续"
+		case AuditChangeResolved:
+			return "已解决"
+		case AuditChangeIncomplete:
+			return "缺测"
+		case AuditChangeDisabled:
+			return "停用"
+		case AuditChangeChanged:
+			return "口径变化"
+		default:
+			return state
+		}
+	},
+	"comparisonStateBadgeClass": func(state string) string {
+		switch state {
+		case AuditChangeResolved:
+			return "badge-comparison-resolved"
+		case AuditChangePersistent:
+			return "badge-comparison-persistent"
+		case AuditChangeChanged:
+			return "badge-comparison-changed"
+		default:
+			return "badge-info"
+		}
+	},
 }).Parse(`<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -215,6 +245,9 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
   .badge-status-checked { color: var(--pass); background: var(--pass-bg); }
   .badge-status-incomplete { color: var(--medium); background: var(--medium-bg); }
   .badge-status-disabled { color: var(--info); background: var(--info-bg); }
+  .badge-comparison-resolved { color: var(--pass); background: var(--pass-bg); }
+  .badge-comparison-persistent { color: var(--high); background: var(--high-bg); }
+  .badge-comparison-changed { color: var(--low); background: var(--low-bg); }
   .finding-summary { font-size: 13.5px; margin-bottom: 6px; }
   .finding-rec { font-size: 12.5px; color: #334155; margin-bottom: 6px; }
   pre {
@@ -255,6 +288,11 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
       </div>
       {{end}}
       {{end}}
+      {{if or .ReleaseID .ReleaseDigest}}
+      <div class="meta">
+        发布版 ID：{{.ReleaseID}} · 发布版摘要：{{if .ReleaseDigest}}{{.ReleaseDigest}}{{else}}—{{end}}
+      </div>
+      {{end}}
     </div>
     {{if .ScoreUnavailable}}
     <div class="score-box score-box-unavailable">
@@ -283,6 +321,32 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
     <div class="stat"><div class="stat-val">{{$coverage.Completed}} / {{$coverage.Applicable}}</div><div class="stat-lbl">检查覆盖（完成 / 应检）</div></div>
     <div class="stat"><div class="stat-val" style="color:var(--medium)">{{$coverage.Incomplete}}</div><div class="stat-lbl">未完成检查</div></div>
     <div class="stat"><div class="stat-val" style="color:var(--info)">{{$coverage.Disabled}}</div><div class="stat-lbl">已禁用检查</div></div>
+  </div>
+  {{end}}
+
+  {{if eq .SourceType "playbook"}}
+  <div class="card" style="border-color:#fde68a;background:#fffbeb;">
+    <strong>传统推断评分</strong>
+    <div class="meta">本报告来自自定义巡检剧本，评分由标记解析与任务状态推断，历史结果不重算，与版本化评分口径不能直接比较涨跌。</div>
+  </div>
+  {{end}}
+
+  {{if .Comparison}}
+  <div class="card">
+    <h2 style="margin:0 0 10px;font-size:15px;">与上次体检对比</h2>
+    <div class="meta">上次报告 ID：{{.Comparison.PreviousID}}</div>
+    {{if .Comparison.Changes}}
+    <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;">
+      {{range .Comparison.Changes}}
+      <li>
+        <span class="badge {{comparisonStateBadgeClass .State}}" data-state="{{.State}}">{{comparisonStateLabel .State}}</span>
+        主机 #{{.HostID}} · 检查 {{.ID}}
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <div class="meta">无变化</div>
+    {{end}}
   </div>
   {{end}}
 

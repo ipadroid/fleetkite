@@ -135,6 +135,9 @@ type Report struct {
 	AuditProtocol     int               `json:"audit_protocol,omitempty"`
 	PlanSHA256        string            `json:"plan_sha256,omitempty"`
 	PluginDigests     map[string]string `json:"plugin_digests,omitempty"`
+	ReleaseID         int64             `json:"release_id,omitempty"`
+	ReleaseDigest     string            `json:"release_digest,omitempty"`
+	Comparison        *AuditComparison  `json:"comparison,omitempty"`
 	ScheduledTaskID   int64             `json:"scheduled_task_id,omitempty"`
 	ScheduledTaskName string            `json:"scheduled_task_name,omitempty"`
 	TargetSummary     string            `json:"target_summary"`
@@ -171,4 +174,18 @@ type Progress struct {
 	CurrentHost  string `json:"current_host"`
 	HostID       int64  `json:"host_id"`
 	Status       string `json:"status"`
+}
+
+// AuditComparison 表示同一方案版本口径下与上次体检的对比结果。
+// 只保留资产、检查 ID 和变化状态，不包含证据、摘要或建议。
+type AuditComparison struct {
+	PreviousID int64         `json:"previous_id"`
+	Changes    []AuditChange `json:"changes"`
+}
+
+// AuditChange 表示单个资产上稳定检查 ID 的变化。
+type AuditChange struct {
+	HostID int64  `json:"host_id"`
+	ID     string `json:"id"`
+	State  string `json:"state"`
 }
