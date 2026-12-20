@@ -1,11 +1,29 @@
 import { useConfirmation } from '../components/common/useConfirmation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { api } from '../services/api';
 import type { ManagedPlugin, PluginApprovalScopes } from '../services/api';
+import { previewPluginChange } from '../services/pluginImpact';
 import { PluginApprovalDialog } from './PluginApprovalDialog';
+import { PluginImpactDialog } from './PluginImpactDialog';
 import { PluginUpgradeDialog } from './PluginUpgradeDialog';
+import {
+  createRequestTracker, entryBlockReason, impactTargetMatches, isBlockingIssue, loadImpactEntries,
+  reviewEntries, reviewReport,
+} from './pluginImpactReview';
+import type { ImpactEntry, ImpactProject } from './pluginImpactReview';
 import './PluginManager.css';
+
+interface ImpactState {
+  mode: 'switch' | 'upgrade';
+  requestID: number;
+  pluginId: string;
+  digest: string;
+  version: string;
+  projects: ImpactProject[];
+  entries: ImpactEntry[];
+  loading: boolean;
+}
 
 export function PluginManager() {
   const { language, t } = useI18n();
@@ -22,6 +40,11 @@ export function PluginManager() {
   const [upgrade, setUpgrade] = useState(false);
   const [upgradeSelected, setUpgradeSelected] = useState<number[]>([]);
   const [upgradeError, setUpgradeError] = useState('');
+
+  const [impact, setImpact] = useState<ImpactState>();
+  const [impactAcknowledged, setImpactAcknowledged] = useState(false);
+  const impactRequests = useRef(createRequestTracker()).current;
+  const latestSelection = useRef({ id: '', digest: '', targetID: '', upgradeSelected: [] as number[] });
 
   async function refresh(preferred?: string) {
     const data = await api.plugins.list();
@@ -42,8 +65,6 @@ export function PluginManager() {
       setBusy(false);
     }
   }
-  useEffect(() => { void operate(refresh); }, []);
-
   const active = catalogue?.plugins.find(entry => entry.info.sha256 === digest);
   const id = active?.info.name ?? '';
   const packageLabel = `${id}@${active?.info.version} (${digest.slice(0, 12)})`;
@@ -55,6 +76,14 @@ export function PluginManager() {
     return pin && active?.upgradeProjects?.includes(project.id)
       ? [{ id: project.id, name: project.name, version: pin.version, digest: pin.sha256 }] : [];
   });
+  latestSelection.current = { id, digest, targetID, upgradeSelected };
+  useEffect(() => { void operate(refresh); }, []);
+  useEffect(() => () => { impactRequests.cancel(); }, [impactRequests]);
+  useEffect(() => {
+    impactRequests.cancel();
+    setImpact(current => current && current.pluginId === id && current.digest === digest ? current : undefined);
+    setImpactAcknowledged(false);
+  }, [id, digest, impactRequests]);
 
   async function openApproval() {
     if (!active) return;
@@ -68,29 +97,142 @@ export function PluginManager() {
     setUpgrade(true);
   }
 
-  async function applyUpgrade() {
-    if (!active?.approval) return;
+  function clearImpact() {
+    impactRequests.cancel();
+    setImpact(undefined);
+    setImpactAcknowledged(false);
+  }
+
+  function closeImpact() {
+    if (busy) return;
+    const mode = impact?.mode;
+    clearImpact();
+    if (mode === 'upgrade') setUpgrade(true);
+  }
+
+  function blockedEntryMessage(entry: ImpactEntry) {
+    const reason = entryBlockReason(entry);
+    if (reason === 'preview-failed') {
+      return label(`无法读取检查报告：${entry.error ?? ''}`, `Could not read the check report: ${entry.error ?? ''}`);
+    }
+    if (reason === 'missing-report') return label('缺少检查报告', 'Check report missing');
+    const issue = entry.report?.issues.find(isBlockingIssue);
+    return label(
+      `错误级检查问题${issue ? `（${issue.location}：${issue.message}）` : ''}，已阻止升级`,
+      `Error-level check issue${issue ? ` (${issue.location}: ${issue.message})` : ''} blocked the upgrade`,
+    );
+  }
+
+  async function previewSwitch(projectID: number, projectName: string, previousVersion: string, previousDigest: string) {
+    if (!active) return;
+    setError('');
+    setStatus('');
+    setImpactAcknowledged(false);
+    const requestID = impactRequests.begin();
+    const projects: ImpactProject[] = [{ id: projectID, name: projectName, version: previousVersion, digest: previousDigest }];
+    const snapshot = { pluginId: id, digest, version: active.info.version };
+    setImpact({ mode: 'switch', requestID, ...snapshot, projects, entries: [], loading: true });
+    const entries = await loadImpactEntries(projects, snapshot.pluginId, snapshot.digest, previewPluginChange);
+    if (!impactRequests.isCurrent(requestID)) return;
+    const latest = latestSelection.current;
+    if (!impactTargetMatches(
+      { pluginId: snapshot.pluginId, digest: snapshot.digest, projectIds: [projectID] },
+      { pluginId: latest.id, digest: latest.digest, projectIds: latest.targetID ? [Number(latest.targetID)] : [] },
+    )) {
+      setImpact(current => current && current.requestID === requestID ? undefined : current);
+      return;
+    }
+    setImpact(current => current && current.requestID === requestID ? { ...current, entries, loading: false } : current);
+  }
+
+  async function previewUpgrade() {
+    if (!active) return;
+    const chosen = upgradeProjects.filter(project => upgradeSelected.includes(project.id));
+    if (!chosen.length) return;
+    const projects: ImpactProject[] = chosen.map(project => ({
+      id: project.id, name: project.name, version: project.version, digest: project.digest,
+    }));
+    const snapshot = { pluginId: id, digest, version: active.info.version };
+    setError('');
+    setUpgradeError('');
+    setImpactAcknowledged(false);
+    const requestID = impactRequests.begin();
+    setImpact({ mode: 'upgrade', requestID, ...snapshot, projects, entries: [], loading: true });
+    setUpgrade(false);
+    const entries = await loadImpactEntries(projects, snapshot.pluginId, snapshot.digest, previewPluginChange);
+    if (!impactRequests.isCurrent(requestID)) return;
+    const latest = latestSelection.current;
+    if (!impactTargetMatches(
+      { pluginId: snapshot.pluginId, digest: snapshot.digest, projectIds: projects.map(project => project.id) },
+      { pluginId: latest.id, digest: latest.digest, projectIds: latest.upgradeSelected },
+    )) {
+      setImpact(current => current && current.requestID === requestID ? undefined : current);
+      return;
+    }
+    setImpact(current => current && current.requestID === requestID ? { ...current, entries, loading: false } : current);
+  }
+
+  async function confirmSwitch() {
+    if (!impact || impact.mode !== 'switch' || impact.loading || busy) return;
+    const entry = impact.entries[0];
+    const project = impact.projects[0];
+    if (!entry || !project || !entry.report) return;
+    if (!reviewReport(entry.report, impactAcknowledged).canConfirm) return;
+    if (impact.pluginId !== id || impact.digest !== digest || String(project.id) !== targetID) return;
+    const snapshot = impact;
+    await operate(async () => {
+      await api.plugins.changeProject(project.id, snapshot.pluginId, project.digest, snapshot.digest);
+      await refresh();
+      setTargetID('');
+      setStatus(label('项目依赖已更新。', 'Project dependency updated.'));
+    });
+    impactRequests.cancel();
+    setImpact(current => current && current.requestID === snapshot.requestID ? undefined : current);
+    setImpactAcknowledged(false);
+  }
+
+  async function confirmUpgrade() {
+    if (!impact || impact.mode !== 'upgrade' || impact.loading || busy) return;
+    const review = reviewEntries(impact.entries, impactAcknowledged);
+    if (!review.canApply) return;
+    if (impact.pluginId !== id || impact.digest !== digest) return;
+    const snapshot = impact;
     setBusy(true);
     setUpgradeError('');
     let upgraded = 0;
     const failed: string[] = [];
     const retry: number[] = [];
     try {
-      for (const project of upgradeProjects.filter(project => upgradeSelected.includes(project.id))) {
+      for (const entry of snapshot.entries) {
+        if (!review.eligibleIds.includes(entry.project.id)) {
+          failed.push(entry.project.name + ' · ' + blockedEntryMessage(entry));
+          retry.push(entry.project.id);
+          continue;
+        }
         try {
-          await api.plugins.changeProject(project.id, id, project.digest, digest);
+          await api.plugins.changeProject(entry.project.id, snapshot.pluginId, entry.project.digest, snapshot.digest);
           upgraded++;
         } catch (err) {
-          failed.push(project.name + ' · ' + String(err));
-          retry.push(project.id);
+          failed.push(entry.project.name + ' · ' + String(err));
+          retry.push(entry.project.id);
         }
       }
-      await refresh(digest);
+      await refresh(snapshot.digest);
+      impactRequests.cancel();
+      setImpact(undefined);
+      setImpactAcknowledged(false);
       setUpgradeSelected(retry);
       if (failed.length === 0) setUpgrade(false);
-      else setUpgradeError(failed.join('\n'));
+      else {
+        setUpgrade(true);
+        setUpgradeError(failed.join('\n'));
+      }
       setStatus(label(`已升级 ${upgraded} 个项目。`, `Upgraded ${upgraded} projects.`));
     } catch (err) {
+      impactRequests.cancel();
+      setImpact(undefined);
+      setImpactAcknowledged(false);
+      setUpgrade(true);
       setUpgradeError(String(err));
     } finally {
       setBusy(false);
@@ -117,16 +259,12 @@ export function PluginManager() {
   async function pin() {
     if (!target || !active) return;
     const previous = target.pins?.[id];
-    if (previous && !await requestConfirm({
-      title: label('切换版本', 'Switch version'),
-      message: label(
-        `将「${target.name}」中的 ${id} 从 ${previous.version}（${previous.sha256.slice(0, 12)}）切换到 ${active.info.version}（${digest.slice(0, 12)}）？`,
-        `Switch ${id} in “${target.name}” from ${previous.version} (${previous.sha256.slice(0, 12)}) to ${active.info.version} (${digest.slice(0, 12)})?`,
-      ),
-      confirmLabel: label('切换版本', 'Switch version'),
-    })) return;
+    if (previous) {
+      await previewSwitch(target.id, target.name, previous.version, previous.sha256);
+      return;
+    }
     await operate(async () => {
-      await api.plugins.changeProject(target.id, id, previous?.sha256 ?? '', digest);
+      await api.plugins.changeProject(target.id, id, '', digest);
       await refresh();
       setTargetID('');
       setStatus(label('项目依赖已更新。', 'Project dependency updated.'));
@@ -160,7 +298,10 @@ export function PluginManager() {
         <h2>{label('已安装版本', 'Installed versions')}</h2>
         {catalogue?.plugins.map(entry => <button type="button" key={entry.info.sha256} className="plugin-list-item"
           aria-pressed={entry.info.sha256 === digest} disabled={busy}
-          onClick={() => { setDigest(entry.info.sha256); setTargetID(''); setError(''); setStatus(''); }}>
+          onClick={() => {
+            clearImpact();
+            setDigest(entry.info.sha256); setTargetID(''); setError(''); setStatus('');
+          }}>
           <strong>{entry.info.manifest.title}</strong>
           <span>{entry.info.name}</span>
           <small>{entry.info.version} · {entry.info.sha256.slice(0, 12)}</small>
@@ -234,7 +375,10 @@ export function PluginManager() {
           </li>)}</ul> : <p>{label('此版本尚未关联项目。', 'This version is not linked to a project.')}</p>}
           <div className="plugin-project-picker">
             <select className="form-input" disabled={busy} aria-label={label('选择剧本项目', 'Choose playbook project')}
-              value={targetID} onChange={event => setTargetID(event.target.value)}>
+              value={targetID} onChange={event => {
+                clearImpact();
+                setTargetID(event.target.value);
+              }}>
               <option value="">{label('选择剧本项目', 'Choose playbook project')}</option>
               {catalogue?.projects.filter(project => project.pins?.[id]?.sha256 !== digest).map(project =>
                 <option key={project.id} value={project.id} disabled={!!project.lockError}>{project.name}
@@ -266,7 +410,7 @@ export function PluginManager() {
         </footer>
       </section>
     </div>}
-    {upgrade && active && !approval && <PluginUpgradeDialog zh={language === 'zh'} name={id}
+    {upgrade && active && !approval && !impact && <PluginUpgradeDialog zh={language === 'zh'} name={id}
       version={active.info.version} digest={digest} projects={upgradeProjects} approved={!!active.approval}
       selected={upgradeSelected} busy={busy} error={upgradeError}
       onSelect={(project, checked) => setUpgradeSelected(current => checked ? [...current, project] : current.filter(id => id !== project))}
@@ -275,7 +419,13 @@ export function PluginManager() {
         setBusy(true);
         openApproval().catch(err => setUpgradeError(String(err))).finally(() => setBusy(false));
       }}
-      onApply={() => void applyUpgrade()} onClose={() => setUpgrade(false)} />}
+      onApply={() => void previewUpgrade()} onClose={() => setUpgrade(false)} />}
+    {impact && <PluginImpactDialog zh={language === 'zh'} mode={impact.mode} name={impact.pluginId}
+      version={impact.version} digest={impact.digest} projects={impact.projects} entries={impact.entries}
+      loading={impact.loading} busy={busy} acknowledged={impactAcknowledged}
+      onAcknowledge={setImpactAcknowledged}
+      onConfirm={() => void (impact.mode === 'switch' ? confirmSwitch() : confirmUpgrade())}
+      onClose={closeImpact} />}
     {approval && <PluginApprovalDialog plugin={approval.plugin} scopes={approval.scopes} onClose={() => setApproval(undefined)}
       onSaved={async () => {
         setApproval(undefined);
