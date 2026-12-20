@@ -76,6 +76,28 @@
   max-width: 300px;
 }
 
+.schedule-highlight-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  background: var(--primary-50, #eff6ff);
+  border-bottom: 1px solid var(--primary-100, #dbeafe);
+  color: var(--primary-700, #1d4ed8);
+  font-size: 12.5px;
+}
+
+.table tbody tr.schedule-row-highlighted {
+  background: var(--primary-50, #eff6ff);
+  box-shadow: inset 3px 0 0 var(--primary-500, #3b82f6);
+}
+
+.table tbody tr.schedule-row-highlighted:hover {
+  background: var(--primary-100, #dbeafe);
+}
+
 .schedule-switch {
   display: inline-flex;
   align-items: center;

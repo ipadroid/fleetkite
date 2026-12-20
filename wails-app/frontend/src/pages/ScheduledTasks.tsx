@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useToast } from '../components/common/Toast';
@@ -30,9 +30,17 @@ interface ScheduledTasksProps {
   onOpenSecurityReport?: (reportId: number) => void;
 }
 
+function isProjectTask(task: ScheduledTask, projectId: number): boolean {
+  const targetType = task.target_type || 'playbook';
+  if (targetType !== 'playbook') return false;
+  return task.target_ref.trim() === String(projectId);
+}
+
 export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistory, onOpenSecurityReport }: ScheduledTasksProps) {
   const { t, language } = useI18n();
+  const en = language === 'en';
   const toast = useToast();
+  const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
 
   const [activeTab, setActiveTab] = useState<'tasks' | 'channels'>('tasks');
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
@@ -44,6 +52,8 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'enabled' | 'paused'>('all');
+  const [highlightedProjectId, setHighlightedProjectId] = useState<number | null>(null);
+  const [pendingScrollProjectId, setPendingScrollProjectId] = useState<number | null>(null);
 
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<ScheduledTask | null>(null);
@@ -95,13 +105,27 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
   }, [loadAll]);
 
   useEffect(() => {
-    if (!destination?.createNonce) return;
-    setActiveTab('tasks');
-    setEditingTask(null);
-    setDefaultProjectId(destination.projectId);
-    setTaskModalOpen(true);
-    // 一次性消费跳转意图，避免切页后再次进入时重复弹出新建窗口
-    onConsumeDestination?.();
+    if (!destination) return;
+    if (destination.createNonce) {
+      setActiveTab('tasks');
+      setHighlightedProjectId(null);
+      setPendingScrollProjectId(null);
+      setEditingTask(null);
+      setDefaultProjectId(destination.projectId);
+      setTaskModalOpen(true);
+      // 一次性消费跳转意图，避免切页后再次进入时重复弹出新建窗口
+      onConsumeDestination?.();
+      return;
+    }
+    if (typeof destination.projectId === 'number' && Number.isFinite(destination.projectId) && destination.projectId > 0) {
+      setActiveTab('tasks');
+      // 清除筛选条件，确保目标剧本关联的全部任务均可见并可高亮定位
+      setSearchQuery('');
+      setStatusFilter('all');
+      setHighlightedProjectId(destination.projectId);
+      setPendingScrollProjectId(destination.projectId);
+      onConsumeDestination?.();
+    }
   }, [destination, onConsumeDestination]);
 
   const filteredTasks = useMemo(() => {
@@ -117,6 +141,28 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
       );
     });
   }, [tasks, searchQuery, statusFilter]);
+
+  const highlightedTaskCount = useMemo(() => {
+    if (highlightedProjectId === null) return 0;
+    return tasks.filter((item) => isProjectTask(item, highlightedProjectId)).length;
+  }, [tasks, highlightedProjectId]);
+
+  const highlightedProjectLabel = useMemo(() => {
+    if (highlightedProjectId === null) return '';
+    const match = projects.find((item) => item.id === highlightedProjectId);
+    return match ? `${match.name} (#${highlightedProjectId})` : `#${highlightedProjectId}`;
+  }, [projects, highlightedProjectId]);
+
+  useEffect(() => {
+    if (pendingScrollProjectId === null || loading || activeTab !== 'tasks') return;
+    const firstMatch = filteredTasks.find((item) => isProjectTask(item, pendingScrollProjectId));
+    if (firstMatch) {
+      const row = rowRefs.current.get(firstMatch.id);
+      row?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    }
+    // 无论是否找到匹配任务，均只执行一次自动滚动，避免后续刷新拉回滚动位置
+    setPendingScrollProjectId(null);
+  }, [pendingScrollProjectId, loading, activeTab, filteredTasks]);
 
   const handleToggleTask = async (task: ScheduledTask) => {
     try {
@@ -303,6 +349,30 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
               </div>
             </div>
 
+            {highlightedProjectId !== null && !loading && (
+              <div className="schedule-highlight-banner" role="status">
+                <span>
+                  {highlightedTaskCount > 0
+                    ? (en
+                      ? `Highlighted ${highlightedTaskCount} scheduled task${highlightedTaskCount > 1 ? 's' : ''} for project ${highlightedProjectLabel}.`
+                      : `已高亮项目 ${highlightedProjectLabel} 的 ${highlightedTaskCount} 条定时任务。`)
+                    : (en
+                      ? `No scheduled tasks found for project ${highlightedProjectLabel}.`
+                      : `未找到项目 ${highlightedProjectLabel} 关联的定时任务。`)}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setHighlightedProjectId(null);
+                    setPendingScrollProjectId(null);
+                  }}
+                >
+                  {en ? 'Clear highlight' : '清除高亮'}
+                </button>
+              </div>
+            )}
+
             {loading ? (
               <div className="loading" style={{ padding: '48px 0' }}>
                 <div className="spinner" />
@@ -328,8 +398,22 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredTasks.map((task) => (
-                      <tr key={task.id}>
+                    {filteredTasks.map((task) => {
+                      const isHighlighted =
+                        highlightedProjectId !== null && isProjectTask(task, highlightedProjectId);
+                      return (
+                      <tr
+                        key={task.id}
+                        ref={(el) => {
+                          if (el) {
+                            rowRefs.current.set(task.id, el);
+                          } else {
+                            rowRefs.current.delete(task.id);
+                          }
+                        }}
+                        className={isHighlighted ? 'schedule-row-highlighted' : undefined}
+                        data-highlighted={isHighlighted ? 'true' : undefined}
+                      >
                         <td style={{ paddingLeft: '20px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                             <strong style={{ color: '#0f172a', fontSize: '13.5px' }}>{task.name}</strong>
@@ -456,7 +540,8 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

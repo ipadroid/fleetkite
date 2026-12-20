@@ -44,6 +44,7 @@ interface ScheduledTaskModalProps {
   defaultTargetType?: ScheduledTargetType;
   defaultSecurityTarget?: SecurityAuditTargetRef;
   lockTargetType?: boolean;
+  lockProject?: boolean;
   projects: Project[];
   groups: Group[];
   hosts: Host[];
@@ -62,6 +63,7 @@ export function ScheduledTaskModal({
   defaultTargetType,
   defaultSecurityTarget,
   lockTargetType = false,
+  lockProject = false,
   projects,
   groups,
   hosts,
@@ -256,6 +258,11 @@ export function ScheduledTaskModal({
   const missingRelease = auditReleaseId > 0 && !selectedRelease;
   const auditModeValue = auditReleaseId > 0 ? `release:${auditReleaseId}` : '0';
 
+  const lockedProjectRef =
+    targetType === 'playbook' && lockProject && defaultProjectId
+      ? String(defaultProjectId)
+      : targetRef;
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
@@ -268,7 +275,7 @@ export function ScheduledTaskModal({
     const resolvedRef =
       targetType === 'security_audit'
         ? formatSecurityAuditTargetRef(currentAuditTarget)
-        : targetRef;
+        : lockedProjectRef;
     const input: ScheduledTaskInput = {
       name: name.trim(),
       enabled,
@@ -357,9 +364,12 @@ export function ScheduledTaskModal({
                   <select
                     className="form-input"
                     required
-                    disabled={busy}
-                    value={targetRef}
-                    onChange={(e) => setTargetRef(e.target.value)}
+                    disabled={busy || lockProject}
+                    value={lockedProjectRef}
+                    onChange={(e) => {
+                      if (lockProject) return;
+                      setTargetRef(e.target.value);
+                    }}
                   >
                     <option value="">{t('schedules.selectProject')}</option>
                     {projects.map((p) => (
@@ -662,7 +672,7 @@ export function ScheduledTaskModal({
               disabled={
                 busy ||
                 !cronValid ||
-                (targetType === 'playbook' ? !targetRef : Boolean(auditTargetValidationKey))
+                (targetType === 'playbook' ? !lockedProjectRef : Boolean(auditTargetValidationKey))
               }
             >
               {busy ? t('common.loading') : t('common.save')}
