@@ -42,7 +42,7 @@ func (a *FleetKite) openProjectRoleWorkspace(projectID int64, create bool) (*os.
 		defer root.Close()
 		bundle, err := openRoleSubdir(root, filepath.Base(project.BundleDirectory))
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("project assets directory is missing: %s", project.BundleDirectory)
+			return nil, fmt.Errorf("project assets directory is missing: %s: %w", project.BundleDirectory, err)
 		}
 		return bundle, err
 	}
@@ -141,6 +141,11 @@ func (a *FleetKite) GetProjectRole(projectID int64, name string) (*ProjectRoleFi
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.getProjectRoleLocked(projectID, name)
+}
+
+// getProjectRoleLocked reads all four editable role fields. Caller holds a.mu.
+func (a *FleetKite) getProjectRoleLocked(projectID int64, name string) (*ProjectRoleFiles, error) {
 	workspace, err := a.openProjectRoleWorkspace(projectID, false)
 	if err != nil {
 		return nil, err
@@ -211,6 +216,35 @@ func (a *FleetKite) SaveProjectRole(projectID int64, name string, create bool, f
 			return nil
 		})
 	}
+	return a.saveProjectRoleLocked(projectID, name, files)
+}
+
+// SaveProjectRoleIfCurrent edits an existing role only when all four current
+// fields match base exactly. Comparison, validation, and save share one lock.
+func (a *FleetKite) SaveProjectRoleIfCurrent(projectID int64, name string, files, base *ProjectRoleFiles) error {
+	if !config.ValidRoleName(name) || files == nil || base == nil {
+		return fmt.Errorf("invalid role %q", name)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, err := a.getProjectRoleLocked(projectID, name)
+	if err != nil {
+		if isProjectEditTargetMissing(err) {
+			return ErrProjectEditConflict
+		}
+		return err
+	}
+	if current.TasksContent != base.TasksContent ||
+		current.VarsContent != base.VarsContent ||
+		current.HandlersContent != base.HandlersContent ||
+		current.TemplatesContent != base.TemplatesContent {
+		return ErrProjectEditConflict
+	}
+	return a.saveProjectRoleLocked(projectID, name, files)
+}
+
+// saveProjectRoleLocked updates an existing role's entry files. Caller holds a.mu.
+func (a *FleetKite) saveProjectRoleLocked(projectID int64, name string, files *ProjectRoleFiles) error {
 	workspace, err := a.openProjectRoleWorkspace(projectID, false)
 	if err != nil {
 		return err

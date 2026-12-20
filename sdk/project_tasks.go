@@ -341,7 +341,11 @@ func (a *FleetKite) ReadProjectTaskFile(projectID int64, relPath string) (string
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.readProjectTaskFileLocked(projectID, clean)
+}
 
+// readProjectTaskFileLocked keeps the existing bundle/private/workspace read priority. Caller holds a.mu.
+func (a *FleetKite) readProjectTaskFileLocked(projectID int64, clean string) (string, error) {
 	project, err := a.store.GetProject(projectID)
 	if err != nil {
 		return "", err
@@ -398,7 +402,10 @@ func (a *FleetKite) SaveProjectTaskFileWithPluginPins(projectID int64, relPath, 
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.saveProjectTaskFileWithPluginPinsLocked(projectID, clean, content, createOnly, choices)
+}
 
+func (a *FleetKite) saveProjectTaskFileWithPluginPinsLocked(projectID int64, clean, content string, createOnly bool, choices map[string]string) error {
 	save := func() error {
 		return a.saveProjectTaskFileLocked(projectID, clean, content, createOnly)
 	}
@@ -406,6 +413,32 @@ func (a *FleetKite) SaveProjectTaskFileWithPluginPins(projectID int64, relPath, 
 		return save()
 	}
 	return a.saveWithPluginPinsLocked(projectID, choices, save)
+}
+
+// SaveProjectTaskFileIfCurrent 仅在当前读取到的任务文件内容与 baseContent 完全一致时保存，
+// 并沿用普通/私有、bundle 与工作区回退的既有读取语义。检查、钉选与写入处于同一临界区。
+func (a *FleetKite) SaveProjectTaskFileIfCurrent(projectID int64, relPath, content string, choices map[string]string, baseContent string) error {
+	clean, err := validateProjectTaskPath(relPath)
+	if err != nil {
+		return err
+	}
+	if int64(len(content)) > maxManagedFileSize {
+		return fmt.Errorf("file %s exceeds maximum size of 4 MiB", clean)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	current, err := a.readProjectTaskFileLocked(projectID, clean)
+	if err != nil {
+		if isProjectEditTargetMissing(err) {
+			return ErrProjectEditConflict
+		}
+		return err
+	}
+	if current != baseContent {
+		return ErrProjectEditConflict
+	}
+	return a.saveProjectTaskFileWithPluginPinsLocked(projectID, clean, content, false, choices)
 }
 
 // RenameProjectTaskFile 重命名项目自有目录（bundle 或 private）内的任务文件。

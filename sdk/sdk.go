@@ -301,6 +301,13 @@ func (a *FleetKite) GetProject(id int64) (*Project, error) {
 
 // UpdateProject updates an existing project
 func (a *FleetKite) UpdateProject(id int64, project *Project) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.updateProjectLocked(id, project)
+}
+
+// updateProjectLocked overwrites an existing project. Caller holds a.mu.
+func (a *FleetKite) updateProjectLocked(id int64, project *Project) error {
 	storeProject := &store.Project{
 		Name:        project.Name,
 		Config:      project.Config,

@@ -1,6 +1,7 @@
 package sdk
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -224,7 +225,32 @@ func (a *FleetKite) UpdateProjectWithPluginPins(id int64, project *Project, choi
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.saveWithPluginPinsLocked(id, choices, func() error { return a.UpdateProject(id, project) })
+	return a.saveWithPluginPinsLocked(id, choices, func() error { return a.updateProjectLocked(id, project) })
+}
+
+// UpdateProjectIfCurrent saves a project only when its stored playbook text
+// still equals baseConfig. The comparison, pin check, and save share one lock.
+func (a *FleetKite) UpdateProjectIfCurrent(id int64, project *Project, choices map[string]string, baseConfig string) error {
+	if project == nil {
+		return fmt.Errorf("project is required")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, err := a.store.GetProject(id)
+	if err != nil {
+		if isProjectEditTargetMissing(err) {
+			return ErrProjectEditConflict
+		}
+		return err
+	}
+	if current.Config != baseConfig {
+		return ErrProjectEditConflict
+	}
+	err = a.saveWithPluginPinsLocked(id, choices, func() error { return a.updateProjectLocked(id, project) })
+	if errors.Is(err, store.ErrProjectNotFound) {
+		return ErrProjectEditConflict
+	}
+	return err
 }
 
 // Caller holds a.mu. Both project editors must resolve the exact digest and
