@@ -1,17 +1,15 @@
-import type { Project } from '../services/api';
+import type { Project, ProjectActivity } from '../services/api';
 
-export type ProjectCategoryFilter = 'all' | 'ready' | 'archived';
+export type ProjectCategoryFilter = 'all' | 'pinned';
 
-/** 根据当前分类筛选与搜索关键词过滤剧本项目，空或纯空白关键词恢复当前筛选下的全部项目。 */
 export function filterProjects(
-  projects: Project[],
-  searchQuery: string,
-  categoryFilter: ProjectCategoryFilter = 'all',
+  projects: Project[], searchQuery: string, categoryFilter: ProjectCategoryFilter = 'all',
+  activity: ReadonlyMap<number, ProjectActivity> = new Map(),
 ): Project[] {
-  const byCategory = categoryFilter === 'archived' ? [] : projects;
   const search = searchQuery.trim().toLowerCase();
-  if (!search) return byCategory;
-  return byCategory.filter((project) => (project.name ?? '').toLowerCase().includes(search));
+  const pinned = (p: Project) => !!activity.get(p.id)?.pinned;
+  return projects.filter(p => (categoryFilter === 'all' || pinned(p)) && p.name.toLowerCase().includes(search))
+    .sort((a,b) => Number(pinned(b)) - Number(pinned(a)));
 }
 
 /** 从项目列表中移除已删除的项目。 */

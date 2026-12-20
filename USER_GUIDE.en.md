@@ -139,14 +139,20 @@ When choosing a different version before the first save, check both version numb
 
 Saving checks the CEL syntax of `when`, `failed_when`, `changed_when` and `until`. A single `=` in a comparison blocks the save and points to the line and column inside the expression. Use `==` for equality. Variable availability and the result of each condition are determined at runtime.
 
-**Development build · Project preflight**. Save your drafts, then open **More actions → Project preflight** in the playbook workspace. The offline report checks target matches, task arguments, statically referenced roles and task files, plugin pins and approvals. The report groups errors, warnings and deferred checks. Use the file, task and field paths to locate invalid conditions. Review warnings such as privilege escalation and removal. Dynamic references and templated plugin arguments need runtime checks. Preflight does not contact hosts, verify logins or predict remote changes.
+**Playbook workspace**
+
+Search playbooks and roles at the top of each list. Pin a project to keep it first. The buttons under each project duplicate, run, edit or delete it. A copy keeps the saved configuration, private tasks, roles, bundled files and plugin pins. It starts without schedules, webhooks or execution history.
+
+The line on each card shows the last run. Green means success, red means failure or interruption, blue means queued or running, and gray means no runs. Choose **More → Automation** to schedule the current playbook here. The clock opens the same dialog if no schedule exists. A blue clock takes you to Scheduled Tasks and highlights all schedules for the project, including paused ones.
+
+**Playbook preflight**. Open the status beside the last run or choose **More → Playbook preflight** after saving your drafts. The offline report checks target matches, task arguments, statically referenced roles and task files, plugin pins and approvals. The report groups errors, warnings and deferred checks. Use the file, task and field paths to locate invalid conditions. Review warnings such as privilege escalation and removal. Dynamic references and templated plugin arguments need runtime checks. Preflight does not contact hosts, verify logins or predict remote changes.
 
 **Development build · Security audit**. Built-in audits skip disabled checks. Reports keep confirmed findings and show how many applicable checks finished on each host. A host needs at least one applicable check and all such checks must finish for it to receive a score. If one of eight checks times out, the report shows 7/8 and a dash (`—`) for the score. The average includes only scored hosts and shows their count. Historical reports keep their original scores. Listening on all interfaces does not establish internet reachability. An SSH log sample may cover less than 24 hours. A log read error does not count as zero failures.
 
 **Development build · Start an audit**
 
 1. Open **Security audit → Start audit**. The default **Standard audit** has 16 checks. Choose **Quick audit** for eight daily checks. Both use the workspace switches, thresholds and allowed ports. Standard adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health and reboot status.
-2. Select up to 32 Linux hosts individually, by group or across the inventory. Click **Start audit** and review the plan and hosts. Verify the SSH fingerprint on first connection. Read-only checks never apply remediation.
+2. Select up to 32 Linux hosts individually, by group or across the inventory. Click **Start audit** and review the plan and hosts. Verify the SSH fingerprint on first connection. Read-only checks never apply remediation. The page shows the current step, elapsed time and completed host count. The report opens when the audit finishes.
 3. To repeat the audit, choose **Schedule**. The same task dialog used in Scheduled Tasks opens on this page with the selected scope and fixed version. Set the timing and notifications, then save to return to the audit page. Group membership and the full inventory are resolved at each scheduled run.
 4. Open **Reports** to review risks, incomplete checks and redacted evidence, or export offline HTML. Reports compare runs of the same plan by asset and check ID. Only an explicit pass resolves a risk. Version and coverage changes appear separately.
 

@@ -181,6 +181,13 @@ export interface Group {
   updated_at?: string;
 }
 
+export interface ProjectActivity {
+  project_id: number;
+  pinned: boolean;
+  last_status: string;
+  schedule_count: number;
+}
+
 export interface Project {
   id: number;
   name: string;
@@ -593,6 +600,15 @@ export function conditionSyntaxMessage(message: string, zh: boolean): string {
 }
 
 export const projectApi = {
+  async activity(): Promise<ProjectActivity[]> {
+    return await getApp().ListProjectActivity();
+  },
+  async setPinned(id: number, pinned: boolean): Promise<void> {
+    await getApp().SetProjectPinned(id, pinned);
+  },
+  async duplicate(id: number, english: boolean): Promise<number> {
+    return await getApp().DuplicateProject(id, english);
+  },
   async preflight(id: number): Promise<import('./pluginImpact').ProjectCheckReport> {
     return getApp().PreflightProject(id);
   },

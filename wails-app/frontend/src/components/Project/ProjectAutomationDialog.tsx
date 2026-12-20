@@ -19,10 +19,11 @@ import { ScheduledTaskModal } from '../Schedule/ScheduledTaskModal';
 const EMPTY_GROUPS: Group[] = [];
 const EMPTY_HOSTS: Host[] = [];
 
-export function ProjectAutomationDialog({ projectID, name, onClose, onSchedulesChanged }: {
+export function ProjectAutomationDialog({ projectID, name, createSchedule = false, onClose, onSchedulesChanged }: {
   projectID: number;
   name: string;
   onClose: () => void;
+  createSchedule?: boolean;
   onSchedulesChanged?: () => void;
 }) {
   const { t, language } = useI18n();
@@ -40,7 +41,7 @@ export function ProjectAutomationDialog({ projectID, name, onClose, onSchedulesC
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [taskModalOpen, setTaskModalOpen] = useState(false);
+  const [taskModalOpen, setTaskModalOpen] = useState(createSchedule);
   const [editingTask, setEditingTask] = useState<ScheduledTask | null>(null);
 
   const projectOptions = useMemo<Project[]>(
@@ -96,6 +97,8 @@ export function ProjectAutomationDialog({ projectID, name, onClose, onSchedulesC
   }, [taskModalOpen]);
 
   useEffect(() => {
+    void loadChannels();
+    if (createSchedule) return;
     let active = true;
     Promise.all([
       api.projects.getAutomation(projectID),
@@ -105,9 +108,8 @@ export function ProjectAutomationDialog({ projectID, name, onClose, onSchedulesC
       setState(value);
       setTasks(taskList);
     }).catch(err => { if (active) setError(String(err)); });
-    void loadChannels();
     return () => { active = false; };
-  }, [projectID, loadChannels]);
+  }, [projectID, loadChannels, createSchedule]);
 
   function openTaskModal(task: ScheduledTask | null) {
     suspendedForModalRef.current = true;
@@ -117,6 +119,7 @@ export function ProjectAutomationDialog({ projectID, name, onClose, onSchedulesC
   }
 
   function closeTaskModal() {
+    if (createSchedule) return onClose();
     suspendedForModalRef.current = false;
     setTaskModalOpen(false);
     setEditingTask(null);
@@ -251,7 +254,7 @@ export function ProjectAutomationDialog({ projectID, name, onClose, onSchedulesC
       onClose={closeTaskModal}
       onSaved={() => {
         toast.success(t('schedules.taskSaved'));
-        void refreshAutomation();
+        if (!createSchedule) void refreshAutomation().catch(err => setError(String(err)));
         onSchedulesChanged?.();
       }}
     />

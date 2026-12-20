@@ -1,3 +1,4 @@
+import { WorkspaceSearch } from '../components/common/WorkspaceSearch';
 import { useCollapsedPanel } from '../components/Layout/PanelToggle';
 import { Icon, IconButton } from '../components/common/ActionIcon';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
@@ -1427,105 +1428,14 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
           {/* ==================== 1. 中间/左栏：角色列表栏 ==================== */}
         <aside className="workspace-list workspace-role-list" aria-label={t('roles.title')} data-collapsed={listCollapsed} hidden={listCollapsed}>
           <div className="workspace-list-content" id="role-list-content">
-            {/* 顶栏操作区：搜索与新建角色按钮 */}
-            <div
-              style={{
-                padding: '16px',
-                borderBottom: '1px solid #f1f5f9',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                  <span style={{ fontSize: '18px', flexShrink: 0 }}>🎭</span>
-                  <span
-                    title={t('roles.title')}
-                    style={{
-                      fontSize: '15px',
-                      fontWeight: 700,
-                      color: '#0f172a',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {t('roles.title')}
-                  </span>
-                  <span
-                    style={{
-                      background: '#f1f5f9',
-                      color: '#475569',
-                      fontSize: '11px',
-                      padding: '1px 7px',
-                      borderRadius: '10px',
-                      fontWeight: 600,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {roles.length}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={startCreate}
-                    aria-label={t('roles.newRole')}
-                    title={t('roles.newRole')}
-                    style={{
-                      width: '28px',
-                      height: '28px',
-                      padding: 0,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderRadius: '6px',
-                    }}
-                  >
-                    <Icon name="plus" />
-                  </button>
-                  <IconButton
-                    icon="hosts"
-                    label={t('layout.collapse', { panel: t('roles.title') })}
-                    aria-controls="role-list-content"
-                    aria-expanded={!listCollapsed}
-                    onClick={toggleList}
-                  />
-                </div>
-              </div>
-
-              {/* 搜索框 */}
-              <div style={{ position: 'relative' }}>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder={t('roles.searchPlaceholder')}
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  style={{
-                    fontSize: '12px',
-                    height: '34px',
-                    paddingLeft: '32px',
-                    borderRadius: '8px',
-                    background: '#f8fafc',
-                    borderColor: '#e2e8f0',
-                  }}
-                />
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: '10px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    fontSize: '13px',
-                    color: '#94a3b8',
-                  }}
-                >
-                  🔍
-                </span>
-              </div>
+            <div className="workspace-search-row role-search-row">
+              <WorkspaceSearch label={t('roles.searchPlaceholder')} value={searchQuery} onChange={setSearchQuery} />
+              <button type="button" className="btn btn-primary btn-sm project-list-create-btn"
+                onClick={startCreate} aria-label={t('roles.newRole')} title={t('roles.newRole')}>
+                <Icon name="plus" />
+              </button>
+              <IconButton icon="hosts" label={t('layout.collapse', { panel: t('roles.title') })}
+                aria-controls="role-list-content" aria-expanded={!listCollapsed} onClick={toggleList} />
             </div>
 
             {/* 角色卡片列表 */}

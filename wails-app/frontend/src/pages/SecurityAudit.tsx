@@ -147,10 +147,10 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
   }, [loadBaseData]);
 
   useEffect(() => {
-    const cancelProgress = EventsOn('security:progress', (raw: unknown) => {
+    const cancelProgress = EventsOn('security:manual-progress', (raw: unknown) => {
       const p = raw as SecurityAuditProgress | undefined;
       if (p && typeof p.total_hosts === 'number' && p.total_hosts > 0) {
-        setProgress(p);
+        setProgress(previous => previous && previous.scanned_hosts > p.scanned_hosts ? previous : p);
       }
     });
     const cancelUpdated = EventsOn('security:updated', () => {

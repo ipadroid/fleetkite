@@ -30,7 +30,7 @@ func (a *App) RunSecurityAudit(hostIDs []int64) (*securityaudit.Report, error) {
 		hostIDs,
 		sdk.SecurityAuditOptions{TriggerSource: "manual"},
 		func(p securityaudit.Progress) {
-			a.emitEvent("security:progress", p)
+			a.emitEvent("security:manual-progress", p)
 		},
 	)
 	if err == nil && report != nil {
@@ -117,7 +117,7 @@ func (a *App) runSecurityTarget(scope string, groupIDs []int64, hostIDs []int64,
 			ReleaseID:     releaseID,
 		},
 		func(p securityaudit.Progress) {
-			a.emitEvent("security:progress", p)
+			a.emitEvent("security:manual-progress", p)
 		},
 	)
 	if err == nil && report != nil {

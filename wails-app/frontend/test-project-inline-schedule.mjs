@@ -62,7 +62,7 @@ const css = fs.readFileSync(
   assert.match(dialog, /openTaskModal\(null\)/);
   assert.match(dialog, /openTaskModal\(task\)/);
   assert.match(dialog, /toast\.success\(t\('schedules\.taskSaved'\)\);/);
-  assert.match(dialog, /void refreshAutomation\(\);/);
+  assert.match(dialog, /void refreshAutomation\(\)\.catch/);
   assert.match(dialog, /onSchedulesChanged\?\.\(\);/);
 
   // 保留 Webhook 能力

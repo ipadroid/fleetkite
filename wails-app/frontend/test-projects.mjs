@@ -22,9 +22,12 @@ assert.deepEqual(filterProjects(sampleProjects, '', 'all').map(p => p.id), [1, 2
 assert.deepEqual(filterProjects(sampleProjects, '   ', 'all').map(p => p.id), [1, 2, 3]);
 assert.deepEqual(filterProjects(sampleProjects, 'web', 'all').map(p => p.id), [2]);
 assert.deepEqual(filterProjects(sampleProjects, '  TEST1  ', 'all').map(p => p.id), [1]);
-assert.deepEqual(filterProjects(sampleProjects, 'plugin', 'ready').map(p => p.id), [3]);
+const activity = new Map([[2, { pinned: true, last_status: 'failed', schedule_count: 2 }]]);
+assert.deepEqual(filterProjects(sampleProjects, '', 'all', activity).map(p => p.id), [2, 1, 3]);
+assert.deepEqual(filterProjects(sampleProjects, 'web', 'pinned', activity).map(p => p.id), [2]);
+assert.deepEqual(filterProjects(sampleProjects, 'plugin', 'all').map(p => p.id), [3]);
 assert.deepEqual(filterProjects(sampleProjects, 'missing', 'all'), []);
-assert.deepEqual(filterProjects(sampleProjects, '', 'ready').map(p => p.id), [1, 2, 3]);
+assert.deepEqual(filterProjects(sampleProjects, '', 'pinned').map(p => p.id), []);
 
 // 2. 删除项目后的列表与选中项更新
 const afterDeleteFirst = removeDeletedProject(sampleProjects, 1);
@@ -44,6 +47,7 @@ async function loadUiBundle() {
         export { PlaybookWizard } from './src/pages/PlaybookWizard.tsx';
         export { ProjectCheckDialog, ProjectCheckResults } from './src/components/Project/ProjectCheckDialog.tsx';
         export { Projects } from './src/pages/Projects.tsx';
+        export { checkBadge } from './src/components/Project/useProjectActivity.ts';
         export { ProjectList } from './src/components/Project/ProjectList.tsx';
         export { addProjectTags } from './src/components/Project/ProjectRunTagPicker.tsx';
         export { ProjectRunDialog, buildProjectRunOptions } from './src/components/Project/ProjectRunDialog.tsx';
@@ -77,7 +81,7 @@ globalThis.window = {
   localStorage: storage,
 };
 
-const { I18nProvider, ToastProvider, PlaybookWizard, ProjectCheckDialog, ProjectCheckResults, Projects, ProjectList, ProjectRunDialog, buildProjectRunOptions, addProjectTags } = await loadUiBundle();
+const { checkBadge, I18nProvider, ToastProvider, PlaybookWizard, ProjectCheckDialog, ProjectCheckResults, Projects, ProjectList, ProjectRunDialog, buildProjectRunOptions, addProjectTags } = await loadUiBundle();
 
 const wizardHtml = renderToStaticMarkup(
   React.createElement(
@@ -95,14 +99,14 @@ const projectsHtml = renderToStaticMarkup(
     React.createElement(ToastProvider, null, React.createElement(Projects, { onNavigate: () => {} })),
   ),
 );
-assert.match(projectsHtml, /aria-label="搜索自动化剧本项目\.\.\."/, 'Projects must render the accessible search input');
+assert.match(projectsHtml, /aria-label="搜索剧本"/, 'Projects must render the accessible search input');
 
 const listHtml = renderToStaticMarkup(
   React.createElement(I18nProvider, null, React.createElement(ProjectList, {
     projects: [sampleProjects[0], {
       ...sampleProjects[1], config: 'plays: [{tasks: [{type: debug}]}, {tasks: [{type: debug}, {type: debug}]}]',
     }],
-    searchQuery: 'web', categoryFilter: 'ready', selectedProjectId: 2, listCollapsed: false,
+    searchQuery: 'web', activity, categoryFilter: 'pinned', selectedProjectId: 2, listCollapsed: false,
     loading: false, importing: false, importDisabled: false,
     setSearchQuery: () => {}, setCategoryFilter: () => {}, toggleList: () => {},
     onSelect: () => {}, onCreate: () => {}, onImport: () => {},
@@ -113,6 +117,19 @@ assert.doesNotMatch(listHtml, /test1/);
 assert.match(listHtml, /2 Plays/);
 assert.match(listHtml, />3 [^<]+</, 'the selected project shows the task count across both Plays');
 
+assert.match(listHtml, /data-status="failed"/);
+assert.match(listHtml, /最近执行 · 失败/);
+assert.match(listHtml, /查看定时任务（2）/);
+assert.match(listHtml, /复制项目/);
+assert.match(listHtml, /取消固定/);
+assert.doesNotMatch(listHtml, /已就绪|📜/);
+for (const [severity, expected] of [['error', 'failed'], ['warning', 'warning'], ['deferred', 'warning']]) {
+  assert.equal(checkBadge({ issues: [{ severity }] }, false, false)[0], expected);
+}
+assert.equal(checkBadge({ issues: [] }, false, false)[0], 'success');
+assert.equal(checkBadge({ issues: [] }, true, true)[0], 'dirty');
+assert.equal(checkBadge(undefined, false, true)[0], 'running');
+assert.equal(checkBadge(null, false, true)[0], 'failed');
 const projectsSource = readFileSync(path.join(frontendDir, 'src/pages/Projects.tsx'), 'utf8');
 assert.equal(
   projectsSource.includes('确定要删除该剧本项目吗'),
@@ -191,7 +208,7 @@ assert.doesNotMatch(localizedCheck, /未发现静态问题/);
 const checkDialogHtml = renderToStaticMarkup(React.createElement(I18nProvider, null,
   React.createElement(ProjectCheckDialog, { project: sampleProjects[1], onClose: () => {} })));
 assert.match(checkDialogHtml, /<dialog[^>]*class="project-check-dialog"/);
-assert.match(checkDialogHtml, /项目体检/);
+assert.match(checkDialogHtml, /剧本体检/);
 assert.match(checkDialogHtml, /Deploy Web/);
 assert.match(checkDialogHtml, /仅检查已保存的项目/);
 assert.match(checkDialogHtml, /加载中/);
@@ -212,7 +229,7 @@ const englishMixed = renderToStaticMarkup(React.createElement(I18nProvider, null
 assert.match(englishMixed, /Invalid project configuration\./);
 const englishDialog = renderToStaticMarkup(React.createElement(I18nProvider, null,
   React.createElement(ProjectCheckDialog, { project: sampleProjects[1], onClose: () => {} })));
-assert.match(englishDialog, /Project preflight/);
+assert.match(englishDialog, /Playbook preflight/);
 assert.match(englishDialog, /Checks the saved project only/);
 globalThis.localStorage = storage;
 globalThis.window = { localStorage: storage };

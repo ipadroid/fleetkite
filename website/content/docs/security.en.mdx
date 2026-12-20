@@ -112,7 +112,7 @@ It produces a 0–100 health score with red / yellow / blue / green risk items, 
 **Development build · Start an audit**
 
 1. Open **Security audit → Start audit**. The default **Standard audit** has 16 checks. Choose **Quick audit** for eight daily checks. Both use the workspace switches, thresholds and allowed ports. Standard adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health and reboot status.
-2. Select up to 32 Linux hosts individually, by group or across the inventory. Click **Start audit** and review the plan and hosts. Verify the SSH fingerprint on first connection. Read-only checks never apply remediation.
+2. Select up to 32 Linux hosts individually, by group or across the inventory. Click **Start audit** and review the plan and hosts. Verify the SSH fingerprint on first connection. Read-only checks never apply remediation. The page shows the current step, elapsed time and completed host count. The report opens when the audit finishes.
 3. To repeat the audit, choose **Schedule**. The same task dialog used in Scheduled Tasks opens on this page with the selected scope and fixed version. Set the timing and notifications, then save to return to the audit page. Group membership and the full inventory are resolved at each scheduled run.
 4. Open **Reports** to review risks, incomplete checks and redacted evidence, or export offline HTML. Reports compare runs of the same plan by asset and check ID. Only an explicit pass resolves a risk. Version and coverage changes appear separately.
 

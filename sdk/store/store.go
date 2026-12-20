@@ -339,6 +339,7 @@ func initSchema(db *sql.DB) error {
 		config TEXT,
 		inventory_id INTEGER,
 		audit_protocol INTEGER NOT NULL DEFAULT 0,
+		pinned INTEGER NOT NULL DEFAULT 0,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
@@ -484,6 +485,7 @@ func initSchema(db *sql.DB) error {
 	}
 	if err := addMissingColumns(db, "projects", []schemaColumn{
 		{"audit_protocol", "INTEGER NOT NULL DEFAULT 0"},
+		{"pinned", "INTEGER NOT NULL DEFAULT 0"},
 	}); err != nil {
 		return err
 	}

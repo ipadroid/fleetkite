@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useI18n } from '../../i18n';
-import { api, type Project } from '../../services/api';
+import type { Project } from '../../services/api';
 import type { ProjectCheckReport } from '../../services/pluginImpact';
 import { checkMessage } from '../../services/checkMessage';
 import { Icon, IconButton } from '../common/ActionIcon';
@@ -60,27 +60,16 @@ export function ProjectCheckResults({ report }: { report: ProjectCheckReport }) 
   </div>;
 }
 
-export function ProjectCheckDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+export function ProjectCheckDialog({ project, report, onClose }: { project: Project; report?: ProjectCheckReport | null; onClose: () => void }) {
   const { t, language } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const [report, setReport] = useState<ProjectCheckReport>();
-  const [failed, setFailed] = useState(false);
+  const failed = report === null;
   const zh = language === 'zh';
 
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal();
   }, []);
-
-  useEffect(() => {
-    let active = true;
-    setReport(undefined);
-    setFailed(false);
-    api.projects.preflight(project.id).then(result => {
-      if (active) setReport(result);
-    }).catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [project.id]);
 
   const loading = !report && !failed;
   return <dialog ref={dialog} className="project-check-dialog" aria-labelledby={titleId}
@@ -88,14 +77,14 @@ export function ProjectCheckDialog({ project, onClose }: { project: Project; onC
     <header className="project-check-header">
       <span className="project-check-symbol"><Icon name="activity" /></span>
       <h2 id={titleId} className="project-check-title">
-        <span className="project-check-title-label">{zh ? '项目体检' : 'Project preflight'}</span>
+        <span className="project-check-title-label">{zh ? '剧本体检' : 'Playbook preflight'}</span>
         <span className="project-check-title-project" title={project.name}>{project.name}</span>
       </h2>
       <IconButton icon="close" label={t('projects.close')} className="project-check-close" onClick={onClose} />
     </header>
     <div className="project-check-body">
       {failed ? <div className="project-check-failure" role="alert">
-        <strong>{zh ? '项目体检失败' : 'Preflight failed'}</strong>
+        <strong>{zh ? '剧本体检失败' : 'Preflight failed'}</strong>
         <p>{zh ? '无法读取项目，请检查配置和工作区。' : 'Could not read the project. Check its configuration and workspace.'}</p>
       </div> : report ? <ProjectCheckResults report={report} /> : <div className="project-check-loading" role="status">
         <span className="project-check-spinner" aria-hidden="true" />

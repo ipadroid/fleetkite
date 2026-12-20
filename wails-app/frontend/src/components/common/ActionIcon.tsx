@@ -2,6 +2,7 @@ import type { ButtonHTMLAttributes } from 'react';
 import './ActionIcon.css';
 
 const paths = {
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l3 2',
   plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', close: 'm6 6 12 12M18 6 6 18',
   refresh: 'M20 7v5h-5M4 17v-5h5M6 8a7 7 0 0 1 12-2l2 6M4 12l2 6a7 7 0 0 0 12-2',
   stop: 'M6 6h12v12H6z', split: 'M3 5h18v14H3zM12 5v14', splitVertical: 'M3 5h18v14H3zM3 12h18',

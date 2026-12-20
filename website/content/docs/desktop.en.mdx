@@ -76,7 +76,13 @@ When choosing a different version before the first save, check both version numb
 
 Saving checks the CEL syntax of `when`, `failed_when`, `changed_when` and `until`. A single `=` in a comparison blocks the save and points to the line and column inside the expression. Use `==` for equality. Variable availability and the result of each condition are determined at runtime.
 
-**Development build · Project preflight**. Save your drafts, then open **More actions → Project preflight** in the playbook workspace. The offline report checks target matches, task arguments, statically referenced roles and task files, plugin pins and approvals. The report groups errors, warnings and deferred checks. Use the file, task and field paths to locate invalid conditions. Review warnings such as privilege escalation and removal. Dynamic references and templated plugin arguments need runtime checks. Preflight does not contact hosts, verify logins or predict remote changes.
+**Playbook workspace**
+
+Search playbooks and roles at the top of each list. Pin a project to keep it first. The buttons under each project duplicate, run, edit or delete it. A copy keeps the saved configuration, private tasks, roles, bundled files and plugin pins. It starts without schedules, webhooks or execution history.
+
+The line on each card shows the last run. Green means success, red means failure or interruption, blue means queued or running, and gray means no runs. Choose **More → Automation** to schedule the current playbook here. The clock opens the same dialog if no schedule exists. A blue clock takes you to Scheduled Tasks and highlights all schedules for the project, including paused ones.
+
+**Playbook preflight**. Open the status beside the last run or choose **More → Playbook preflight** after saving your drafts. The offline report checks target matches, task arguments, statically referenced roles and task files, plugin pins and approvals. The report groups errors, warnings and deferred checks. Use the file, task and field paths to locate invalid conditions. Review warnings such as privilege escalation and removal. Dynamic references and templated plugin arguments need runtime checks. Preflight does not contact hosts, verify logins or predict remote changes.
 
 **Development build · Version changes and edit conflicts**. Before switching an existing plugin version or upgrading multiple projects, review the affected tasks, added permissions and approval status. A known argument incompatibility blocks the switch for that project. Approvals do not carry over to a different digest. When saving a playbook, task file or role file, review any changes to the original content and keep a copy of edits you need before reloading.
 

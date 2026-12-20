@@ -25,7 +25,8 @@ import { ProjectBundlePanel } from '../components/Project/ProjectBundlePanel';
 import { ProjectSidePanel } from '../components/Project/ProjectSidePanel';
 import { ProjectTargetsOverview } from '../components/Project/ProjectTargetsOverview';
 import { ProjectVariablesPanel } from '../components/Project/ProjectVariablesPanel';
-import { ProjectList } from '../components/Project/ProjectList';
+import { useProjectActivity, usePlaybookCheck, checkBadge } from '../components/Project/useProjectActivity';
+import { ProjectList, ProjectRunStatus } from '../components/Project/ProjectList';
 import { ProjectRunDialog } from '../components/Project/ProjectRunDialog';
 import { ProjectExecutionOverview } from '../components/Project/ProjectExecutionOverview';
 import { ProjectTargetPicker } from '../components/Project/ProjectTargetPicker';
@@ -96,6 +97,12 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
 
   const [runRequest, setRunRequest] = useState<{ project: Project; checkMode: boolean } | null>(null);
   const [automationProject, setAutomationProject] = useState<Project>();
+  const [createSchedule, setCreateSchedule] = useState(false);
+  const openSchedule = (project: Project) => {
+    setMoreActionsOpen(false);
+    setCreateSchedule(true);
+    setAutomationProject(project);
+  };
 
   const [submittedExecution, setSubmittedExecution] = useState<{ projectId: number; id: number }>();
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
@@ -296,6 +303,57 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
   });
 
   const hasAnyProjectDraft = isYamlDirty || isTaskFileDirty;
+  const [copying, setCopying] = useState(false);
+  const { activity, refresh: refreshActivity } = useProjectActivity(projects, submittedExecution?.id);
+  const preflight = usePlaybookCheck(currentSelectedProject, projectTaskFiles, hasAnyProjectDraft);
+  const [checkStatus, checkLabel] = checkBadge(preflight.report, hasAnyProjectDraft, language === 'en');
+  const openCheck = () => {
+    setMoreActionsOpen(false);
+    if (!currentSelectedProject) return;
+    if (hasAnyProjectDraft) {
+      showToast(language === 'zh' ? '请先保存草稿再体检。' : 'Save your drafts before running preflight.', 'warning');
+      return;
+    }
+    preflight.refresh();
+    setCheckProject(currentSelectedProject);
+  };
+
+  const pinProject = async (project: Project, pinned: boolean) => {
+    try {
+      await api.projects.setPinned(project.id, pinned);
+      refreshActivity();
+    } catch (err) { showToast(String(err), 'error'); }
+  };
+
+  // A large bundle may finish copying after the user has switched or started editing.
+  const copySelection = useRef(0);
+  useEffect(() => { copySelection.current++; }, [roleProjectId, hasAnyProjectDraft, isDrawerOpen, showEditor]);
+
+  const copyProject = async (project: Project) => {
+    if (copying) return;
+    if (hasAnyProjectDraft) {
+      showToast(language === 'zh' ? '请先保存草稿再复制项目。' : 'Save your drafts before duplicating a project.', 'warning');
+      return;
+    }
+    const originalSelection = copySelection.current;
+    setCopying(true);
+    try {
+      const id = await api.projects.duplicate(project.id, language === 'en');
+      const copy = await api.projects.get(id);
+      if (!copy) throw new Error(language === 'zh' ? '无法读取项目副本' : 'Cannot load project copy');
+      setProjects(previous => [copy, ...previous.filter(p => p.id !== id)]);
+      if (originalSelection === copySelection.current) {
+        setCategoryFilter('all');
+        setSearchQuery('');
+        setSelectedProjectId(id);
+        setPlaybookMode('visual');
+        setDetailTab('tasks');
+      }
+      showToast(language === 'zh' ? '已创建 ' + copy.name : 'Created ' + copy.name, 'success');
+    } catch (err) { showToast(String(err), 'error'); }
+    finally { setCopying(false); }
+  };
+
 
   useEffect(() => {
     onDraftChange?.(hasAnyProjectDraft, roleProjectId);
@@ -615,7 +673,13 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
 
   const handleOpenRun = (project: Project, checkMode: boolean = false) => {
     if (isSavingYaml || savingTaskFile || loadingTaskFile) return;
-    if (hasAnyProjectDraft || !yamlValidation.valid) {
+    if (project.id !== currentSelectedProject?.id) {
+      if (hasAnyProjectDraft || !validatePlaybookYaml(project.config).valid) {
+        showToast(t('projects.runSaveFirst'), 'warning');
+        return;
+      }
+      void handleSelectProject(project);
+    } else if (hasAnyProjectDraft || !yamlValidation.valid) {
       if (!hasAnyProjectDraft) void openMainYaml();
       else setDetailTab('tasks');
       showToast(t('projects.runSaveFirst'), 'warning');
@@ -730,6 +794,20 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
           setCategoryFilter={setCategoryFilter}
           listCollapsed={listCollapsed}
           toggleList={toggleList}
+          activity={activity}
+          actionsDisabled={isSavingYaml || savingTaskFile || loadingTaskFile || deletingProject || copying || importing}
+          onCopy={copyProject}
+          onPin={pinProject}
+          onEdit={project => {
+            if (hasAnyProjectDraft) showToast(t('projects.runSaveFirst'), 'warning');
+            else handleOpenEdit(project);
+          }}
+          onRun={project => handleOpenRun(project)}
+          onDelete={project => {
+            if (hasAnyProjectDraft && currentSelectedProject?.id === project.id) showToast(t('projects.runSaveFirst'), 'warning');
+            else openDeleteConfirm(project);
+          }}
+          onSchedule={(project, scheduled) => scheduled ? onOpenSchedules?.(project.id, false) : openSchedule(project)}
           onSelect={handleSelectProject}
           onCreate={handleOpenCreate}
           onImport={handleImportProject}
@@ -776,20 +854,13 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                             {currentSelectedProject.name}
                           </h1>
                         </div>
-                        <span style={{ color: '#f59e0b', fontSize: '16px', cursor: 'pointer', flexShrink: 0 }}>☆</span>
-                        <span
-                          style={{
-                            fontSize: '11px',
-                            fontWeight: 600,
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            background: '#ecfdf5',
-                            color: '#059669',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {t('projects.statusReady')}
-                        </span>
+                      </div>
+                      <div className="playbook-badges" aria-live="polite">
+                        <ProjectRunStatus status={activity.get(currentSelectedProject.id)?.last_status} />
+                        <button className="playbook-preflight" type="button" data-status={checkStatus}
+                          disabled={isSavingYaml || savingTaskFile || loadingTaskFile} onClick={openCheck}>
+                          {language === 'zh' ? '剧本体检 · ' : 'Playbook preflight · '}{checkLabel}
+                        </button>
                       </div>
                       <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <span>{t('projects.projectId')}: #{currentSelectedProject.id}</span>
@@ -856,15 +927,12 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                         <div className="project-more-menu" role="menu" aria-label={t('projects.moreActions')}>
                           <button type="button" role="menuitem" className="project-more-item"
                             disabled={isSavingYaml || savingTaskFile || loadingTaskFile}
-                            onClick={() => {
-                              setMoreActionsOpen(false);
-                              if (hasAnyProjectDraft) {
-                                showToast(language === 'zh' ? '请先保存项目草稿再体检。' : 'Save your drafts before running preflight.', 'warning');
-                                return;
-                              }
-                              setCheckProject(currentSelectedProject);
-                            }}>
-                            {language === 'zh' ? '项目体检' : 'Project preflight'}
+                            onClick={openCheck}>
+                            {language === 'zh' ? '剧本体检' : 'Playbook preflight'}
+                          </button>
+                          <button type="button" role="menuitem" className="project-more-item"
+                            onClick={() => openSchedule(currentSelectedProject)}>
+                            {t('automation.title')}
                           </button>
                           <button
                             type="button"
@@ -872,10 +940,11 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                             className="project-more-item"
                             onClick={() => {
                               setMoreActionsOpen(false);
+                              setCreateSchedule(false);
                               setAutomationProject(currentSelectedProject);
                             }}
                           >
-                            {t('automation.title')}
+                            {language === 'zh' ? '管理定时任务与 Webhook' : 'Schedules and webhooks'}
                           </button>
                           <button
                             type="button"
@@ -1884,9 +1953,9 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
         currentContent={taskFileConflict?.currentContent ?? ''} draftContent={taskFileDraft} busy={savingTaskFile}
         onReload={reloadTaskFileConflict} onOverwrite={overwriteTaskFileConflict} onClose={dismissTaskFileConflict}
       />
-      {checkProject && <ProjectCheckDialog key={checkProject.id} project={checkProject} onClose={() => setCheckProject(undefined)} />}
+      {checkProject && <ProjectCheckDialog key={checkProject.id} project={checkProject} report={preflight.report} onClose={() => setCheckProject(undefined)} />}
       {automationProject && <ProjectAutomationDialog projectID={automationProject.id} name={automationProject.name}
-        onOpenSchedules={onOpenSchedules}
+        createSchedule={createSchedule} onSchedulesChanged={refreshActivity}
         onClose={() => setAutomationProject(undefined)} />}
 
       {/* =========================================================================

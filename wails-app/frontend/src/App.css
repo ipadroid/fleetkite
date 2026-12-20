@@ -2026,3 +2026,15 @@ ul.asset-operation-targets {
 .execution-log-pagination nav {
   color: #cbd5e1;
 }
+
+.workspace-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 12px 10px;
+}
+.workspace-search-row.role-search-row { border-bottom: 1px solid var(--border-default); padding-bottom: 14px; }
+.workspace-search { flex: 1; min-width: 0; position: relative; color: var(--text-secondary); }
+.workspace-search > svg { position: absolute; left: 9px; top: 9px; pointer-events: none; }
+.workspace-search .form-input { height: 34px; font-size: 12px; padding: 0 28px 0 31px; background: var(--bg-subtle); }
+.workspace-search .action-icon { position: absolute; right: 2px; top: 3px; }
