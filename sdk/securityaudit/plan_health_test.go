@@ -1,9 +1,11 @@
 package securityaudit
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ipadroid/fleetkite/internal/auditplan"
+	"github.com/ipadroid/fleetkite/logger"
 )
 
 // Keep the pilot's thresholds aligned with the existing evidence evaluator
@@ -27,5 +29,45 @@ func TestPlanHealthBaseline(t *testing.T) {
 		if got := parseSystemHealth(sample, 4, policy); got.Severity != want {
 			t.Fatalf("84%% disk, warning at %d%%: got %s, want %s", medium, got.Severity, want)
 		}
+	}
+}
+
+func TestHealthVerdictReportContract(t *testing.T) {
+	const raw = "---DF---\n/dev/secret ext4 1000 950 50 95% /private-mount\n---MEM---\nMEM_UNAVAILABLE\n---LOAD---\n0.5 0.2 0.1\n"
+	log := logger.NewDiscardLogger().WithSecretScope()
+	defer log.ReleaseSecretScope()
+	log.AddSecrets("95%")
+	opts, err := auditplan.ParseHealthOptions(map[string]any{"check": "system_health"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := auditplan.MeasureHealth(raw, 4)
+	v, err := sample.Verdict(opts, log.Redact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sample.Complete() || v.Severity != SeverityHigh || !strings.Contains(v.Evidence, "***MASKED***") {
+		t.Fatalf("missing memory must not hide a confirmed disk risk: %+v", v)
+	}
+	// Only the host supplies the check ID, completion state and title.
+	host := HostReport{HostID: 1, Name: "sample", Status: HostStatusScanned}
+	FinalizeHostFindings(&host, []Finding{{
+		ID: "host_health", Category: CategorySystem, Title: "系统资源", Status: CheckIncomplete,
+		Severity: v.Severity, Summary: v.Summary, Evidence: v.Evidence, Recommendation: v.Recommendation,
+	}})
+	if !host.ScoreUnavailable || host.HighCount != 1 || host.CompletedChecks != 0 || host.ApplicableChecks != 1 {
+		t.Fatalf("unexpected host coverage: %+v", host)
+	}
+	html, err := RenderHTMLReport(Report{TotalHosts: 1, ScannedHosts: 1, HighCount: host.HighCount, ScoreUnavailable: true, Hosts: []HostReport{host}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"/dev/secret", "private-mount", "95%", "MEM_UNAVAILABLE"} {
+		if strings.Contains(string(html), forbidden) {
+			t.Fatalf("report leaked %q", forbidden)
+		}
+	}
+	if !strings.Contains(string(html), "***MASKED***") || !strings.Contains(string(html), v.Summary) {
+		t.Fatal("report lost redacted evidence or confirmed risk summary")
 	}
 }
