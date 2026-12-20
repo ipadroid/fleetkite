@@ -42,7 +42,7 @@ async function loadUiBundle() {
         export { I18nProvider } from './src/i18n/index.tsx';
         export { ToastProvider } from './src/components/common/Toast.tsx';
         export { PlaybookWizard } from './src/pages/PlaybookWizard.tsx';
-        export { ProjectCheckResults } from './src/components/Project/ProjectCheckDialog.tsx';
+        export { ProjectCheckDialog, ProjectCheckResults } from './src/components/Project/ProjectCheckDialog.tsx';
         export { Projects } from './src/pages/Projects.tsx';
         export { ProjectList } from './src/components/Project/ProjectList.tsx';
         export { addProjectTags } from './src/components/Project/ProjectRunTagPicker.tsx';
@@ -77,7 +77,7 @@ globalThis.window = {
   localStorage: storage,
 };
 
-const { I18nProvider, ToastProvider, PlaybookWizard, ProjectCheckResults, Projects, ProjectList, ProjectRunDialog, buildProjectRunOptions, addProjectTags } = await loadUiBundle();
+const { I18nProvider, ToastProvider, PlaybookWizard, ProjectCheckDialog, ProjectCheckResults, Projects, ProjectList, ProjectRunDialog, buildProjectRunOptions, addProjectTags } = await loadUiBundle();
 
 const wizardHtml = renderToStaticMarkup(
   React.createElement(
@@ -170,6 +170,63 @@ assert.match(mixed, /阻断问题.*需复核.*运行时确认/);
 assert.match(mixed, /tasks\/test.yml:tasks\[2\]/);
 assert.match(mixed, /&lt;test&gt;/);
 assert.doesNotMatch(mixed, /未发现静态问题/);
+
+const emptyCheck = checkReport([]);
+assert.match(emptyCheck, /role="status"/, 'empty preflight result exposes a status message');
+assert.match(emptyCheck, /检查了 3 个静态任务/);
+assert.match(emptyCheck, /阻断问题[\s\S]*?需复核[\s\S]*?运行时确认/, 'overview lists severity counts in order');
+assert.match(emptyCheck, /data-zero="true"/, 'zero severity counts are de-emphasized');
+assert.doesNotMatch(emptyCheck, /project-check-issues/, 'empty preflight result renders no issue list');
+assert.doesNotMatch(mixed, /data-zero="true"/, 'non-zero severity counts are emphasized');
+
+const localizedCheck = checkReport([{
+  location: 'tasks/very/long/directory/playbook.yml:plays[1].tasks[12]',
+  message: 'tasks/a.yml: No static tasks found.',
+  severity: 'error',
+}]);
+assert.match(localizedCheck, /tasks\/very\/long\/directory\/playbook\.yml:plays\[1\]\.tasks\[12\]/);
+assert.match(localizedCheck, /tasks\/a\.yml: 未找到静态任务。/);
+assert.doesNotMatch(localizedCheck, /未发现静态问题/);
+
+const checkDialogHtml = renderToStaticMarkup(React.createElement(I18nProvider, null,
+  React.createElement(ProjectCheckDialog, { project: sampleProjects[1], onClose: () => {} })));
+assert.match(checkDialogHtml, /<dialog[^>]*class="project-check-dialog"/);
+assert.match(checkDialogHtml, /项目体检/);
+assert.match(checkDialogHtml, /Deploy Web/);
+assert.match(checkDialogHtml, /仅检查已保存的项目/);
+assert.match(checkDialogHtml, /加载中/);
+assert.match(checkDialogHtml, /aria-label="关闭"/);
+assert.match(checkDialogHtml, />关闭</);
+assert.doesNotMatch(checkDialogHtml, /inventory-dialog|inventory-host-dialog/);
+
+const enStorage = { ...storage, getItem: key => key === 'fleetkite.language' ? 'en' : null };
+globalThis.localStorage = enStorage;
+globalThis.window = { localStorage: enStorage };
+const englishEmpty = renderToStaticMarkup(React.createElement(I18nProvider, null,
+  React.createElement(ProjectCheckResults, { report: { checked: 2, issues: [] } })));
+assert.match(englishEmpty, /Checked 2 static tasks/);
+assert.match(englishEmpty, /No static issues found/);
+assert.match(englishEmpty, /Errors[\s\S]*?Warnings[\s\S]*?Deferred/);
+const englishMixed = renderToStaticMarkup(React.createElement(I18nProvider, null,
+  React.createElement(ProjectCheckResults, { report: { checked: 1, issues: [{ location: 'a.yml', message: 'Invalid project configuration.', severity: 'warning' }] } })));
+assert.match(englishMixed, /Invalid project configuration\./);
+const englishDialog = renderToStaticMarkup(React.createElement(I18nProvider, null,
+  React.createElement(ProjectCheckDialog, { project: sampleProjects[1], onClose: () => {} })));
+assert.match(englishDialog, /Project preflight/);
+assert.match(englishDialog, /Checks the saved project only/);
+globalThis.localStorage = storage;
+globalThis.window = { localStorage: storage };
+
+const checkSource = readFileSync(path.join(frontendDir, 'src/components/Project/ProjectCheckDialog.tsx'), 'utf8');
+const checkCss = readFileSync(path.join(frontendDir, 'src/components/Project/ProjectCheckDialog.css'), 'utf8');
+assert.match(checkSource, /import '\.\/ProjectCheckDialog\.css'/);
+assert.doesNotMatch(checkSource, /inventory-dialog|inventory-host-dialog/);
+assert.doesNotMatch(checkSource, /\bstyle=/, 'preflight dialog must not use inline styles');
+assert.doesNotMatch(checkSource, /#[0-9a-fA-F]{3,8}\b/, 'preflight dialog must not hardcode colors');
+assert.doesNotMatch(checkCss, /inventory-|#[0-9a-fA-F]{3,8}\b|rgba?\(/i, 'preflight dialog styles must use theme variables');
+assert.match(checkCss, /var\(--/);
+assert.match(checkCss, /@media \(max-width:/);
+assert.match(checkCss, /prefers-reduced-motion/);
 
 delete globalThis.window;
 delete globalThis.localStorage;
