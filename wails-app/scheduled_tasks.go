@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ipadroid/fleetkite/sdk"
 	"github.com/ipadroid/fleetkite/sdk/cron"
@@ -857,6 +858,7 @@ func (s *projectAutomationService) submitScheduledSecurityAudit(task store.Sched
 }
 
 func shouldNotifySecurityAudit(policy string, report *securityaudit.Report, runErr error) bool {
+	// 通知触发条件保持原有范围：未能评分、部分完成或已确认高风险标注不额外扩大外发。
 	hasHighOrUnreachable := runErr != nil || report == nil || report.UnreachableHosts > 0 || report.HighCount > 0
 	hasMedium := report != nil && report.MediumCount > 0
 	switch policy {
@@ -871,6 +873,58 @@ func shouldNotifySecurityAudit(policy string, report *securityaudit.Report, runE
 	default:
 		return hasHighOrUnreachable
 	}
+}
+
+// securityAuditKnownRiskText 在失败或未能评分时保留已确认的高/中危风险说明。
+func securityAuditKnownRiskText(scoreUnavailable bool, report *securityaudit.Report) string {
+	if scoreUnavailable {
+		return fmt.Sprintf("已知风险: 高危 %d · 中危 %d", report.HighCount, report.MediumCount)
+	}
+	return fmt.Sprintf("高危 %d · 中危 %d", report.HighCount, report.MediumCount)
+}
+
+func securityAuditNotificationSummary(report *securityaudit.Report, scoreUnavailable bool, scoredHosts int) string {
+	parts := []string{
+		securityScoreText(scoreUnavailable, report.AverageScore, scoredHosts, report.TotalHosts),
+		securityAuditKnownRiskText(scoreUnavailable, report),
+		fmt.Sprintf("已扫描 %d/%d 台", report.ScannedHosts, report.TotalHosts),
+	}
+	if report.UnreachableHosts > 0 {
+		parts = append(parts, fmt.Sprintf("不可达 %d 台", report.UnreachableHosts))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func securityAuditIncompleteSummary(report *securityaudit.Report, scoreUnavailable bool, scoredHosts int) string {
+	parts := []string{
+		securityScoreText(scoreUnavailable, report.AverageScore, scoredHosts, report.TotalHosts),
+		securityAuditKnownRiskText(scoreUnavailable, report),
+		fmt.Sprintf("已扫描 %d/%d 台", report.ScannedHosts, report.TotalHosts),
+	}
+	if report.UnreachableHosts > 0 {
+		parts = append(parts, fmt.Sprintf("不可达 %d/%d 台", report.UnreachableHosts, report.TotalHosts))
+	}
+	if report.Status == securityaudit.ReportStatusPartial && !scoreUnavailable && report.UnreachableHosts == 0 {
+		parts = append(parts, "部分完成")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func securityAuditErrorSummary(runErr error, report *securityaudit.Report) string {
+	base := truncateRunes(runErr.Error(), maxNotificationErrRunes)
+	if report == nil {
+		return base
+	}
+	scoreUnavailable, scoredHosts := resolveSecurityScore(report.ScoreUnavailable, report.ScoredHosts, report.ScannedHosts)
+	note := securityAuditNotificationSummary(report, scoreUnavailable, scoredHosts)
+	if base == "" {
+		return truncateRunes(note, maxNotificationErrRunes)
+	}
+	limit := maxNotificationErrRunes - utf8.RuneCountInString(note) - 3
+	if limit < 20 {
+		limit = 20
+	}
+	return truncateRunes(base, limit) + " · " + note
 }
 
 func (s *projectAutomationService) finalizeScheduledSecurityAudit(
@@ -901,21 +955,27 @@ func (s *projectAutomationService) finalizeScheduledSecurityAudit(
 		}
 	}
 
+	var scoreUnavailable bool
+	var scoredHosts int
+	if report != nil {
+		scoreUnavailable, scoredHosts = resolveSecurityScore(report.ScoreUnavailable, report.ScoredHosts, report.ScannedHosts)
+	}
+
 	switch {
 	case runErr != nil:
 		status = "failed"
-		errMsg = truncateRunes(runErr.Error(), maxNotificationErrRunes)
+		errMsg = securityAuditErrorSummary(runErr, report)
 	case report == nil:
 		status = "failed"
 		errMsg = "安全体检未生成报告"
-	case report.ScannedHosts == 0 || report.UnreachableHosts > 0:
+	case report.Status == securityaudit.ReportStatusFailed || report.Status == securityaudit.ReportStatusPartial ||
+		report.ScannedHosts == 0 || report.UnreachableHosts > 0 || scoreUnavailable:
 		status = "failed"
-		errMsg = fmt.Sprintf("平均分 %d · 高危 %d · 中危 %d · 不可达 %d/%d 台",
-			report.AverageScore, report.HighCount, report.MediumCount, report.UnreachableHosts, report.TotalHosts)
+		errMsg = securityAuditIncompleteSummary(report, scoreUnavailable, scoredHosts)
 	case report.HighCount > 0:
 		status = "risk"
-		errMsg = fmt.Sprintf("发现 %d 项高危风险 · 平均分 %d · 中危 %d",
-			report.HighCount, report.AverageScore, report.MediumCount)
+		errMsg = fmt.Sprintf("发现 %d 项高危风险 · %s · 中危 %d",
+			report.HighCount, securityScoreText(false, report.AverageScore, scoredHosts, report.TotalHosts), report.MediumCount)
 	default:
 		status = "success"
 	}
@@ -940,6 +1000,8 @@ func (s *projectAutomationService) finalizeScheduledSecurityAudit(
 		unreachable = report.UnreachableHosts
 		failed = report.HighCount
 		secSummary = &SecurityNotificationSummary{
+			ScoreUnavailable: scoreUnavailable,
+			ScoredHosts:      scoredHosts,
 			AverageScore:     report.AverageScore,
 			TotalHosts:       report.TotalHosts,
 			ScannedHosts:     report.ScannedHosts,
@@ -949,8 +1011,7 @@ func (s *projectAutomationService) finalizeScheduledSecurityAudit(
 			LowCount:         report.LowCount,
 			TopRisks:         report.TopRisks,
 		}
-		summaryText = fmt.Sprintf("平均分 %d · 高危 %d · 中危 %d · 已扫 %d/%d 台",
-			report.AverageScore, report.HighCount, report.MediumCount, report.ScannedHosts, report.TotalHosts)
+		summaryText = securityAuditNotificationSummary(report, scoreUnavailable, scoredHosts)
 	}
 
 	if task.NotifyDesktop {

@@ -36,6 +36,8 @@ type NotificationCustomSummary struct {
 
 // SecurityNotificationSummary 为安全体检定时任务的脱敏摘要结构。
 type SecurityNotificationSummary struct {
+	ScoreUnavailable bool     `json:"score_unavailable"`
+	ScoredHosts      int      `json:"scored_hosts"`
 	AverageScore     int      `json:"average_score"`
 	TotalHosts       int      `json:"total_hosts"`
 	ScannedHosts     int      `json:"scanned_hosts"`
@@ -104,6 +106,29 @@ func truncateRunes(s string, maxLen int) string {
 	return string(runes[:maxLen-3]) + "..."
 }
 
+// resolveSecurityScore 区分显式无分报告与缺少 scored_hosts 字段的历史报告。
+// 历史报告的已扫描主机均参与评分，不能把缺省 0 当作真实统计；显式无分时则保留真实参与台数。
+func resolveSecurityScore(scoreUnavailable bool, scoredHosts, scannedHosts int) (bool, int) {
+	if scoredHosts < 0 {
+		scoredHosts = 0
+	}
+	if scoreUnavailable {
+		return true, scoredHosts
+	}
+	if scoredHosts == 0 && scannedHosts > 0 {
+		return false, scannedHosts
+	}
+	return false, scoredHosts
+}
+
+// securityScoreText 统一输出评分、未能评分与参与评分台数，避免缺测被显示为 0 分。
+func securityScoreText(scoreUnavailable bool, averageScore, scoredHosts, totalHosts int) string {
+	if scoreUnavailable {
+		return fmt.Sprintf("未能评分 · 参与评分 %d/%d 台", scoredHosts, totalHosts)
+	}
+	return fmt.Sprintf("平均分 %d/100 · 参与评分 %d/%d 台", averageScore, scoredHosts, totalHosts)
+}
+
 func formatNotificationText(ev NotificationEvent) string {
 	if ev.TargetType == store.TargetTypeSecurityAudit || ev.SecuritySummary != nil {
 		var lines []string
@@ -112,10 +137,15 @@ func formatNotificationText(ev NotificationEvent) string {
 			lines = append(lines, fmt.Sprintf("体检范围: %s", ev.TargetName))
 		}
 		if s := ev.SecuritySummary; s != nil {
+			unavailable, scoredHosts := resolveSecurityScore(s.ScoreUnavailable, s.ScoredHosts, s.ScannedHosts)
+			riskLabel := "风险统计"
+			if unavailable {
+				riskLabel = "已知风险统计"
+			}
 			lines = append(lines,
-				fmt.Sprintf("报告状态: %s (报告 #%d · 平均健康分 %d/100)", ev.Status, ev.ExecutionID, s.AverageScore),
+				fmt.Sprintf("报告状态: %s (报告 #%d · %s)", ev.Status, ev.ExecutionID, securityScoreText(unavailable, s.AverageScore, scoredHosts, s.TotalHosts)),
 				fmt.Sprintf("主机覆盖: 已扫描 %d/%d 台 (不可达 %d 台)", s.ScannedHosts, s.TotalHosts, s.UnreachableHosts),
-				fmt.Sprintf("风险统计: 高危=%d 中危=%d 低危=%d", s.HighCount, s.MediumCount, s.LowCount),
+				fmt.Sprintf("%s: 高危=%d 中危=%d 低危=%d", riskLabel, s.HighCount, s.MediumCount, s.LowCount),
 			)
 			for i, risk := range s.TopRisks {
 				if i >= 5 {
@@ -172,10 +202,15 @@ func formatNotificationMarkdown(ev NotificationEvent) (string, string) {
 			lines = append(lines, fmt.Sprintf("- **范围**: %s", ev.TargetName))
 		}
 		if s := ev.SecuritySummary; s != nil {
+			unavailable, scoredHosts := resolveSecurityScore(s.ScoreUnavailable, s.ScoredHosts, s.ScannedHosts)
+			riskLabel := "风险"
+			if unavailable {
+				riskLabel = "已知风险"
+			}
 			lines = append(lines,
-				fmt.Sprintf("- **状态**: %s (报告 `#%d` · 平均分 **%d/100**)", ev.Status, ev.ExecutionID, s.AverageScore),
+				fmt.Sprintf("- **状态**: %s (报告 `#%d` · %s)", ev.Status, ev.ExecutionID, securityScoreText(unavailable, s.AverageScore, scoredHosts, s.TotalHosts)),
 				fmt.Sprintf("- **主机**: 已扫描 %d/%d 台，不可达 %d 台", s.ScannedHosts, s.TotalHosts, s.UnreachableHosts),
-				fmt.Sprintf("- **风险**: 高危 %d · 中危 %d · 低危 %d", s.HighCount, s.MediumCount, s.LowCount),
+				fmt.Sprintf("- **%s**: 高危 %d · 中危 %d · 低危 %d", riskLabel, s.HighCount, s.MediumCount, s.LowCount),
 			)
 			for i, risk := range s.TopRisks {
 				if i >= 5 {
