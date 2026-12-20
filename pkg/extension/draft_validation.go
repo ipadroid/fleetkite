@@ -642,3 +642,6 @@ func containsTemplate(value any) bool {
 	}
 	return false
 }
+
+// ContainsDraftTemplate uses the same placeholder detection as ValidateDraft.
+func ContainsDraftTemplate(value any) bool { return containsTemplate(value) }

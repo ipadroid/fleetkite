@@ -326,7 +326,7 @@ assert.match(managerSource, /previewPluginChange/);
 assert.match(managerSource, /api\.plugins\.changeProject\(target\.id, id, '', digest\)/, 'first link must stay direct');
 assert.match(managerSource, /api\.plugins\.changeProject\(project\.id, id, digest, ''\)/, 'unlink must be preserved');
 assert.match(managerSource, /api\.plugins\.changeProject\(project\.id, snapshot\.pluginId, project\.digest, snapshot\.digest\)/);
-assert.match(managerSource, /api\.plugins\.changeProject\(entry\.project\.id, snapshot\.pluginId, entry\.project\.digest, snapshot\.digest\)/);
+assert.match(managerSource, /api\.plugins\.upgradeProject\(entry\.project\.id, snapshot\.pluginId, entry\.project\.digest, snapshot\.digest\)/);
 const clearBlock = managerSource.slice(managerSource.indexOf('function clearImpact()'), managerSource.indexOf('function closeImpact()'));
 const closeBlock = managerSource.slice(managerSource.indexOf('function closeImpact()'), managerSource.indexOf('function blockedEntryMessage'));
 assert.match(clearBlock, /impactRequests\.cancel\(\)/);

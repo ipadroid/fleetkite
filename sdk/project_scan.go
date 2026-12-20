@@ -3,6 +3,7 @@ package sdk
 import (
 	"errors"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -44,7 +45,7 @@ type scanSelection struct {
 type scanRoleRef struct {
 	name    string
 	project bool
-	roleDir string
+	root    *os.Root
 }
 
 func (r scanRoleRef) kind() string {
@@ -65,17 +66,16 @@ type scanRoleContext struct {
 type scanTaskFile struct {
 	locationFile string
 	baseDir      string
+	root         *os.Root
 	role         *scanRoleContext
 	roleRel      string
 }
 
 type projectScanner struct {
-	a             *FleetKite
-	projectID     int64
-	bundle        bool
-	workspaceBase string
-	visit         func(location string, task config.Task)
-	issue         func(location, severity, message string)
+	primary, workspace *os.Root
+	bytesRead          int
+	visit              func(location string, task config.Task)
+	issue              func(location, severity, message string)
 
 	visitedTasks int
 	loadedFiles  int
@@ -177,14 +177,21 @@ func scanRoleIncludeCandidates(roleRel, raw string) ([]string, bool) {
 	return out, true
 }
 
-func (s *projectScanner) readRoleFile(ref scanRoleRef, section, rel string) (string, error) {
-	if ref.project {
-		return s.a.ReadProjectRoleFile(s.projectID, ref.name, section, rel)
+// Only the outermost reference searches both roots. Nested files resolve
+// relative to the file actually loaded, even when the other root has a namesake.
+func (s *projectScanner) taskRoot(file scanTaskFile, clean string) *os.Root {
+	if file.root != nil {
+		return file.root
 	}
-	return ReadRoleDirFile(ref.roleDir, section, rel)
+	if s.primary != nil {
+		if _, err := s.primary.Lstat(filepath.FromSlash(clean)); !errors.Is(err, fs.ErrNotExist) {
+			return s.primary
+		}
+	}
+	return s.workspace
 }
 
-func (s *projectScanner) loadTaskFile(key, clean, refLoc string) ([]config.Task, scanLoadStatus) {
+func (s *projectScanner) loadTaskFile(root *os.Root, key, clean, refLoc string) ([]config.Task, scanLoadStatus) {
 	if entry, ok := s.files[key]; ok {
 		return entry.tasks, entry.status
 	}
@@ -196,7 +203,14 @@ func (s *projectScanner) loadTaskFile(key, clean, refLoc string) ([]config.Task,
 		s.aborted = true
 		return nil, scanLoadAborted
 	}
-	content, err := s.a.ReadProjectTaskFile(s.projectID, clean)
+	if root == nil {
+		return nil, scanLoadMissing
+	}
+	return s.parseFile(root, key, clean, refLoc)
+}
+
+func (s *projectScanner) parseFile(root *os.Root, key, clean, refLoc string) ([]config.Task, scanLoadStatus) {
+	content, err := readRegularFileInRoot(root, clean)
 	if errors.Is(err, fs.ErrNotExist) {
 		s.files[key] = &scanFileEntry{status: scanLoadMissing}
 		return nil, scanLoadMissing
@@ -206,6 +220,12 @@ func (s *projectScanner) loadTaskFile(key, clean, refLoc string) ([]config.Task,
 		return nil, scanLoadReadError
 	}
 	s.loadedFiles++
+	s.bytesRead += len(content)
+	if s.bytesRead > 32<<20 {
+		s.report(refLoc, "error", "Maximum scanned bytes exceeded.")
+		s.aborted = true
+		return nil, scanLoadAborted
+	}
 	tasks, parseErr := config.ParseTaskList([]byte(content))
 	if parseErr != nil {
 		s.files[key] = &scanFileEntry{status: scanLoadParseError}
@@ -235,23 +255,10 @@ func (s *projectScanner) loadRoleActualFile(ref scanRoleRef, rel, refLoc string)
 		s.aborted = true
 		return nil, scanLoadAborted
 	}
-	content, err := s.readRoleFile(ref, section, sub)
-	if errors.Is(err, fs.ErrNotExist) {
-		s.files[key] = &scanFileEntry{status: scanLoadMissing}
+	if ref.root == nil {
 		return nil, scanLoadMissing
 	}
-	if err != nil {
-		s.files[key] = &scanFileEntry{status: scanLoadReadError}
-		return nil, scanLoadReadError
-	}
-	s.loadedFiles++
-	tasks, parseErr := config.ParseTaskList([]byte(content))
-	if parseErr != nil {
-		s.files[key] = &scanFileEntry{status: scanLoadParseError}
-		return nil, scanLoadParseError
-	}
-	s.files[key] = &scanFileEntry{status: scanLoadOK, tasks: tasks}
-	return tasks, scanLoadOK
+	return s.parseFile(ref.root, key, scanRoleLocation(ref.name, rel), refLoc)
 }
 
 func (s *projectScanner) loadRoleSelection(ref scanRoleRef, section, raw string, required bool, refLoc string) (string, []config.Task, scanLoadStatus) {
@@ -285,34 +292,12 @@ func (s *projectScanner) loadRoleSelection(ref scanRoleRef, section, raw string,
 }
 
 func (s *projectScanner) resolveRoleRef(name string) scanRoleRef {
-	if s.bundle {
-		return scanRoleRef{name: name, project: true}
+	if s.primary != nil {
+		if _, err := s.primary.Lstat(filepath.Join("roles", name)); !errors.Is(err, fs.ErrNotExist) {
+			return scanRoleRef{name: name, project: true, root: s.primary}
+		}
 	}
-	switch s.a.scanProjectRoleDirectoryState(s.projectID, name) {
-	case 1:
-		return scanRoleRef{name: name, project: true}
-	case 2:
-		return scanRoleRef{name: name, project: true}
-	default:
-		return scanRoleRef{name: name, roleDir: filepath.Join(s.workspaceBase, "roles", name)}
-	}
-}
-
-func (a *FleetKite) scanProjectRoleDirectoryState(projectID int64, roleName string) int {
-	if !config.ValidRoleName(roleName) {
-		return 2
-	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	root, err := a.openProjectRoleRoot(projectID, roleName, false)
-	if err == nil {
-		_ = root.Close()
-		return 1
-	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0
-	}
-	return 2
+	return scanRoleRef{name: name, root: s.workspace}
 }
 
 func (s *projectScanner) walkList(file scanTaskFile, listKey string, tasks []config.Task, depth int) {
@@ -339,6 +324,13 @@ func (s *projectScanner) walkTask(file scanTaskFile, task config.Task, location 
 		return
 	}
 	s.visitedTasks++
+	if file.role != nil {
+		task.RoleDir = filepath.Join(file.role.ref.root.Name(), "roles", file.role.ref.name)
+		task.SourceDir = task.RoleDir
+		task.TaskFileDir = filepath.Join(task.RoleDir, filepath.FromSlash(path.Dir(file.roleRel)))
+	} else if file.root != nil {
+		task.SourceDir = filepath.Join(file.root.Name(), filepath.FromSlash(file.baseDir))
+	}
 	s.visit(location, task)
 	if s.aborted {
 		return
@@ -427,7 +419,11 @@ func (s *projectScanner) handleIncludeTasks(file scanTaskFile, task config.Task,
 		s.report(location, "deferred", "include_tasks file cannot be resolved safely.")
 		return
 	}
+	root := s.taskRoot(file, clean)
 	key := "task:" + clean
+	if root == s.primary {
+		key = "primary:" + key
+	}
 	if s.active[key] {
 		s.report(location, "error", "Include cycle detected.")
 		return
@@ -435,7 +431,7 @@ func (s *projectScanner) handleIncludeTasks(file scanTaskFile, task config.Task,
 	if s.scanned[key] {
 		return
 	}
-	tasks, status := s.loadTaskFile(key, clean, location)
+	tasks, status := s.loadTaskFile(root, key, clean, location)
 	if s.aborted {
 		return
 	}
@@ -447,7 +443,7 @@ func (s *projectScanner) handleIncludeTasks(file scanTaskFile, task config.Task,
 	case scanLoadParseError:
 		s.reportFileIssue("parse|"+key, clean, "error", "Included task file could not be parsed.")
 	case scanLoadOK:
-		childFile := scanTaskFile{locationFile: clean, baseDir: path.Dir(clean)}
+		childFile := scanTaskFile{locationFile: clean, baseDir: path.Dir(clean), root: root}
 		s.walkLoadedFile(key, childFile, "tasks", tasks, location, childDepth, "Include cycle detected.")
 	}
 }
@@ -654,15 +650,21 @@ func (a *FleetKite) scanProjectTasks(projectID int64, source string, visit func(
 		issue("playbook.yml", "error", "Playbook exceeds the scan size limit.")
 		return
 	}
-	project, err := a.GetProject(projectID)
+	project, err := a.store.GetProject(projectID)
 	if err != nil {
 		issue("playbook.yml", "error", "Project could not be loaded.")
 		return
 	}
-	defaults, err := a.GetGlobalConfig()
+	primary, workspace, _, err := a.openProjectTaskReadRoots(project)
 	if err != nil {
 		issue("playbook.yml", "error", "Project settings could not be loaded.")
 		return
+	}
+	if primary != nil {
+		defer primary.Close()
+	}
+	if workspace != nil {
+		defer workspace.Close()
 	}
 	var rawDoc any
 	_ = yaml.Unmarshal([]byte(source), &rawDoc)
@@ -671,22 +673,15 @@ func (a *FleetKite) scanProjectTasks(projectID int64, source string, visit func(
 		issue("playbook.yml", "error", "Playbook could not be parsed.")
 		return
 	}
-	workspaceBase := strings.TrimSpace(defaults.WorkspaceDir)
-	if workspaceBase == "" {
-		workspaceBase = a.Store().DataDir()
-	}
 	s := &projectScanner{
-		a:             a,
-		projectID:     projectID,
-		bundle:        project.BundleDirectory != "",
-		workspaceBase: workspaceBase,
-		visit:         visit,
-		issue:         issue,
-		active:        make(map[string]bool),
-		scanned:       make(map[string]bool),
-		reported:      make(map[string]bool),
-		files:         make(map[string]*scanFileEntry),
-		selections:    make(map[string]scanSelection),
+		primary: primary, workspace: workspace,
+		visit:      visit,
+		issue:      issue,
+		active:     make(map[string]bool),
+		scanned:    make(map[string]bool),
+		reported:   make(map[string]bool),
+		files:      make(map[string]*scanFileEntry),
+		selections: make(map[string]scanSelection),
 	}
 	mainFile := scanTaskFile{locationFile: "playbook.yml", baseDir: "."}
 

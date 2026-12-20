@@ -3,7 +3,7 @@ import { Icon, IconButton } from '../components/common/ActionIcon';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useI18n } from '../i18n';
-import { api, Project, Role, RoleFiles, type RoleFileEntry, type RoleFileSection } from '../services/api';
+import { api, Project, Role, RoleFiles, type RoleFileChange, type RoleFileEntry, type RoleFileSection } from '../services/api';
 import { useToast } from '../components/common/Toast';
 import { TaskDrawer } from '../components/Project/TaskDrawer';
 import { FileSwitchBar, type FileSwitchItem } from '../components/Project/FileSwitchBar';
@@ -347,7 +347,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
     handlers: 'main.yml',
     templates: 'main.j2',
   });
-  const [fileDrafts, setFileDrafts] = useState<Record<string, { savedContent: string; draftContent: string }>>({});
+  const [fileDrafts, setFileDrafts] = useState<Record<string, { savedContent: string; draftContent: string; missing?: boolean }>>({});
   const [multiFileAvailable, setMultiFileAvailable] = useState(false);
   const [loadingSectionFile, setLoadingSectionFile] = useState(false);
 
@@ -396,6 +396,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
   const [saving, setSaving] = useState(false);
   // 首次编辑基线（四项入口文件）与保存冲突状态
   const [roleBaseFiles, setRoleBaseFiles] = useState<{ roleKey: string; files: RoleFiles } | null>(null);
+  const [batchConflict, setBatchConflict] = useState<{ key: string; changes: RoleFileChange[] } | null>(null);
   const [roleConflict, setRoleConflict] = useState<{ roleKey: string; current: RoleFiles } | null>(null);
 
   const loadRoles = async (select?: string) => {
@@ -494,6 +495,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
       return {
         ...previous,
         [key]: {
+          missing: existing?.missing,
           savedContent: existing ? existing.savedContent : txt,
           draftContent: txt,
         },
@@ -558,7 +560,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
     const filesReq = (role.projectId
       ? api.roles.listProjectFiles(role.projectId, role.name)
       : api.roles.listPublicFiles(role.id)
-    ).catch(() => [] as RoleFileEntry[]);
+    );
 
     Promise.all([detailReq, filesReq]).then(async ([detail, rawEntries]) => {
       if (!active || !detail) return;
@@ -600,10 +602,10 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
       if (hasMulti) {
         await Promise.all(
           ROLE_SECTIONS.map(async (section) => {
-            try {
+            if (rawEntries.some(e => e.section === section && e.path === initialActive[section])) {
               loadedContent[section] = await readRoleFileContent(role, section, initialActive[section]);
-            } catch {
-              loadedContent[section] = fallbackContent[section];
+            } else {
+              loadedContent[section] = '';
             }
           }),
         );
@@ -612,12 +614,14 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
       if (!active) return;
       setRoleFilesBySection(grouped);
       setActiveFileBySection(initialActive);
-      setFileDrafts({
-        [roleDraftKey('tasks', initialActive.tasks)]: { savedContent: loadedContent.tasks, draftContent: loadedContent.tasks },
-        [roleDraftKey('vars', initialActive.vars)]: { savedContent: loadedContent.vars, draftContent: loadedContent.vars },
-        [roleDraftKey('handlers', initialActive.handlers)]: { savedContent: loadedContent.handlers, draftContent: loadedContent.handlers },
-        [roleDraftKey('templates', initialActive.templates)]: { savedContent: loadedContent.templates, draftContent: loadedContent.templates },
-      });
+      setBatchConflict(null);
+      setFileDrafts(Object.fromEntries(ROLE_SECTIONS.map(section => [
+        roleDraftKey(section, initialActive[section]),
+        {
+          savedContent: loadedContent[section], draftContent: loadedContent[section],
+          missing: !rawEntries.some(e => e.section === section && e.path === initialActive[section]),
+        },
+      ])));
       setRoleNameDraft(role.name);
       setRoleBaseFiles({
         roleKey: roleKey(role),
@@ -825,7 +829,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
         const next = { ...previous, [targetKey]: target };
         const current = previous[currentKey];
         if (discardCurrent && current) {
-          next[currentKey] = { savedContent: current.savedContent, draftContent: current.savedContent };
+          next[currentKey] = { ...current, draftContent: current.savedContent };
         }
         return next;
       });
@@ -1079,8 +1083,39 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
     }
   };
 
-  // 保存当前角色修改（支持全 4 Tab 多文件依次落盘）
-  const handleSaveAll = async () => {
+  // Only refresh files in the conflicting batch. Unrelated drafts keep their own baselines.
+  const readBatch = async (role: ManagedRole, changes: RoleFileChange[]) => {
+    const entries = role.projectId
+      ? await api.roles.listProjectFiles(role.projectId, role.name)
+      : await api.roles.listPublicFiles(role.id);
+    return Promise.all(changes.map(async change => {
+      const missing = !entries.some(e => e.section === change.section && e.path === change.path);
+      const base = missing ? '' : await readRoleFileContent(role, change.section, change.path);
+      return { ...change, base, missing };
+    }));
+  };
+
+  const reloadBatch = async () => {
+    if (!currentSelectedRole || !batchConflict || saving || roleKey(currentSelectedRole) !== batchConflict.key) return;
+    setSaving(true);
+    try {
+      const current = await readBatch(currentSelectedRole, batchConflict.changes);
+      const next = { ...fileDrafts };
+      for (const { section, path, base, missing } of current) {
+        next[roleDraftKey(section, path)] = { savedContent: base, draftContent: base, missing };
+        if (activeFileBySection[section] === path) applySectionContentToState(section, base);
+      }
+      setFileDrafts(next);
+      setBatchConflict(null);
+      showToast(t('editConflict.reloaded'), 'success');
+    } catch (error) {
+      showToast(t('editConflict.readFailed', { error: String(error) }), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAll = async (confirmed?: RoleFileChange[]) => {
     if (!currentSelectedRole || !detailReady) return;
     const name = roleNameDraft.trim();
     if (!name) {
@@ -1132,8 +1167,30 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
       }
       const nameChanged = !currentSelectedRole.projectId && name !== currentSelectedRole.name;
       if (multiFileAvailable) {
-        for (const item of dirtyEntries) {
-          await saveRoleFileContent(currentSelectedRole, item.section, item.relPath, item.draftContent, false);
+        if (dirtyEntries.length) {
+          const changes = dirtyEntries.map(({ key, section, relPath, draftContent }) => ({
+            section, path: relPath, content: draftContent,
+            base: fileDrafts[key].savedContent, missing: Boolean(fileDrafts[key].missing),
+          }));
+          const role = currentSelectedRole;
+          if (confirmed && (confirmed.length !== changes.length || changes.some((item, i) =>
+            item.path !== confirmed[i].path || item.section !== confirmed[i].section || item.content !== confirmed[i].content
+          ))) {
+            setBatchConflict(null);
+            showToast(t('editConflict.changedAgain'), 'warning');
+            return;
+          }
+          try {
+            // The backend compares the exact versions displayed in the dialog again under lock.
+            await api.roles.saveRoleChanges(role.id, role.projectId, role.name, confirmed ?? changes);
+            setBatchConflict(null);
+          } catch (error) {
+            if (!isProjectEditConflict(error)) throw error;
+            const current = await readBatch(role, changes);
+            setBatchConflict({ key: roleKey(role), changes: current });
+            showToast(t(confirmed ? 'editConflict.changedAgain' : 'editConflict.detected'), 'warning');
+            return;
+          }
         }
         if (nameChanged) {
           await api.roles.update(currentSelectedRole.id, { id: currentSelectedRole.id, name });
@@ -1666,7 +1723,7 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
                         <button
                           type="button"
                           className="btn btn-primary"
-                          onClick={handleSaveAll}
+                          onClick={() => void handleSaveAll()}
                           disabled={saving}
                           style={{
                             height: '32px',
@@ -2609,6 +2666,15 @@ export function Roles({ destination }: { destination?: RoleDestination }) {
         </div>
       )}
 
+      {batchConflict && batchConflict.key === selectedRoleKey && (
+        <ProjectEditConflictDialog open resourceLabel={`roles/${currentSelectedRole?.name}`}
+          busy={saving}
+          currentContent={batchConflict.changes.map(c => `--- ${c.section}/${c.path} ---\n${c.missing ? t('editConflict.missing') : c.base}`).join('\n\n')}
+          draftContent={batchConflict.changes.map(c => `--- ${c.section}/${c.path} ---\n${c.content}`).join('\n\n')}
+          onReload={reloadBatch} onOverwrite={() => handleSaveAll(batchConflict.changes)}
+          onClose={() => { if (!saving) setBatchConflict(null); }}
+        />
+      )}
       <ProjectEditConflictDialog
         open={Boolean(activeRoleConflict)}
         resourceLabel={`roles/${currentSelectedRole?.name ?? ''}`}

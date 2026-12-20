@@ -983,6 +983,7 @@ const translations: Record<Language, Translations> = {
     'editConflict.changedAgain': '内容在覆盖前再次发生变化，请重新查看当前内容。',
     'editConflict.reloaded': '已重新加载当前内容',
     'editConflict.readFailed': '无法读取当前内容 · {error}',
+    'editConflict.missing': '（文件不存在）',
     'editConflict.unavailable': '当前内容不可用',
 
     // Task Drawer
@@ -2653,6 +2654,7 @@ const translations: Record<Language, Translations> = {
     'editConflict.changedAgain': 'The content changed again before overwriting. Review the current content again.',
     'editConflict.reloaded': 'Reloaded the current content',
     'editConflict.readFailed': 'Could not read the current content · {error}',
+    'editConflict.missing': '(File does not exist)',
     'editConflict.unavailable': 'current content is unavailable',
 
     // Task Drawer

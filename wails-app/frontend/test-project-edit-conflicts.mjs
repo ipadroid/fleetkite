@@ -78,6 +78,8 @@ const app = {
   SaveProjectTaskFileIfCurrent: async (...args) => { calls.push(['SaveProjectTaskFileIfCurrent', ...args]); },
   SaveProjectTaskFile: async (...args) => { calls.push(['SaveProjectTaskFile', ...args]); },
   SaveProjectTaskFileWithPluginPins: async (...args) => { calls.push(['SaveProjectTaskFileWithPluginPins', ...args]); },
+  SaveProjectRoleChanges: async (...args) => calls.push(['private-batch', ...args]),
+  SavePublicRoleChanges: async (...args) => calls.push(['public-batch', ...args]),
   SaveProjectRoleIfCurrent: async (...args) => { calls.push(['SaveProjectRoleIfCurrent', ...args]); },
   SaveProjectRole: async (...args) => { calls.push(['SaveProjectRole', ...args]); },
 };
@@ -99,6 +101,12 @@ await api.projects.saveTaskFileIfCurrent(7, 'tasks/core.yml', '- name: Check', c
 assert.deepEqual(calls, [
   ['SaveProjectTaskFileIfCurrent', 7, 'tasks/core.yml', '- name: Check', choices, '- name: Old'],
 ]);
+
+const changes = [{ section: 'tasks', path: 'part.yml', base: '[]', missing: false, content: '- type: debug' }];
+calls.length = 0;
+await api.roles.saveRoleChanges(0, 7, 'web', changes);
+await api.roles.saveRoleChanges(9, undefined, 'web', changes);
+assert.deepEqual(calls, [['private-batch', 7, 'web', changes], ['public-batch', 9, changes]]);
 
 const newRoleFiles = { ...roleFiles, vars_content: 'port: 9090\n' };
 calls.length = 0;

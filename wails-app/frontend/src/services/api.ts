@@ -220,6 +220,14 @@ export interface RoleDetail extends Role, Partial<RoleFiles> {}
 
 export type RoleFileSection = 'tasks' | 'vars' | 'handlers' | 'templates';
 
+export interface RoleFileChange {
+  section: RoleFileSection;
+  path: string;
+  content: string;
+  base: string;
+  missing: boolean;
+}
+
 export interface RoleFileEntry {
   section: RoleFileSection;
   path: string;
@@ -573,6 +581,10 @@ export interface ProjectAutomation {
 }
 
 export const projectApi = {
+  async preflight(id: number): Promise<import('./pluginImpact').ProjectCheckReport> {
+    return getApp().PreflightProject(id);
+  },
+
   async validateDraft(kind: 'playbook' | 'tasks' | 'task', source: string): Promise<void> {
     await getApp().ValidateDesktopDraft(kind, source);
   },
@@ -898,6 +910,11 @@ export const roleApi = {
   async saveProjectRole(projectId: number, name: string, create: boolean, files: RoleFiles): Promise<void> {
     await getApp().SaveProjectRole(projectId, name, create, files);
   },
+  async saveRoleChanges(roleId: number, projectId: number | undefined, name: string, changes: RoleFileChange[]): Promise<void> {
+    if (projectId) await getApp().SaveProjectRoleChanges(projectId, name, changes);
+    else await getApp().SavePublicRoleChanges(roleId, changes);
+  },
+
   async saveProjectRoleIfCurrent(
     projectId: number,
     name: string,
@@ -1130,6 +1147,9 @@ const pluginApi = {
   },
   async revoke(id: string, digest: string): Promise<void> {
     await getApp().RevokeLocalPlugin(id, digest);
+  },
+  async upgradeProject(project: number, id: string, previous: string, digest: string): Promise<void> {
+    await getApp().UpgradeProjectPlugin(project, id, previous, digest);
   },
   async changeProject(project: number, id: string, previous: string, digest: string): Promise<void> {
     await getApp().ChangeProjectPlugin(project, id, previous, digest);

@@ -42,6 +42,7 @@ async function loadUiBundle() {
         export { I18nProvider } from './src/i18n/index.tsx';
         export { ToastProvider } from './src/components/common/Toast.tsx';
         export { PlaybookWizard } from './src/pages/PlaybookWizard.tsx';
+        export { ProjectCheckResults } from './src/components/Project/ProjectCheckDialog.tsx';
         export { Projects } from './src/pages/Projects.tsx';
         export { ProjectList } from './src/components/Project/ProjectList.tsx';
         export { addProjectTags } from './src/components/Project/ProjectRunTagPicker.tsx';
@@ -76,7 +77,7 @@ globalThis.window = {
   localStorage: storage,
 };
 
-const { I18nProvider, ToastProvider, PlaybookWizard, Projects, ProjectList, ProjectRunDialog, buildProjectRunOptions, addProjectTags } = await loadUiBundle();
+const { I18nProvider, ToastProvider, PlaybookWizard, ProjectCheckResults, Projects, ProjectList, ProjectRunDialog, buildProjectRunOptions, addProjectTags } = await loadUiBundle();
 
 const wizardHtml = renderToStaticMarkup(
   React.createElement(
@@ -158,6 +159,17 @@ assert.deepEqual(buildProjectRunOptions(typedOptions, selectedTags), {
   ...typedOptions, concurrency: 3, tags: 'deploy,restart', skip_tags: 'always,cleanup',
 });
 assert.equal(buildProjectRunOptions(typedOptions, { ...selectedTags, skip: ['always', 'deploy'] }).skip_tags, 'always');
+
+const checkReport = issues => renderToStaticMarkup(React.createElement(I18nProvider, null,
+  React.createElement(ProjectCheckResults, { report: { checked: 3, issues } })));
+assert.match(checkReport([]), /未发现静态问题/);
+const mixed = checkReport(['warning', 'deferred', 'error'].map(severity => ({
+  location: 'tasks/test.yml:tasks[2]', message: '<test>', severity,
+})));
+assert.match(mixed, /阻断问题.*需复核.*运行时确认/);
+assert.match(mixed, /tasks\/test.yml:tasks\[2\]/);
+assert.match(mixed, /&lt;test&gt;/);
+assert.doesNotMatch(mixed, /未发现静态问题/);
 
 delete globalThis.window;
 delete globalThis.localStorage;

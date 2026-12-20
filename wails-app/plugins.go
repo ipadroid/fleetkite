@@ -49,7 +49,16 @@ func (a *App) RevokeLocalPlugin(id, digest string) error {
 }
 
 func (a *App) ChangeProjectPlugin(projectID int64, id, previous, digest string) error {
+	// Recheck saved sources after the user confirms. The lock update also
+	// compares the exact previous digest to prevent overwriting a concurrent pin.
+	if previous != "" && digest != "" && previous != digest {
+		return a.sdk.SwitchReviewedPlugin(projectID, id, previous, digest, false)
+	}
 	return a.sdk.ChangeProjectPlugin(projectID, id, previous, digest)
+}
+
+func (a *App) UpgradeProjectPlugin(projectID int64, id, previous, digest string) error {
+	return a.sdk.SwitchReviewedPlugin(projectID, id, previous, digest, true)
 }
 
 func (a *App) UninstallLocalPlugin(id, digest string) error {

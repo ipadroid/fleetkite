@@ -18,6 +18,8 @@ import {
 import { useProjectTaskFiles } from '../components/Project/useProjectTaskFiles';
 import { useProjectPlaybook } from '../components/Project/useProjectPlaybook';
 import { useProjectPluginCatalogue } from '../components/Project/useProjectPluginCatalogue';
+import { ProjectEditConflictDialog } from '../components/Project/ProjectEditConflictDialog';
+import { ProjectCheckDialog } from '../components/Project/ProjectCheckDialog';
 import { ProjectAutomationDialog } from '../components/Project/ProjectAutomationDialog';
 import { ProjectBundlePanel } from '../components/Project/ProjectBundlePanel';
 import { ProjectSidePanel } from '../components/Project/ProjectSidePanel';
@@ -97,6 +99,7 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
 
   const [submittedExecution, setSubmittedExecution] = useState<{ projectId: number; id: number }>();
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
+  const [checkProject, setCheckProject] = useState<Project>();
   const [projectInformationOpen, setProjectInformationOpen] = useState(false);
   const moreActionsRef = useRef<HTMLDivElement>(null);
   const moreActionsBtnRef = useRef<HTMLButtonElement>(null);
@@ -259,6 +262,8 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
     yamlDraft, yamlValidation, isYamlDirty, isSavingYaml, handleYamlChange, handleSaveYamlInline,
     checkYamlDraft, formatYamlDraft, discardYamlDraft, draftPins,
     playbookData, playIndex, selectPlay, updatePlaybookDraft, previewResult, targetPreview, previewPlaybookData, refreshTargetPreview,
+    editConflict: playbookConflict, reloadEditConflict: reloadPlaybookConflict,
+    overwriteEditConflict: overwritePlaybookConflict, dismissEditConflict: dismissPlaybookConflict,
   } = useProjectPlaybook({
     project: currentSelectedProject,
     previewDraft: detailTab === 'tasks' && playbookMode === 'visual',
@@ -276,6 +281,8 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
     loadingTaskFile, savingTaskFile, taskFileMode, setTaskFileMode, projectFileSwitchItems,
     openMainPlaybook, handleSelectProjectFileItem, handleCreateProjectTaskFile, handleRenameProjectTaskFile,
     handleDeleteProjectTaskFile, handleSaveProjectTaskFile, handleJumpProjectIncludeTask,
+    editConflict: taskFileConflict, reloadEditConflict: reloadTaskFileConflict,
+    overwriteEditConflict: overwriteTaskFileConflict, dismissEditConflict: dismissTaskFileConflict,
   } = useProjectTaskFiles({
     projectId: currentSelectedProject?.id,
     projectTaskFiles,
@@ -507,12 +514,12 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
     }
     try {
       if (editingProject) {
-        await api.projects.update(editingProject.id, {
+        await api.projects.updateIfCurrent(editingProject.id, {
           id: editingProject.id,
           name: formName.trim(),
           config: formConfig,
           inventory_id: editingProject.inventory_id,
-        });
+        }, {}, editingProject.config ?? '');
         showToast('项目更新成功', 'success');
       } else {
         const newId = await api.projects.create({
@@ -528,7 +535,9 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
       setShowEditor(false);
       loadProjects();
     } catch (err: any) {
-      showToast('保存项目失败: ' + (err?.message || err), 'error');
+      if (String(err).includes('PROJECT_EDIT_CONFLICT')) {
+        showToast(language === 'zh' ? '项目已经变更，草稿已保留。请复制修改并重新打开项目。' : 'Project changed. Copy your edits and reopen the project.', 'error');
+      } else showToast('保存项目失败: ' + (err?.message || err), 'error');
     }
   };
 
@@ -845,6 +854,18 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
                       </button>
                       {moreActionsOpen && (
                         <div className="project-more-menu" role="menu" aria-label={t('projects.moreActions')}>
+                          <button type="button" role="menuitem" className="project-more-item"
+                            disabled={isSavingYaml || savingTaskFile || loadingTaskFile}
+                            onClick={() => {
+                              setMoreActionsOpen(false);
+                              if (hasAnyProjectDraft) {
+                                showToast(language === 'zh' ? '请先保存项目草稿再体检。' : 'Save your drafts before running preflight.', 'warning');
+                                return;
+                              }
+                              setCheckProject(currentSelectedProject);
+                            }}>
+                            {language === 'zh' ? '项目体检' : 'Project preflight'}
+                          </button>
                           <button
                             type="button"
                             role="menuitem"
@@ -1866,6 +1887,17 @@ export function Projects({ onNavigate, onDraftChange, onOpenProjectRoles, onOpen
         />
       )}
 
+      <ProjectEditConflictDialog
+        open={Boolean(playbookConflict)} resourceLabel={t('projects.mainPlaybookChip')}
+        currentContent={playbookConflict?.currentConfig ?? ''} draftContent={yamlDraft} busy={isSavingYaml}
+        onReload={reloadPlaybookConflict} onOverwrite={overwritePlaybookConflict} onClose={dismissPlaybookConflict}
+      />
+      <ProjectEditConflictDialog
+        open={Boolean(taskFileConflict)} resourceLabel={activeProjectFile ?? ''}
+        currentContent={taskFileConflict?.currentContent ?? ''} draftContent={taskFileDraft} busy={savingTaskFile}
+        onReload={reloadTaskFileConflict} onOverwrite={overwriteTaskFileConflict} onClose={dismissTaskFileConflict}
+      />
+      {checkProject && <ProjectCheckDialog key={checkProject.id} project={checkProject} onClose={() => setCheckProject(undefined)} />}
       {automationProject && <ProjectAutomationDialog projectID={automationProject.id} name={automationProject.name}
         onOpenSchedules={onOpenSchedules}
         onClose={() => setAutomationProject(undefined)} />}

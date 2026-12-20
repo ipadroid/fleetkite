@@ -215,7 +215,7 @@ export function PluginManager() {
           continue;
         }
         try {
-          await api.plugins.changeProject(entry.project.id, snapshot.pluginId, entry.project.digest, snapshot.digest);
+          await api.plugins.upgradeProject(entry.project.id, snapshot.pluginId, entry.project.digest, snapshot.digest);
           upgraded++;
         } catch (err) {
           failed.push(entry.project.name + ' · ' + String(err));

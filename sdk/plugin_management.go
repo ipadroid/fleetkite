@@ -141,6 +141,31 @@ func (a *FleetKite) RevokePlugin(id, digest string) error {
 func (a *FleetKite) ChangeProjectPlugin(projectID int64, id, previous, digest string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.changeProjectPluginLocked(projectID, id, previous, digest)
+}
+
+// SwitchReviewedPlugin rechecks saved dependencies and (for batch upgrades)
+// approval under the same SDK lock as edits, revocations and the pin change.
+func (a *FleetKite) SwitchReviewedPlugin(projectID int64, id, previous, digest string, requireApproval bool) error {
+	if previous == "" || digest == "" || previous == digest {
+		return errors.New("plugin switch requires distinct previous and next digests")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	report, err := a.PreviewPluginChange(projectID, id, digest)
+	if err != nil {
+		return err
+	}
+	if report.HasErrors() {
+		return errors.New("project compatibility check failed; review the project before switching versions")
+	}
+	if requireApproval && !report.Approved {
+		return errors.New("batch upgrade requires an approved plugin version")
+	}
+	return a.changeProjectPluginLocked(projectID, id, previous, digest)
+}
+
+func (a *FleetKite) changeProjectPluginLocked(projectID int64, id, previous, digest string) error {
 	project, err := a.store.GetProject(projectID)
 	if err != nil {
 		return err
