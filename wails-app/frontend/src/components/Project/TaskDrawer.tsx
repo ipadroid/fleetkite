@@ -9,6 +9,9 @@ import { selectedVersion, PLUGIN_DEFINITIONS, PluginDefinition, TaskItem } from 
 import { argumentRequired, loadEditableYaml, blockSections, dumpTaskYaml, isMapping, normalizeTask, parseTaskArguments, readBlockTasks, taskObject, writeBlockTask } from './playbookParser';
 import type { BlockSection, BlockTasks } from './playbookParser';
 import { reorderTasks, TaskRowActions } from './TaskRowControls';
+import { TaskWhenField } from './TaskWhenField';
+import { applyTaskWhen, createTaskWhenDraft, readTaskWhen, resolveTaskWhenDraft } from './taskCondition';
+import type { TaskWhenDraft } from './taskCondition';
 import './TaskDrawer.css';
 
 interface TaskDrawerProps {
@@ -40,6 +43,7 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
   const [taskTimeout, setTaskTimeout] = useState('');
   const [runOnce, setRunOnce] = useState(false);
   const [connection, setConnection] = useState<TaskItem['connection']>();
+  const [whenDraft, setWhenDraft] = useState<TaskWhenDraft>(() => createTaskWhenDraft(undefined));
   const [yamlDraft, setYamlDraft] = useState('');
   const [pins, setPins] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
@@ -56,6 +60,7 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
     setTaskTimeout(current?.timeout === undefined ? '' : String(current.timeout));
     setRunOnce(current?.run_once === true);
     setConnection(current?.connection);
+    setWhenDraft(createTaskWhenDraft(readTaskWhen(current)));
   }
 
   useEffect(() => {
@@ -111,7 +116,8 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
 
   function fromBlock(validate: boolean): TaskItem {
     if (validate && !blockTasks.block?.length) throw new Error(t('taskDrawer.blockRequired'));
-    return writeBlockTask({ ...baseTask, connection }, name.trim(), blockTasks);
+    const draft = applyTaskWhen({ ...baseTask, connection }, resolveTaskWhenDraft(whenDraft));
+    return writeBlockTask(draft, name.trim(), blockTasks);
   }
 
   function updateBlock(section: BlockSection, update: (tasks: TaskItem[]) => TaskItem[]) {
@@ -126,10 +132,10 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
     let timeout: TaskItem['timeout'] = duration || undefined;
     if (duration === String(baseTask.timeout)) timeout = baseTask.timeout;
     else if (/^\d+$/.test(duration) && Number.isSafeInteger(Number(duration))) timeout = Number(duration);
-    return {
+    return applyTaskWhen({
       ...baseTask, type: selectedType, name: name.trim(), connection, register: register.trim() || undefined,
       timeout, run_once: runOnce || (baseTask.run_once === false ? false : undefined), action_args: args,
-    };
+    }, resolveTaskWhenDraft(whenDraft));
   }
 
   function fromYaml(): TaskItem {
@@ -311,6 +317,12 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
     </label>;
   }
 
+  function renderWhen() {
+    return <TaskWhenField label={t('taskDrawer.when')} hint={t('taskDrawer.whenHint')} zh={zh}
+      draft={whenDraft} disabled={saving}
+      onChange={(text) => setWhenDraft(previous => ({ ...previous, text }))} />;
+  }
+
   if (!isOpen) return null;
   return <>
     <div ref={drawer} className="task-drawer-overlay" style={{ display: nestedEditor ? 'none' : undefined }}>
@@ -331,6 +343,7 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
               <input autoFocus className="form-input" value={name} onChange={event => setName(event.target.value)} />
             </label>
             {renderConnection()}
+            {renderWhen()}
             {blockSections.map(section => {
               const children = blockTasks[section] || [];
               return <fieldset key={section} className="task-block-section">
@@ -355,15 +368,23 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
               </label>
               <label>{zh ? '插件' : 'Plugin'}
                 <select className="form-input" value={selectedType} onChange={(event) => {
-                  setVersionTask(undefined);
-                  setSelectedType(event.target.value);
-                  setDraftArgs({});
-                  setError('');
-                  const next = definitions.find(entry => entry.type === event.target.value);
+                  const nextType = event.target.value;
+                  const next = definitions.find(entry => entry.type === nextType);
                   if (next?.yamlOnly) {
-                    setYamlDraft(dumpTaskYaml({ ...baseTask, name, type: next.type, action_args: {} }));
+                    try {
+                      const draft = applyTaskWhen({ ...baseTask, name, type: next.type, action_args: {} },
+                        resolveTaskWhenDraft(whenDraft));
+                      setYamlDraft(dumpTaskYaml(draft));
+                    } catch (err) {
+                      setError(String(err));
+                      return;
+                    }
                     setMode('yaml');
                   }
+                  setVersionTask(undefined);
+                  setSelectedType(nextType);
+                  setDraftArgs({});
+                  setError('');
                 }}>
                   {matches.map((entry) => <option key={entry.type} value={entry.type}>{entry.name} ({entry.type})</option>)}
                 </select>
@@ -377,6 +398,7 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
                 <input className="form-input" value={name} onChange={(event) => setName(event.target.value)} />
               </label>
               {renderConnection()}
+              {renderWhen()}
               {plugin.mappingArgs ? (
                 <label>{zh ? '变量映射 (args)' : 'Variables (args)'}
                   <textarea className="form-input task-yaml-input" rows={5} placeholder={'app_version: "2.0"\nreplicas: 2'}
