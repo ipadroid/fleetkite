@@ -74,23 +74,21 @@
 .task-when-field {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 6px;
   padding: 12px;
-  border: 1px solid #dbe3ee;
-  border-radius: 8px;
-  background: #f7f9fc;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
 }
 .task-when-field > label { font-size: 13px; font-weight: 600; }
-.task-when-field .task-when-input { min-height: 56px; resize: vertical; }
-.task-when-field small { color: #475569; overflow-wrap: anywhere; }
-.task-when-field .task-when-example code {
-  padding: 1px 4px;
-  border: 1px solid #dbe3ee;
-  border-radius: 4px;
-  background: #fff;
-  color: #0f172a;
-}
-.task-when-field .task-when-clear { justify-self: start; }
+.task-when-field .task-when-input { grid-column: 1 / -1; min-height: 56px; resize: vertical; }
+.task-when-field small { grid-column: 1 / -1; color: var(--text-muted); overflow-wrap: anywhere; }
+.task-when-field .task-when-example code { color: var(--text-secondary); }
+.task-when-field .task-when-error { color: var(--danger-text); font-size: 13px; }
+.task-when-field .task-when-input[aria-invalid="true"] { border-color: var(--danger-text); box-shadow: 0 0 0 2px var(--danger-bg); }
+.task-when-field .task-when-clear { font-size: 12px; padding: 2px 6px; }
 @media (max-width: 440px) {
   .task-plugin-list-row { grid-template-columns: 1fr; }
 }

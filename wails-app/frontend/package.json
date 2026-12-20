@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types test-events.mjs && node --experimental-strip-types test-playbook.mjs && node --experimental-strip-types test-terminal.mjs && node --experimental-strip-types test-plugin-approval.mjs && node --experimental-strip-types test-plugin-impact.mjs && node --experimental-strip-types test-projects.mjs && node --experimental-strip-types test-roles-i18n.mjs && node --experimental-strip-types test-multifile.mjs && node --experimental-strip-types test-asset-operations.mjs && node --experimental-strip-types test-inventory-import.mjs && node --experimental-strip-types test-cron.mjs && node --experimental-strip-types test-security-audit.mjs && node --experimental-strip-types test-project-edit-conflicts.mjs"
+    "test": "node --experimental-strip-types test-events.mjs && node --experimental-strip-types test-playbook.mjs && node --experimental-strip-types test-task-conditions.mjs && node --experimental-strip-types test-terminal.mjs && node --experimental-strip-types test-plugin-approval.mjs && node --experimental-strip-types test-plugin-impact.mjs && node --experimental-strip-types test-projects.mjs && node --experimental-strip-types test-roles-i18n.mjs && node --experimental-strip-types test-multifile.mjs && node --experimental-strip-types test-asset-operations.mjs && node --experimental-strip-types test-inventory-import.mjs && node --experimental-strip-types test-cron.mjs && node --experimental-strip-types test-security-audit.mjs && node --experimental-strip-types test-project-edit-conflicts.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

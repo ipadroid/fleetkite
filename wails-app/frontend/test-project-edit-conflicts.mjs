@@ -136,6 +136,7 @@ assert.equal(calls.length, 1, 'invalid conditions must not reach the write bridg
 assert.match(checkMessage(syntaxMessage, true), /第18列.*==/);
 assert.equal(checkMessage(syntaxMessage, false), syntaxMessage);
 assert.doesNotMatch(checkMessage('invalid CEL syntax at line 2, column 4', true), /==/);
+assert.match(checkMessage('invalid CEL syntax at line 1, column 4; use variable names directly in CEL', true), /直接填写变量名/);
 storage.getItem = () => 'en';
 await assert.rejects(() => api.projects.validateDraft('task', ''), err => err === field + ': ' + syntaxMessage);
 storage.getItem = () => 'zh';

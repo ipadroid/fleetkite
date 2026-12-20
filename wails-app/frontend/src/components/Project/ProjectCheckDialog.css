@@ -30,13 +30,24 @@
 
 .project-check-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex: 0 0 auto;
   padding: 15px 16px 13px 20px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+}
+
+.project-check-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  background: var(--primary-50);
+  border-radius: var(--radius-md);
+  color: var(--primary-600);
 }
 
 .project-check-title {
@@ -57,6 +68,10 @@
 }
 
 .project-check-title-project {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   min-width: 0;
   color: var(--text-muted);
   font-size: 12.5px;
@@ -101,28 +116,13 @@
 }
 
 .project-check-overview {
-  display: grid;
-  gap: 9px;
-  min-width: 0;
-  padding-bottom: 13px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.project-check-overview-head {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  align-items: baseline;
   justify-content: space-between;
-  gap: 3px 12px;
-  min-width: 0;
-}
-
-.project-check-eyebrow {
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  gap: 10px;
+  padding: 3px 0 15px;
+  border-bottom: 1px solid var(--border-default);
 }
 
 .project-check-checked {
@@ -381,13 +381,16 @@
 
 .project-check-footer {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
   flex: 0 0 auto;
   padding: 9px 20px 10px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-surface);
 }
+
+.project-check-footer .btn { flex: none; }
 
 @media (max-width: 480px) {
   .project-check-dialog {
@@ -407,8 +410,8 @@
     padding: 8px 14px 9px;
   }
 
-  .project-check-overview-head {
-    align-items: flex-start;
+  .project-check-note {
+    font-size: 11px;
   }
 }
 

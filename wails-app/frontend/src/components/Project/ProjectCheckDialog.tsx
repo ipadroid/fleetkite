@@ -15,26 +15,23 @@ const severityGroups = [
 export function ProjectCheckResults({ report }: { report: ProjectCheckReport }) {
   const { language } = useI18n();
   const zh = language === 'zh';
-  const counts = severityGroups.map(group => ({
+  const groups = severityGroups.map(group => ({
     ...group,
-    count: report.issues.filter(issue => issue.severity === group.level).length,
+    items: report.issues.filter(issue => issue.severity === group.level),
   }));
   const hasIssues = report.issues.length > 0;
   return <div className="project-check-results">
     <section className="project-check-overview" aria-label={zh ? '体检总览' : 'Preflight overview'}>
-      <div className="project-check-overview-head">
-        <span className="project-check-eyebrow">{zh ? '体检总览' : 'Overview'}</span>
-        <strong className="project-check-checked">
-          {zh ? `检查了 ${report.checked} 个静态任务` : `Checked ${report.checked} static tasks`}
-        </strong>
-      </div>
+      <strong className="project-check-checked">
+        {zh ? `检查了 ${report.checked} 个静态任务` : `Checked ${report.checked} static task${report.checked === 1 ? '' : 's'}`}
+      </strong>
       <ul className="project-check-counts">
-        {counts.map(({ level, titleZh, titleEn, count }) => (
+        {groups.map(({ level, titleZh, titleEn, items }) => (
           <li key={level} className={`project-check-count project-check-count-${level}`}
-            data-zero={count === 0 ? 'true' : undefined}>
+            data-zero={items.length === 0 ? 'true' : undefined}>
             <span className="project-check-dot" aria-hidden="true" />
             <span>{zh ? titleZh : titleEn}</span>
-            <strong className="project-check-count-value">{count}</strong>
+            <strong className="project-check-count-value">{items.length}</strong>
           </li>
         ))}
       </ul>
@@ -43,8 +40,7 @@ export function ProjectCheckResults({ report }: { report: ProjectCheckReport }) 
       <span className="project-check-empty-icon" aria-hidden="true"><Icon name="check" /></span>
       <strong>{zh ? '未发现静态问题。' : 'No static issues found.'}</strong>
     </div> : <div className="project-check-groups">
-      {severityGroups.map(({ level, titleZh, titleEn }) => {
-        const items = report.issues.filter(issue => issue.severity === level);
+      {groups.map(({ level, titleZh, titleEn, items }) => {
         if (!items.length) return null;
         return <section key={level} className={`project-check-group project-check-group-${level}`}>
           <h3 className="project-check-group-title">
@@ -90,15 +86,14 @@ export function ProjectCheckDialog({ project, onClose }: { project: Project; onC
   return <dialog ref={dialog} className="project-check-dialog" aria-labelledby={titleId}
     aria-busy={loading || undefined} onClose={onClose}>
     <header className="project-check-header">
+      <span className="project-check-symbol"><Icon name="activity" /></span>
       <h2 id={titleId} className="project-check-title">
         <span className="project-check-title-label">{zh ? '项目体检' : 'Project preflight'}</span>
-        <span className="project-check-title-project">{project.name}</span>
+        <span className="project-check-title-project" title={project.name}>{project.name}</span>
       </h2>
       <IconButton icon="close" label={t('projects.close')} className="project-check-close" onClick={onClose} />
     </header>
     <div className="project-check-body">
-      <p className="project-check-note">{zh ? '仅检查已保存的项目。不会连接主机、运行任务或验证实际登录。'
-        : 'Checks the saved project only. No host connections, task execution or login attempts.'}</p>
       {failed ? <div className="project-check-failure" role="alert">
         <strong>{zh ? '项目体检失败' : 'Preflight failed'}</strong>
         <p>{zh ? '无法读取项目，请检查配置和工作区。' : 'Could not read the project. Check its configuration and workspace.'}</p>
@@ -108,6 +103,8 @@ export function ProjectCheckDialog({ project, onClose }: { project: Project; onC
       </div>}
     </div>
     <footer className="project-check-footer">
+      <p className="project-check-note">{zh ? '仅检查已保存的项目。不会连接主机、运行任务或验证实际登录。'
+        : 'Checks the saved project only. No host connections, task execution or login attempts.'}</p>
       <button type="button" className="btn btn-secondary btn-sm" onClick={onClose}>{t('projects.close')}</button>
     </footer>
   </dialog>;

@@ -584,9 +584,12 @@ export interface ProjectAutomation {
 // is a field path such as plays[0].tasks[1].when[0], never the expression.
 export function conditionSyntaxMessage(message: string, zh: boolean): string {
   if (!zh) return message;
-  return message.replace(/invalid CEL syntax at line (\d+), column (\d+)(; use == for equality)?$/,
-    (_, line, column, equality) =>
-      `条件表达式第${line}行第${column}列有语法错误。` + (equality ? '判断相等请使用 ==，不能用单个 =。' : ''));
+  return message.replace(/invalid CEL syntax at line (\d+), column (\d+)(; use == for equality|; use variable names directly in CEL)?$/,
+    (_, line, column, hint) => {
+      const detail = hint?.includes('==') ? '判断相等请使用 ==。'
+        : hint ? '请直接填写变量名，无需加 {{ }}。' : '';
+      return `条件表达式第${line}行第${column}列有语法错误。${detail}`;
+    });
 }
 
 export const projectApi = {

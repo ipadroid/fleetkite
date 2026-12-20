@@ -317,10 +317,14 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
     </label>;
   }
 
+  const whenError = mode !== 'yaml' && /^task\.when(?:\[|:)/.test(error) ? error : '';
   function renderWhen() {
     return <TaskWhenField label={t('taskDrawer.when')} hint={t('taskDrawer.whenHint')} zh={zh}
-      draft={whenDraft} disabled={saving}
-      onChange={(text) => setWhenDraft(previous => ({ ...previous, text }))} />;
+      draft={whenDraft} disabled={saving} error={whenError}
+      onChange={(text) => {
+        if (whenError) setError('');
+        setWhenDraft(previous => ({ ...previous, text }));
+      }} />;
   }
 
   if (!isOpen) return null;
@@ -457,7 +461,7 @@ export function TaskDrawer({ isOpen, task, externalPlugins = [], pluginVersions 
             </label>
           )}
         </div>
-        {error && <p className="task-drawer-error" role="alert">{error}</p>}
+        {error && !whenError && <p className="task-drawer-error" role="alert">{error}</p>}
         <footer>
           {!task && mode === 'form' && <button type="button" className="btn btn-secondary" onClick={() => setMode('block')}>{t('taskDrawer.blockTitle')}</button>}
           {!task && mode === 'block' && <button type="button" className="btn btn-secondary" onClick={() => setMode('form')}>{t('taskDrawer.pluginMode')}</button>}

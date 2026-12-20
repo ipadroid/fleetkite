@@ -1,5 +1,5 @@
 import * as yaml from 'js-yaml';
-import { normalizeTask } from './playbookParser';
+import { loadEditableYaml, normalizeTask } from './playbookParser';
 import type { TaskItem } from './pluginSchema';
 
 export const TASK_WHEN_EXAMPLE = "fleetkite_os_family == 'RedHat'";
@@ -26,8 +26,7 @@ export function readTaskWhen(task: TaskItem | null | undefined): unknown {
   if (task.rawTask && Object.prototype.hasOwnProperty.call(task.rawTask, 'when')) {
     return cloneTaskWhen(task.rawTask.when);
   }
-  const fallback = (task as TaskItem & { when?: unknown }).when;
-  return fallback === undefined ? undefined : cloneTaskWhen(fallback);
+  return task.when;
 }
 
 export function taskWhenToText(value: unknown): string {
@@ -73,14 +72,16 @@ export function resolveTaskWhenDraft(draft: TaskWhenDraft): unknown {
   const trimmed = text.trim();
   if (trimmed === 'true') return true;
   if (trimmed === 'false') return false;
-  if (draft.initial === undefined || typeof draft.initial === 'string') return text;
-  try {
-    const parsed = yaml.load(text);
-    return parsed === undefined ? text : parsed;
-  } catch {
-    // Leave validation of malformed expressions to validateDraft.
-    return text;
+  // A CEL expression may itself start with a list or contain YAML punctuation.
+  // Only an existing list uses the structured editor.
+  if (Array.isArray(draft.initial) && /^(?:-\s|\[)/.test(trimmed)) {
+    try {
+      return loadEditableYaml(text);
+    } catch {
+      throw new Error('task.when: 条件列表格式无效 · Invalid YAML condition list');
+    }
   }
+  return text;
 }
 
 /**
@@ -89,18 +90,16 @@ export function resolveTaskWhenDraft(draft: TaskWhenDraft): unknown {
  * taskObject() sees an unchanged baseline and never overwrites rawTask.when.
  */
 export function applyTaskWhen(task: TaskItem, when: unknown): TaskItem {
-  const hasValue = when !== undefined && when !== '';
-  if (!task.rawTask && !hasValue) {
-    const empty: Record<string, any> = { ...task };
-    delete empty.when;
-    return empty as TaskItem;
+  const next = { ...task };
+  if (when === undefined || when === '') {
+    delete next.when;
+    if (task.rawTask) {
+      next.rawTask = { ...task.rawTask };
+      delete next.rawTask.when;
+    }
+  } else {
+    next.rawTask = { ...task.rawTask, when: cloneTaskWhen(when) };
+    next.when = normalizeTask({ when }).when;
   }
-  const raw = task.rawTask ? cloneTaskWhen(task.rawTask) : {};
-  if (hasValue) raw.when = cloneTaskWhen(when);
-  else delete raw.when;
-  const summary = normalizeTask(raw).when;
-  const next: Record<string, any> = { ...task, rawTask: raw };
-  if (summary === undefined) delete next.when;
-  else next.when = summary;
-  return next as TaskItem;
+  return next;
 }
