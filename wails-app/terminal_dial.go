@@ -19,8 +19,11 @@ func retryTerminalDial(ctx context.Context, dial func(context.Context) (*util.SS
 			return nil, "", err
 		}
 		client, endpoint, err := dial(ctx)
-		if err == nil || attempt >= len(delays) || !retryableTerminalDial(err) || ctx.Err() != nil {
+		if err == nil || attempt >= len(delays) || !retryableTerminalDial(err) {
 			return client, endpoint, err
+		}
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, endpoint, canceled
 		}
 		log.Printf("SSH terminal initial network retry attempt=%d", attempt+1)
 		timer := time.NewTimer(delays[attempt])

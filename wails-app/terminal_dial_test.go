@@ -61,6 +61,20 @@ func TestTerminalInitialDialDoesNotRetryOtherErrors(t *testing.T) {
 	}
 }
 
+func TestTerminalInitialDialCancellationBeforeRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	_, endpoint, err := retryTerminalDial(ctx, func(context.Context) (*util.SSHClient, string, error) {
+		calls++
+		cancel()
+		return nil, "local", &net.OpError{Op: "dial", Err: syscall.EHOSTUNREACH}
+	}, []time.Duration{0})
+	if !errors.Is(err, context.Canceled) || calls != 1 || endpoint != "local" {
+		t.Fatalf("calls=%d endpoint=%q err=%v", calls, endpoint, err)
+	}
+}
+
 func TestTerminalInitialDialCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
