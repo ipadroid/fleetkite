@@ -51,6 +51,8 @@ export function CreateScheduledTask(arg1:main.ScheduledTaskInput):Promise<number
 
 export function CreateTask(arg1:sdk.Task):Promise<number>;
 
+export function DeleteAuditPlan(arg1:sdk.AuditPlanDocument):Promise<void>;
+
 export function DeleteGroup(arg1:number):Promise<void>;
 
 export function DeleteHost(arg1:number):Promise<void>;
@@ -114,6 +116,8 @@ export function ExportWorkspaceBackup(arg1:string):Promise<string>;
 export function FormatProjectYAML(arg1:string):Promise<string>;
 
 export function GetActiveWorkspaceDir():Promise<string>;
+
+export function GetAuditPlan(arg1:number):Promise<sdk.AuditPlanDocument>;
 
 export function GetAutoRespondRules():Promise<Array<sdk.AutoRespondRule>>;
 
@@ -183,6 +187,8 @@ export function InstallLocalPlugin(arg1:boolean):Promise<sdk.ManagedPlugin>;
 
 export function ListAllExecutions(arg1:number):Promise<Array<sdk.Execution>>;
 
+export function ListAuditPlans():Promise<Array<sdk.AuditPlanSummary>>;
+
 export function ListExecutions(arg1:number,arg2:number):Promise<Array<sdk.Execution>>;
 
 export function ListGroups():Promise<Array<sdk.Group>>;
@@ -222,6 +228,8 @@ export function ListTasks(arg1:number):Promise<Array<sdk.Task>>;
 export function ListTerminalFiles(arg1:string,arg2:string):Promise<main.TerminalDirectory>;
 
 export function ListTerminalTransfers(arg1:string):Promise<Array<main.TerminalTransfer>>;
+
+export function NewAuditPlanTemplate(arg1:boolean):Promise<string>;
 
 export function PageExecutionHistory(arg1:number,arg2:string,arg3:number):Promise<sdk.ExecutionHistoryPage>;
 
@@ -269,6 +277,8 @@ export function RevokeLocalPlugin(arg1:string,arg2:string):Promise<void>;
 
 export function RotateProjectWebhook(arg1:number):Promise<string>;
 
+export function RunAuditPlanTrial(arg1:sdk.AuditPlanDocument,arg2:number):Promise<securityaudit.Report>;
+
 export function RunScheduledTaskNow(arg1:number):Promise<number>;
 
 export function RunSecurityAudit(arg1:Array<number>):Promise<securityaudit.Report>;
@@ -278,6 +288,8 @@ export function RunSecurityAuditByTarget(arg1:string,arg2:Array<number>,arg3:Arr
 export function RunSecurityAuditWithOptions(arg1:string,arg2:Array<number>,arg3:Array<number>,arg4:number):Promise<securityaudit.Report>;
 
 export function SampleTerminalHostMetrics(arg1:string):Promise<main.TerminalHostMetrics>;
+
+export function SaveAuditPlan(arg1:sdk.AuditPlanDocument,arg2:string,arg3:Record<string, string>):Promise<sdk.AuditPlanDocument>;
 
 export function SaveAutoRespondRules(arg1:Array<sdk.AutoRespondRule>):Promise<void>;
 

@@ -1280,6 +1280,38 @@ export namespace sdk {
 	        this.skipped = source["skipped"];
 	    }
 	}
+	export class AuditPlanDocument {
+	    id: number;
+	    name: string;
+	    source: string;
+	    pins: Record<string, string>;
+
+	    static createFrom(source: any = {}) {
+	        return new AuditPlanDocument(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.source = source["source"];
+	        this.pins = source["pins"];
+	    }
+	}
+	export class AuditPlanSummary {
+	    id: number;
+	    name: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AuditPlanSummary(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	    }
+	}
 	export class AutoRespondRule {
 	    scope_type: string;
 	    scope_id?: number;
@@ -2859,6 +2891,9 @@ export namespace securityaudit {
 	    source_type?: string;
 	    playbook_id?: number;
 	    playbook_name?: string;
+	    audit_protocol?: number;
+	    plan_sha256?: string;
+	    plugin_digests?: Record<string, string>;
 	    scheduled_task_id?: number;
 	    scheduled_task_name?: string;
 	    target_summary: string;
@@ -2889,6 +2924,9 @@ export namespace securityaudit {
 	        this.source_type = source["source_type"];
 	        this.playbook_id = source["playbook_id"];
 	        this.playbook_name = source["playbook_name"];
+	        this.audit_protocol = source["audit_protocol"];
+	        this.plan_sha256 = source["plan_sha256"];
+	        this.plugin_digests = source["plugin_digests"];
 	        this.scheduled_task_id = source["scheduled_task_id"];
 	        this.scheduled_task_name = source["scheduled_task_name"];
 	        this.target_summary = source["target_summary"];

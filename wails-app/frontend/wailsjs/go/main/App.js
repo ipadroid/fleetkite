@@ -90,6 +90,10 @@ export function CreateTask(arg1) {
   return window['go']['main']['App']['CreateTask'](arg1);
 }
 
+export function DeleteAuditPlan(arg1) {
+  return window['go']['main']['App']['DeleteAuditPlan'](arg1);
+}
+
 export function DeleteGroup(arg1) {
   return window['go']['main']['App']['DeleteGroup'](arg1);
 }
@@ -216,6 +220,10 @@ export function FormatProjectYAML(arg1) {
 
 export function GetActiveWorkspaceDir() {
   return window['go']['main']['App']['GetActiveWorkspaceDir']();
+}
+
+export function GetAuditPlan(arg1) {
+  return window['go']['main']['App']['GetAuditPlan'](arg1);
 }
 
 export function GetAutoRespondRules() {
@@ -354,6 +362,10 @@ export function ListAllExecutions(arg1) {
   return window['go']['main']['App']['ListAllExecutions'](arg1);
 }
 
+export function ListAuditPlans() {
+  return window['go']['main']['App']['ListAuditPlans']();
+}
+
 export function ListExecutions(arg1, arg2) {
   return window['go']['main']['App']['ListExecutions'](arg1, arg2);
 }
@@ -432,6 +444,10 @@ export function ListTerminalFiles(arg1, arg2) {
 
 export function ListTerminalTransfers(arg1) {
   return window['go']['main']['App']['ListTerminalTransfers'](arg1);
+}
+
+export function NewAuditPlanTemplate(arg1) {
+  return window['go']['main']['App']['NewAuditPlanTemplate'](arg1);
 }
 
 export function PageExecutionHistory(arg1, arg2, arg3) {
@@ -526,6 +542,10 @@ export function RotateProjectWebhook(arg1) {
   return window['go']['main']['App']['RotateProjectWebhook'](arg1);
 }
 
+export function RunAuditPlanTrial(arg1, arg2) {
+  return window['go']['main']['App']['RunAuditPlanTrial'](arg1, arg2);
+}
+
 export function RunScheduledTaskNow(arg1) {
   return window['go']['main']['App']['RunScheduledTaskNow'](arg1);
 }
@@ -544,6 +564,10 @@ export function RunSecurityAuditWithOptions(arg1, arg2, arg3, arg4) {
 
 export function SampleTerminalHostMetrics(arg1) {
   return window['go']['main']['App']['SampleTerminalHostMetrics'](arg1);
+}
+
+export function SaveAuditPlan(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SaveAuditPlan'](arg1, arg2, arg3);
 }
 
 export function SaveAutoRespondRules(arg1) {
