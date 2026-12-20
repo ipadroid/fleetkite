@@ -11,7 +11,7 @@ import {
   checkAuditPluginPermissions,
   parseAuditPlanDependencies,
   withAuditPlanChoice,
-} from './src/components/SecurityAudit/auditPlanDependencies.ts';
+} from './src/components/SecurityAudit/auditPlanPins.ts';
 
 const require = createRequire(import.meta.url);
 const esbuild = require('esbuild');

@@ -1404,7 +1404,30 @@ export type {
   SecuritySeverity,
 } from './security-audit-utils';
 
+export interface AuditPlanDocument {
+  id: number;
+  name: string;
+  source: string;
+  pins: Record<string, string>;
+}
+
+interface AuditPlanBridge {
+  ListAuditPlans(): Promise<Pick<AuditPlanDocument, 'id' | 'name'>[]>;
+  NewAuditPlanTemplate(english: boolean): Promise<string>;
+  GetAuditPlan(id: number): Promise<AuditPlanDocument>;
+  SaveAuditPlan(base: AuditPlanDocument, source: string, choices: Record<string, string>): Promise<AuditPlanDocument>;
+  DeleteAuditPlan(base: AuditPlanDocument): Promise<void>;
+  RunAuditPlanTrial(base: AuditPlanDocument, hostId: number): Promise<SecurityAuditReport>;
+}
+
+function auditPlans(): AuditPlanBridge {
+  const app = getApp();
+  if (!app?.RunAuditPlanTrial) throw new Error('Read-only audit plans require the current desktop backend');
+  return app;
+}
+
 const securityApi = {
+  auditPlans,
   async run(hostIds: number[]): Promise<SecurityAuditReport> {
     const app = getApp();
     if (!app?.RunSecurityAudit) throw new Error('Security audit requires the current desktop backend');

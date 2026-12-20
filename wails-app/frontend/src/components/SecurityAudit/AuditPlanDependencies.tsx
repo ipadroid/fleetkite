@@ -8,7 +8,7 @@ import {
   parseAuditPlanDependencies,
   withAuditPlanChoice,
   type AuditPlanDependencyParseError,
-} from './auditPlanDependencies.ts';
+} from './auditPlanPins';
 import './AuditPlanDependencies.css';
 
 export interface AuditPlanDependenciesProps {
