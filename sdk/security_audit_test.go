@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/ipadroid/fleetkite/sdk/securityaudit"
-	"github.com/ipadroid/fleetkite/sdk/store"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
@@ -69,6 +68,9 @@ SECURITY=1
 	srv := startMockInspectionSSH(t, func(cmd string) (string, uint32) {
 		if !strings.Contains(cmd, "===FK_AUDIT:meta===") {
 			return "", 1
+		}
+		if !strings.Contains(cmd, "===FK_AUDIT:pending_updates===") {
+			return "===FK_AUDIT:meta===\nHOSTNAME=stub-node\n===FK_AUDIT:end===\n", 0
 		}
 		return sampleOutput, 0
 	})
@@ -138,7 +140,28 @@ SECURITY=1
 	if err != nil || !strings.Contains(string(htmlBytes), "Mock Ubuntu") {
 		t.Fatalf("RenderHTMLReport failed: err=%v", err)
 	}
-	_ = store.ErrSecurityAuditReportNotFound
+
+	policy := securityaudit.AuditPolicy{DisabledChecks: []string{securityaudit.FindingPendingUpdates}}
+	empty, err := client.RunSecurityAudit(context.Background(), []int64{okHostID}, SecurityAuditOptions{Policy: &policy}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !empty.ScoreUnavailable || empty.ScoredHosts != 0 || empty.Status != securityaudit.ReportStatusFailed || empty.Hosts[0].ApplicableChecks != 7 || empty.Hosts[0].CompletedChecks != 0 {
+		t.Fatalf("empty scan returned a conclusion: %+v", empty)
+	}
+	restored, err := client.Store().GetSecurityAuditReport(empty.ID)
+	if err != nil || !restored.ScoreUnavailable || !restored.Hosts[0].ScoreUnavailable {
+		t.Fatalf("missing score flags: %+v err=%v", restored, err)
+	}
+	history, err := client.Store().ListSecurityAuditReports(2, 0)
+	if err != nil || len(history) != 2 || history[0].ID != empty.ID || !history[0].ScoreUnavailable || history[0].ScoredHosts != 0 {
+		t.Fatalf("unexpected history %+v err=%v", history, err)
+	}
+	attempts := srv.authAttempts.Load()
+	policy.DisabledChecks = securityaudit.BuiltinCheckIDs()
+	if _, err := client.RunSecurityAudit(context.Background(), []int64{okHostID}, SecurityAuditOptions{Policy: &policy}, nil); err == nil || attempts != srv.authAttempts.Load() {
+		t.Fatal("disabled plan should stop before connecting")
+	}
 }
 
 func TestRunSecurityAuditWithCustomPlaybookMarkersAndFallback(t *testing.T) {
