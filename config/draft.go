@@ -7,15 +7,17 @@ import (
 
 	"github.com/ipadroid/fleetkite/pkg/extension"
 	"github.com/ipadroid/fleetkite/pkg/plugin"
+	"github.com/ipadroid/fleetkite/pkg/util"
 	"gopkg.in/yaml.v3"
 )
 
 // draftContext 跟踪草稿静态校验中已知的连接与提权上下文。
 // 零值字段表示该属性依赖外部环境或运行时继承，校验时予以延迟。
 type draftContext struct {
-	connection   string
-	become       *bool
-	globalBecome bool
+	connection          string
+	become              *bool
+	globalBecome        bool
+	skipConditionSyntax bool
 }
 
 func (ctx draftContext) forTask(task Task) draftContext {
@@ -90,10 +92,21 @@ func ValidateDraftDocument(kind, source string) error {
 // ValidateDraft 对已解析的配置执行无 I/O 草稿校验，不要求定义主机或库存，
 // 也不加载角色文件或解析外置插件。
 func (c *Config) ValidateDraft() error {
+	return c.validateDraft(draftContext{})
+}
+
+// ValidateDraftStructure checks the same draft except for CEL syntax. The
+// project scanner checks conditions separately to report each source location,
+// including tasks loaded from files and roles outside the root document.
+func (c *Config) ValidateDraftStructure() error {
+	return c.validateDraft(draftContext{skipConditionSyntax: true})
+}
+
+func (c *Config) validateDraft(baseCtx draftContext) error {
 	if c == nil {
 		return nil
 	}
-	baseCtx := draftContext{globalBecome: c.Global.Become}
+	baseCtx.globalBecome = c.Global.Become
 	if err := validateDraftTasks(c.Tasks, "tasks", baseCtx); err != nil {
 		return err
 	}
@@ -106,10 +119,8 @@ func (c *Config) ValidateDraft() error {
 		if err := ValidateConnection(play.Connection); err != nil {
 			return fmt.Errorf("%s.connection: %w", playPath, err)
 		}
-		playCtx := draftContext{
-			connection:   play.Connection,
-			globalBecome: c.Global.Become,
-		}
+		playCtx := baseCtx
+		playCtx.connection = play.Connection
 		if err := validateDraftTasks(play.Tasks, playPath+".tasks", playCtx); err != nil {
 			return err
 		}
@@ -134,9 +145,53 @@ func validateDraftTasks(tasks []Task, prefix string, ctx draftContext) error {
 	return nil
 }
 
+// ValidateConditionSyntax returns the first malformed condition on this task.
+// The field is relative to the task, including nested when list indices.
+// Children are checked by the caller while traversing the document.
+func (task *Task) ValidateConditionSyntax() (string, error) {
+	if field, err := validateWhenSyntax("when", task.When); err != nil {
+		return field, err
+	}
+	for _, c := range [...]struct{ field, expr string }{
+		{"failed_when", task.FailedWhen}, {"changed_when", task.ChangedWhen}, {"until", task.Until},
+	} {
+		if err := util.ValidateConditionSyntax(c.expr); err != nil {
+			return c.field, err
+		}
+	}
+	return "", nil
+}
+
+func validateWhenSyntax(field string, value any) (string, error) {
+	switch v := value.(type) {
+	case string:
+		if err := util.ValidateConditionSyntax(v); err != nil {
+			return field, err
+		}
+	case []any:
+		for i, item := range v {
+			if path, err := validateWhenSyntax(fmt.Sprintf("%s[%d]", field, i), item); err != nil {
+				return path, err
+			}
+		}
+	case []string:
+		for i, expr := range v {
+			if err := util.ValidateConditionSyntax(expr); err != nil {
+				return fmt.Sprintf("%s[%d]", field, i), err
+			}
+		}
+	}
+	return "", nil
+}
+
 func validateDraftTask(task *Task, path string, ctx draftContext) error {
 	if err := task.ValidateExecutionControls(); err != nil {
 		return fmt.Errorf("%s: %s", path, redactDraftError(err.Error(), taskSecrets(*task)))
+	}
+	if !ctx.skipConditionSyntax {
+		if field, err := task.ValidateConditionSyntax(); err != nil {
+			return fmt.Errorf("%s.%s: %w", path, field, err)
+		}
 	}
 	if err := ValidateConnection(task.Connection); err != nil {
 		return fmt.Errorf("%s.connection: %w", path, err)
@@ -153,10 +208,8 @@ func validateDraftTask(task *Task, path string, ctx draftContext) error {
 			}
 		}
 		// compensate 不复制父任务的 become，仅继承 connection 与全局 become。
-		compensateCtx := draftContext{
-			connection:   effectiveCtx.connection,
-			globalBecome: ctx.globalBecome,
-		}
+		compensateCtx := effectiveCtx
+		compensateCtx.become = nil
 		if err := validateDraftTasks(task.Compensate, path+".compensate", compensateCtx); err != nil {
 			return err
 		}

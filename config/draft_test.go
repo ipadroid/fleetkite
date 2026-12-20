@@ -298,3 +298,34 @@ args:
 		t.Fatalf("expected [REDACTED] placeholder in error: %s", err.Error())
 	}
 }
+
+func TestDraftConditionSyntax(t *testing.T) {
+	registerDraftStubPlugins(t)
+	for _, tc := range []struct{ kind, source, field string }{
+		{"task", "type: draft_local_ok\nwhen: ansible_os_family='ReadHat'", "task.when"},
+		{"tasks", "- type: example/remote\n  when: [false, [true, 'unknown &&']]", "tasks[0].when[1][1]"},
+		{"playbook", "plays: [{handlers: [{type: draft_local_ok, failed_when: 'result.rc >'}]}]", "plays[0].handlers[0].failed_when"},
+		{"task", "block: [{type: draft_local_ok}]\nrescue: [{type: draft_local_ok, changed_when: 'x == )'}]", "task.rescue[0].changed_when"},
+		{"tasks", "- type: draft_local_ok\n  compensate: [{type: draft_local_ok, until: 'result.status =='}]", "tasks[0].compensate[0].until"},
+		{"task", "when: x = 'personal-token'\nblock: [{type: draft_local_ok}]", "task.when"},
+	} {
+		err := ValidateDraftDocument(tc.kind, tc.source)
+		if err == nil || !strings.Contains(err.Error(), tc.field+": invalid CEL syntax at line ") ||
+			strings.Contains(err.Error(), "personal-token") || strings.Contains(err.Error(), "ReadHat") {
+			t.Errorf("want sanitized syntax diagnostic at %s, got %v", tc.field, err)
+		}
+	}
+	if err := ValidateDraftDocument("task", `type: draft_local_ok
+when:
+- false
+- [true, "unknown == 'value'"]
+- "fleetkite_os_family == 'RedHat'"
+- "result.stdout contains 'done'"
+- "'web' in group_names"
+changed_when: result.rc == 0
+failed_when: false
+until: probe.ready
+`); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -4,283 +4,88 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common"
 	"github.com/google/cel-go/ext"
 )
 
-const (
-	invalidCELSyntaxFormat = "invalid CEL syntax at line %d, column %d"
-	singleEqualsHint       = "; use == for equality"
-)
+var conditionParser = sync.OnceValues(func() (*cel.Env, error) {
+	return cel.NewEnv(ext.Strings())
+})
 
-// ValidateConditionSyntax parses a CEL condition without compiling or
-// evaluating it. Empty conditions are valid. Template placeholders outside
-// CEL strings and comments are allowed because they may be rendered before
-// evaluation; braces inside literals or comments do not grant that allowance.
+// ValidateConditionSyntax uses the runtime parser without binding variables,
+// compiling programs or evaluating anything. Task controls go directly to CEL,
+// unlike plugin arguments which are interpolated before invocation.
 func ValidateConditionSyntax(condition string) error {
 	if condition == "" {
 		return nil
 	}
-
-	scan := scanConditionSyntax(condition)
-	transformed := transformInOperator(condition, nil)
-
-	env, err := cel.NewEnv(ext.Strings())
+	env, err := conditionParser()
 	if err != nil {
-		return newConditionSyntaxError(1, 1, false)
+		return errors.New("cannot initialize CEL parser")
 	}
-	_, issues := env.Parse(transformed)
-	if issues == nil || issues.Err() == nil {
+	parsed := transformInOperator(condition, nil)
+	source := common.NewTextSource(parsed)
+	_, issues := env.ParseSource(source)
+	if issues == nil || len(issues.Errors()) == 0 {
 		return nil
 	}
 
-	if scan.hasTemplate {
-		if scan.singleEquals >= 0 {
-			line, column := lineColumnAtByteOffset(condition, scan.singleEquals)
-			return newConditionSyntaxError(line, column, true)
+	// The CEL diagnostic itself may contain secrets from the expression.
+	loc := issues.Errors()[0].Location
+	if loc == nil || loc.Line() < 1 {
+		return errors.New("invalid CEL syntax")
+	}
+	offset, ok := source.LocationOffset(loc)
+	hint := ""
+	if ok {
+		runes := []rune(parsed)
+		i := int(offset)
+		if i >= 0 && i < len(runes) && runes[i] == '=' &&
+			(i == 0 || !strings.ContainsRune("=!<>", runes[i-1])) &&
+			(i+1 == len(runes) || runes[i+1] != '=') {
+			hint = "; use == for equality"
+		} else if strings.HasPrefix(strings.TrimSpace(condition), "{{") {
+			hint = "; use variable names directly in CEL"
 		}
-		return nil
-	}
-
-	line, column := 1, 1
-	if errs := issues.Errors(); len(errs) > 0 && errs[0].Location != nil {
-		loc := errs[0].Location
-		line, column = loc.Line(), loc.Column()+1
-		if spans := containsTransformSpans(condition); len(spans) > 0 {
-			transformedRunes := []rune(transformed)
-			offset := runeOffsetAtLineColumn(transformedRunes, loc.Line(), loc.Column())
-			originalOffset := mapTransformedRuneOffset(offset, spans)
-			line, column = lineColumnAtRuneOffset([]rune(condition), originalOffset)
-		}
-	}
-	return newConditionSyntaxError(line, column, scan.singleEquals >= 0)
-}
-
-func newConditionSyntaxError(line, column int, singleEquals bool) error {
-	if line < 1 {
-		line = 1
-	}
-	if column < 1 {
-		column = 1
-	}
-	message := fmt.Sprintf(invalidCELSyntaxFormat, line, column)
-	if singleEquals {
-		message += singleEqualsHint
-	}
-	return errors.New(message)
-}
-
-type conditionSyntaxScan struct {
-	hasTemplate  bool
-	singleEquals int
-}
-
-func scanConditionSyntax(condition string) conditionSyntaxScan {
-	result := conditionSyntaxScan{singleEquals: -1}
-	for i := 0; i < len(condition); {
-		switch {
-		case condition[i] == '/' && i+1 < len(condition) && condition[i+1] == '/':
-			i += 2
-			for i < len(condition) && condition[i] != '\n' {
-				i++
-			}
-		case condition[i] == '\'' || condition[i] == '"':
-			i = skipCELString(condition, i)
-		case condition[i] == '{' && i+1 < len(condition) && condition[i+1] == '{':
-			if end, ok := templatePlaceholderEnd(condition, i); ok {
-				result.hasTemplate = true
-				i = end
-			} else {
-				i++
-			}
-		case condition[i] == '=':
-			if i+1 < len(condition) && condition[i+1] == '=' {
-				i += 2
-				continue
-			}
-			if result.singleEquals < 0 {
-				result.singleEquals = i
-			}
-			i++
-		case (condition[i] == '!' || condition[i] == '<' || condition[i] == '>') &&
-			i+1 < len(condition) && condition[i+1] == '=':
-			i += 2
-		default:
-			i++
+		if parsed != condition {
+			original := originalConditionOffset(condition, i)
+			loc, _ = common.NewTextSource(condition).OffsetLocation(int32(original))
 		}
 	}
-	return result
+	return fmt.Errorf("invalid CEL syntax at line %d, column %d%s", loc.Line(), loc.Column()+1, hint)
 }
 
-// templatePlaceholderEnd returns the byte offset just past a closed {{ ... }}
-// placeholder. Unclosed braces are left to the CEL parser to report.
-func templatePlaceholderEnd(condition string, start int) (int, bool) {
-	rel := strings.Index(condition[start+2:], "}}")
-	if rel <= 0 {
-		return 0, false
-	}
-	return start + 2 + rel + 2, true
-}
-
-func skipCELString(condition string, quote int) int {
-	raw := celStringIsRaw(condition, quote)
-	q := condition[quote]
-	if quote+2 < len(condition) && condition[quote+1] == q && condition[quote+2] == q {
-		for i := quote + 3; i < len(condition); {
-			if !raw && condition[i] == '\\' {
-				i += 2
-				continue
-			}
-			if condition[i] == q && i+2 < len(condition) && condition[i+1] == q && condition[i+2] == q {
-				return i + 3
-			}
-			i++
-		}
-		return len(condition)
-	}
-	for i := quote + 1; i < len(condition); {
-		c := condition[i]
-		if !raw && c == '\\' {
-			i += 2
-			continue
-		}
-		if c == q {
-			return i + 1
-		}
-		if c == '\n' || c == '\r' {
-			return i
-		}
-		i++
-	}
-	return len(condition)
-}
-
-func celStringIsRaw(condition string, quote int) bool {
-	j := quote - 1
-	if j < 0 {
-		return false
-	}
-	raw := false
-	switch condition[j] {
-	case 'r', 'R':
-		raw = true
-		j--
-		if j >= 0 && (condition[j] == 'b' || condition[j] == 'B') {
-			j--
-		}
-	case 'b', 'B':
-		if j-1 >= 0 && (condition[j-1] == 'r' || condition[j-1] == 'R') {
-			raw = true
-			j -= 2
-		} else {
-			return false
-		}
-	default:
-		return false
-	}
-	if j >= 0 && isCELIdentChar(condition[j]) {
-		return false
-	}
-	return raw
-}
-
-func isCELIdentChar(c byte) bool {
-	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-}
-
-type runeSpan struct {
-	start int
-	end   int
-}
-
-// containsTransformSpans mirrors the spans rewritten by transformInOperator
-// when evaluated without an environment: only receiver contains literal.
-func containsTransformSpans(condition string) []runeSpan {
-	if !strings.Contains(condition, "in") || !strings.ContainsAny(condition, "'\"") {
-		return nil
-	}
-	var spans []runeSpan
+// With no runtime variables, only "path contains literal" is rewritten.
+// Map offsets after each rewrite back to the original, including whitespace
+// and newlines around contains. CEL columns count code points, not bytes.
+func originalConditionOffset(condition string, offset int) int {
+	last, original, parsed := 0, 0, 0
 	for _, m := range celMembership.FindAllStringSubmatchIndex(condition, -1) {
 		if m[6] < 0 {
 			continue
 		}
-		spans = append(spans, runeSpan{
-			start: utf8.RuneCountInString(condition[:m[0]]),
-			end:   utf8.RuneCountInString(condition[:m[1]]),
-		})
-	}
-	return spans
-}
-
-// mapTransformedRuneOffset maps an offset in the transformed expression back
-// to the original. Each receiver contains literal rewrite inserts one ')'.
-func mapTransformedRuneOffset(offset int, spans []runeSpan) int {
-	delta := 0
-	for _, span := range spans {
-		transformedStart := span.start + delta
-		transformedEnd := span.end + delta + 1
-		if offset < transformedStart {
-			return offset - delta
+		prefix := utf8.RuneCountInString(condition[last:m[7]])
+		original += prefix
+		parsed += prefix
+		if offset < parsed {
+			break
 		}
-		if offset < transformedEnd {
-			mapped := offset - delta
-			if mapped > span.end {
-				mapped = span.end
-			}
-			return mapped
+		if offset < parsed+len(".contains(") {
+			return original
 		}
-		delta++
-	}
-	return offset - delta
-}
-
-func runeOffsetAtLineColumn(text []rune, line, column int) int {
-	if line < 1 {
-		line = 1
-	}
-	if column < 0 {
-		column = 0
-	}
-	offset := 0
-	for currentLine := 1; currentLine < line && offset < len(text); offset++ {
-		if text[offset] == '\n' {
-			currentLine++
+		original += m[8] - m[7] // ASCII whitespace and the operator
+		parsed += len(".contains(")
+		literal := utf8.RuneCountInString(condition[m[8]:m[9]])
+		if offset <= parsed+literal {
+			break
 		}
+		original += literal
+		parsed += literal + 1 // inserted closing parenthesis
+		last = m[9]
 	}
-	offset += column
-	if offset > len(text) {
-		offset = len(text)
-	}
-	return offset
-}
-
-func lineColumnAtByteOffset(text string, byteOffset int) (int, int) {
-	if byteOffset < 0 {
-		byteOffset = 0
-	}
-	if byteOffset > len(text) {
-		byteOffset = len(text)
-	}
-	return lineColumnAtRuneOffset([]rune(text), utf8.RuneCountInString(text[:byteOffset]))
-}
-
-func lineColumnAtRuneOffset(text []rune, offset int) (int, int) {
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > len(text) {
-		offset = len(text)
-	}
-	line, column := 1, 1
-	for i := 0; i < offset; i++ {
-		if text[i] == '\n' {
-			line++
-			column = 1
-		} else {
-			column++
-		}
-	}
-	return line, column
+	return original + offset - parsed
 }

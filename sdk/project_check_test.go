@@ -213,3 +213,50 @@ tasks: [{type: include_tasks, args: {file: tasks/deploy.yml}}, {type: include_va
 		t.Fatalf("nested private include must not read same-named workspace file: %+v %v", report, err)
 	}
 }
+
+func TestPreflightConditionLocations(t *testing.T) {
+	a, cleanup := setupTestSDK(t)
+	defer cleanup()
+	id, err := a.CreateProject(&Project{Name: "conditions", Config: `servers: [{ip: 192.0.2.1}]
+plays:
+- hosts: all
+  tasks:
+  - type: systemd
+    args: {daemon_reload: true}
+    when: ansible_os_family='ReadHat'
+  - type: include_tasks
+    args: {file: tasks/probe.yml}
+  - type: debug
+    when: fleetkite_os_family == 'RedHat'
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SaveProjectTaskFile(id, "tasks/probe.yml", `- block:
+  - type: debug
+    when: [false, [true, "hidden == 'private-value' &&"]]
+  until: "result.rc >"
+`, true); err != nil {
+		t.Fatal(err)
+	}
+	report, err := a.PreflightProject(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"playbook.yml:plays[0].tasks[0].when":          "column 18; use == for equality",
+		"tasks/probe.yml:tasks[0].until":               "invalid CEL syntax",
+		"tasks/probe.yml:tasks[0].block[0].when[1][1]": "invalid CEL syntax",
+	}
+	for _, issue := range report.Issues {
+		expected, ok := want[issue.Location]
+		if !ok || issue.Severity != "error" || !strings.Contains(issue.Message, expected) ||
+			strings.Contains(issue.Message, "private-value") || strings.Contains(issue.Message, "ReadHat") {
+			t.Errorf("unexpected preflight issue: %+v", issue)
+		}
+		delete(want, issue.Location)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing conditions: %v, got %+v", want, report.Issues)
+	}
+}

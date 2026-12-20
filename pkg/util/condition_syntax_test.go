@@ -38,15 +38,6 @@ func TestValidateConditionSyntaxValid(t *testing.T) {
 		"msg == r'raw \\ = {{ x }}'",
 		"msg == \"escaped \\\" = {{ x }}\"",
 		"ansible_os_family == '{{ ansible_facts.os_family }}'",
-		"{{ ansible_os_family }}",
-		"{{ hostvars.worker.role }} == 'web'",
-		"{{ hostvars.worker.role }} && hostvars.db.role == 'postgres'",
-		"{{ hostvars.worker.role | default('fallback') }} == 'web'",
-		"{{ hostvars.worker.role }}-{{ hostvars.db.role }} == 'web-db'",
-		"status == {{ expected_status }}",
-		"{{ enabled }} && x == 1",
-		"{{ foo\n}} == 'multiline template'",
-		"// {{ comment }}\n{{ dynamic }} == 1",
 		"undefined_variable == 'parse only does not resolve variables'",
 		"has(undefined.deep.field) && other < 10",
 		"ansible_os_family == '{{' // }}",
@@ -101,9 +92,9 @@ func TestValidateConditionSyntaxInvalid(t *testing.T) {
 			want:      "invalid CEL syntax at line 1, column 3; use == for equality",
 		},
 		{
-			name:      "single equals after template placeholder",
-			condition: "{{ value }} = 'x'",
-			want:      "invalid CEL syntax at line 1, column 13; use == for equality",
+			name:      "contains with newlines, variable spacing and unicode",
+			condition: "tags   contains    '构建' &&\nname  contains '状态' && x = 1",
+			want:      "invalid CEL syntax at line 2, column 26; use == for equality",
 		},
 		{
 			name:      "contains before single equals reports original column",
@@ -153,7 +144,7 @@ func TestValidateConditionSyntaxInvalid(t *testing.T) {
 		{
 			name:      "unclosed template placeholder",
 			condition: "{{ value",
-			want:      "invalid CEL syntax at line 1, column 9",
+			want:      "invalid CEL syntax at line 1, column 9; use variable names directly in CEL",
 		},
 		{
 			name:      "multiline missing operand",
@@ -307,7 +298,7 @@ func TestValidateConditionSyntaxConcurrent(t *testing.T) {
 		{"ansible_os_family == 'RedHat'", ""},
 		{"tags contains 'prod' && env in ['prod', 'stage']", ""},
 		{"[1, 2, 3].all(x, x > 0)", ""},
-		{"{{ hostvars.worker.role }} == 'web'", ""},
+		{"hostvars.worker.role == 'web'", ""},
 		{"ansible_os_family = '{{ foo }}'", "invalid CEL syntax at line 1, column 19; use == for equality"},
 		{"a == 1\n&& b = 2", "invalid CEL syntax at line 2, column 6; use == for equality"},
 		{"a == 1\n&&", "invalid CEL syntax at line 2, column 3"},
@@ -340,5 +331,18 @@ func TestValidateConditionSyntaxConcurrent(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+// Task controls never pass through the plugin argument template renderer.
+// Keep the syntax gate consistent with EvaluateCondition for bare braces.
+func TestTaskConditionTemplateSyntax(t *testing.T) {
+	for _, expr := range []string{"{{ enabled }}", "{{ hostvars.worker.role }} == 'web'", "true && {{ missing }}", "{{ ok }} &&"} {
+		if _, err := EvaluateCondition(expr, map[string]any{"enabled": true}); err == nil {
+			t.Errorf("expected unrendered CEL control to fail at runtime: %q", expr)
+		}
+		if err := ValidateConditionSyntax(expr); err == nil || strings.Contains(err.Error(), expr) {
+			t.Errorf("expected sanitized syntax error: %v", err)
+		}
 	}
 }

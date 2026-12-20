@@ -105,6 +105,12 @@ args:
 			wantParts: []string{"task.args (set_fact)", "set_fact"},
 		},
 		{
+			name:      "systemd equality requires two equals signs",
+			kind:      "task",
+			source:    "type: systemd\nargs: {daemon_reload: true}\nwhen: ansible_os_family='ReadHat'",
+			wantParts: []string{"task.when", "line 1, column 18", "use == for equality"},
+		},
+		{
 			name: "illegal when",
 			kind: "tasks",
 			source: `

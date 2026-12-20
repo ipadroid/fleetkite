@@ -191,7 +191,7 @@ func (a *FleetKite) PreflightProject(projectID int64) (ProjectCheckReport, error
 			report.add("global.become", "warning", "Privilege escalation enabled by default.")
 		}
 	}
-	if err := cfg.ValidateDraft(); err != nil {
+	if err := cfg.ValidateDraftStructure(); err != nil {
 		report.add("playbook.yml", "error", "Invalid task or connection. Check the YAML draft for details.")
 	}
 	lock, lockErr := extension.ReadLock(a.pluginProjectDirectory(project))
@@ -204,6 +204,9 @@ func (a *FleetKite) PreflightProject(projectID int64) (ProjectCheckReport, error
 	verified := make(map[string]bool)
 	a.scanProjectTasks(projectID, source, func(location string, task config.Task) {
 		report.Checked++
+		if field, err := task.ValidateConditionSyntax(); err != nil {
+			report.add(location+"."+field, "error", err.Error())
+		}
 		if !extension.ValidID(task.Type) {
 			report.checkBuiltin(location, task, base, a.privateRoleWorkspace(project))
 			return
@@ -287,7 +290,7 @@ func (r *ProjectCheckReport) checkBuiltin(location string, task config.Task, bas
 	}
 	// Check each included leaf once, independent of the outer document.
 	task.Compensate = nil
-	if err := (&config.Config{Tasks: []config.Task{task}}).ValidateDraft(); err != nil {
+	if err := (&config.Config{Tasks: []config.Task{task}}).ValidateDraftStructure(); err != nil {
 		r.add(location, "error", "Invalid task arguments or controls.")
 		return
 	}
