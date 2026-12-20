@@ -5,6 +5,7 @@ import type { ConfirmDialogProps } from '../common/ConfirmDialog';
 import { useToast } from '../common/Toast';
 import type { FileSwitchItem } from './FileSwitchBar';
 import { DEFAULT_PROJECT_TASK_FILE_TEMPLATE, filterPinsUsedInTaskYaml } from './ProjectTaskFileEditor';
+import { isProjectEditConflict } from './projectEditConflict';
 import { resolveProjectIncludeTaskPath } from './taskFilePaths';
 
 interface ProjectTaskFilesOptions {
@@ -19,6 +20,12 @@ interface ProjectTaskFilesOptions {
   requestConfirm: (options: Pick<ConfirmDialogProps, 'title' | 'message' | 'confirmLabel' | 'danger'>) => Promise<boolean>;
 }
 
+export interface TaskFileEditConflict {
+  projectId: number;
+  relPath: string;
+  currentContent: string;
+}
+
 export function useProjectTaskFiles({
   projectId, projectTaskFiles, loadProjectTaskFiles, inOverview, onOpenEditor, onPinsSaved,
   isYamlDirty, discardYamlDraft, requestConfirm,
@@ -29,6 +36,7 @@ export function useProjectTaskFiles({
   const [taskFileDraft, setTaskFileDraft] = useState('');
   const [taskFileSavedContent, setTaskFileSavedContent] = useState('');
   const [taskFileDraftPins, setTaskFileDraftPins] = useState<Record<string, string>>({});
+  const [editConflictState, setEditConflictState] = useState<TaskFileEditConflict>();
   const [loadingTaskFile, setLoadingTaskFile] = useState(false);
   const [savingTaskFile, setSavingTaskFile] = useState(false);
   const [taskFileMode, setTaskFileMode] = useState<'visual' | 'yaml'>('visual');
@@ -36,12 +44,19 @@ export function useProjectTaskFiles({
   const isTaskFileDirty = activeProjectFile !== null && (
     taskFileDraft !== taskFileSavedContent || Object.keys(filterPinsUsedInTaskYaml(taskFileDraft, taskFileDraftPins)).length > 0
   );
+  // taskFileSavedContent is the first-edit baseline until the file is saved or
+  // explicitly reloaded; project refreshes and later edits leave it untouched.
+  const editConflict = editConflictState && editConflictState.projectId === projectId &&
+    editConflictState.relPath === activeProjectFile
+    ? editConflictState
+    : undefined;
 
   useEffect(() => {
     setActiveProjectFile(null);
     setTaskFileDraft('');
     setTaskFileSavedContent('');
     setTaskFileDraftPins({});
+    setEditConflictState(undefined);
   }, [projectId]);
 
   const activateTaskFile = (path: string | null, content: string) => {
@@ -50,6 +65,7 @@ export function useProjectTaskFiles({
     setTaskFileSavedContent(content);
     setTaskFileDraft(content);
     setTaskFileDraftPins({});
+    setEditConflictState(undefined);
   };
 
   const updateTaskFileDraft = (nextContent: string, nextPins?: Record<string, string>) => {
@@ -62,6 +78,7 @@ export function useProjectTaskFiles({
   const discardTaskFileDraft = () => {
     setTaskFileDraft(taskFileSavedContent);
     setTaskFileDraftPins({});
+    setEditConflictState(undefined);
   };
 
   const openFromOverview = () => {
@@ -157,6 +174,7 @@ export function useProjectTaskFiles({
     await loadProjectTaskFiles(projectId);
     if (activeProjectFile === item.path) {
       setActiveProjectFile(newPath);
+      setEditConflictState(undefined);
     }
     showToast(t('projects.taskFileRenamed', { path: newPath }), 'success');
   };
@@ -171,30 +189,109 @@ export function useProjectTaskFiles({
     showToast(t('projects.taskFileDeleted', { path: item.path }), 'info');
   };
 
+  const showTaskFileConflict = async (id: number, path: string) => {
+    try {
+      const currentContent = await api.projects.readTaskFile(id, path);
+      setEditConflictState({ projectId: id, relPath: path, currentContent });
+      showToast(t('editConflict.detected'), 'warning');
+    } catch (readError) {
+      showToast(t('editConflict.readFailed', { error: String(readError) }), 'error');
+    }
+  };
+
   const handleSaveProjectTaskFile = async (content: string, explicitPins?: Record<string, string>): Promise<boolean> => {
     if (projectId === undefined || activeProjectFile === null) return false;
+    const path = activeProjectFile;
+    const baseContent = taskFileSavedContent;
     setSavingTaskFile(true);
     try {
       await api.projects.validateDraft('tasks', content);
       const pinsToSave = filterPinsUsedInTaskYaml(content, explicitPins ?? taskFileDraftPins);
-      if (Object.keys(pinsToSave).length > 0) {
-        await api.projects.saveTaskFileWithPluginPins(projectId, activeProjectFile, content, false, pinsToSave);
-        onPinsSaved();
-      } else {
-        await api.projects.saveTaskFile(projectId, activeProjectFile, content, false);
-      }
+      setTaskFileDraftPins(pinsToSave);
+      await api.projects.saveTaskFileIfCurrent(projectId, path, content, pinsToSave, baseContent);
+      if (Object.keys(pinsToSave).length > 0) onPinsSaved();
       setTaskFileSavedContent(content);
       setTaskFileDraft(content);
       setTaskFileDraftPins({});
+      setEditConflictState(undefined);
       await loadProjectTaskFiles(projectId);
-      showToast(t('projects.taskFileSaved', { path: activeProjectFile }), 'success');
+      showToast(t('projects.taskFileSaved', { path }), 'success');
       return true;
     } catch (error) {
+      if (isProjectEditConflict(error)) {
+        await showTaskFileConflict(projectId, path);
+        return false;
+      }
       showToast(t('projects.taskFileSaveFailed', { error: String(error) }), 'error');
       return false;
     } finally {
       setSavingTaskFile(false);
     }
+  };
+
+  const reloadEditConflict = async () => {
+    if (projectId === undefined || activeProjectFile === null || savingTaskFile) return;
+    const path = activeProjectFile;
+    setSavingTaskFile(true);
+    try {
+      const current = await api.projects.readTaskFile(projectId, path);
+      setTaskFileSavedContent(current);
+      setTaskFileDraft(current);
+      setTaskFileDraftPins({});
+      setEditConflictState(undefined);
+      showToast(t('editConflict.reloaded'), 'success');
+    } catch (error) {
+      showToast(t('editConflict.readFailed', { error: String(error) }), 'error');
+    } finally {
+      setSavingTaskFile(false);
+    }
+  };
+
+  const overwriteEditConflict = async () => {
+    if (projectId === undefined || activeProjectFile === null || savingTaskFile) return;
+    const conflict = editConflictState;
+    if (!conflict || conflict.projectId !== projectId || conflict.relPath !== activeProjectFile) return;
+    const path = activeProjectFile;
+    const content = taskFileDraft;
+    setSavingTaskFile(true);
+    try {
+      // Re-read first; overwrite only against the baseline the user just reviewed.
+      const latest = await api.projects.readTaskFile(projectId, path);
+      if (latest !== conflict.currentContent) {
+        setEditConflictState({ projectId, relPath: path, currentContent: latest });
+        showToast(t('editConflict.changedAgain'), 'warning');
+        return;
+      }
+      await api.projects.validateDraft('tasks', content);
+      const pinsToSave = filterPinsUsedInTaskYaml(content, taskFileDraftPins);
+      setTaskFileDraftPins(pinsToSave);
+      await api.projects.saveTaskFileIfCurrent(projectId, path, content, pinsToSave, latest);
+      if (Object.keys(pinsToSave).length > 0) onPinsSaved();
+      setTaskFileSavedContent(content);
+      setTaskFileDraft(content);
+      setTaskFileDraftPins({});
+      setEditConflictState(undefined);
+      await loadProjectTaskFiles(projectId);
+      showToast(t('projects.taskFileSaved', { path }), 'success');
+    } catch (error) {
+      if (isProjectEditConflict(error)) {
+        try {
+          const latest = await api.projects.readTaskFile(projectId, path);
+          setEditConflictState({ projectId, relPath: path, currentContent: latest });
+          showToast(t('editConflict.changedAgain'), 'warning');
+        } catch (readError) {
+          showToast(t('editConflict.readFailed', { error: String(readError) }), 'error');
+        }
+        return;
+      }
+      showToast(t('projects.taskFileSaveFailed', { error: String(error) }), 'error');
+    } finally {
+      setSavingTaskFile(false);
+    }
+  };
+
+  const dismissEditConflict = () => {
+    if (!savingTaskFile) setEditConflictState(undefined);
   };
 
   const handleJumpProjectIncludeTask = async (currentFile: string | null, rawIncludeFile: string) => {
@@ -256,5 +353,6 @@ export function useProjectTaskFiles({
     loadingTaskFile, savingTaskFile, taskFileMode, setTaskFileMode, projectFileSwitchItems,
     openMainPlaybook, handleSelectProjectFileItem, handleCreateProjectTaskFile, handleRenameProjectTaskFile,
     handleDeleteProjectTaskFile, handleSaveProjectTaskFile, handleJumpProjectIncludeTask,
+    editConflict, reloadEditConflict, overwriteEditConflict, dismissEditConflict,
   };
 }

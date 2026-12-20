@@ -4,6 +4,7 @@ import { api, type Project, type TargetPreview } from '../../services/api';
 import type { ConfirmDialogProps } from '../common/ConfirmDialog';
 import { useToast } from '../common/Toast';
 import { pinsUsedInPlaybook, dumpPlaybookYaml, parsePlaybookYaml, validateYaml, type ParsedPlaybook } from './playbookParser';
+import { isProjectEditConflict } from './projectEditConflict';
 import { targetSourceLabels } from './ProjectTargetPicker';
 
 interface ProjectPlaybookOptions {
@@ -20,6 +21,17 @@ interface PlaybookDraft {
   pins: Record<string, string>;
 }
 
+interface PlaybookConflictState {
+  projectId: number;
+  currentProject: Project;
+  currentConfig: string;
+}
+
+export interface PlaybookEditConflict {
+  projectId: number;
+  currentConfig: string;
+}
+
 interface DraftUpdateOptions {
   checkInventorySource?: boolean;
   confirmMessage?: string;
@@ -32,6 +44,7 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
   const projectId = project?.id;
   const savedConfig = project?.config || '';
   const [draftState, setDraft] = useState<PlaybookDraft>();
+  const [conflictState, setConflictState] = useState<PlaybookConflictState>();
   const [selection, setSelection] = useState<{ projectId: number | undefined; index: number }>();
   const [isSavingYaml, setIsSavingYaml] = useState(false);
   const [targetPreviewRevision, setTargetPreviewRevision] = useState(0);
@@ -45,10 +58,16 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
     error?: string;
   }>();
 
-  const draft = draftState?.projectId === projectId && draftState?.baseConfig === savedConfig ? draftState : undefined;
+  // Keep the draft and its first-edit baseline across project refreshes; only
+  // discard them when the user discards or switches projects.
+  const draft = draftState?.projectId === projectId ? draftState : undefined;
+  const editConflict: PlaybookEditConflict | undefined = conflictState && conflictState.projectId === projectId
+    ? { projectId: conflictState.projectId, currentConfig: conflictState.currentConfig }
+    : undefined;
   const yamlDraft = draft?.content ?? savedConfig;
   useEffect(() => {
     setDraft(previous => previous?.projectId === projectId ? previous : undefined);
+    setConflictState(previous => previous?.projectId === projectId ? previous : undefined);
   }, [projectId]);
   const selectedPlayIndex = selection?.projectId === projectId ? selection?.index ?? 0 : 0;
   const playbookData = useMemo(() => parsePlaybookYaml(yamlDraft, selectedPlayIndex), [yamlDraft, selectedPlayIndex]);
@@ -89,7 +108,16 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
 
   const writeDraft = (content: string, pins?: Record<string, string>) => {
     if (projectId === undefined) return;
-    setDraft({ projectId, baseConfig: savedConfig, content, pins: { ...draft?.pins, ...pins } });
+    setDraft(previous => {
+      const existing = previous?.projectId === projectId ? previous : undefined;
+      return {
+        projectId,
+        // Capture the baseline on the first edit and keep it through later edits or refreshes.
+        baseConfig: existing?.baseConfig ?? savedConfig,
+        content,
+        pins: { ...existing?.pins, ...pins },
+      };
+    });
   };
 
   const handleYamlChange = (content: string) => {
@@ -132,21 +160,117 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
 
   const handleSaveYamlInline = async () => {
     if (!project || busy.current || !isYamlDirty || !yamlValidation.valid) return;
+    const currentDraft = draftState?.projectId === project.id ? draftState : undefined;
+    const baseConfig = currentDraft?.baseConfig ?? savedConfig;
+    const pinsToSave = draftPins;
     busy.current = true;
     setIsSavingYaml(true);
     try {
       const updated = { ...project, config: yamlDraft };
-      if (Object.keys(draftPins).length) await api.projects.updateWithPluginPins(project.id, updated, draftPins);
-      else await api.projects.update(project.id, updated);
+      await api.projects.updateIfCurrent(project.id, updated, pinsToSave, baseConfig);
       onSaved(project.id, yamlDraft);
       setDraft(undefined);
+      setConflictState(undefined);
       showToast(t('projects.playbookSaved'), 'success');
     } catch (error) {
+      if (isProjectEditConflict(error)) {
+        try {
+          const latest = await api.projects.get(project.id);
+          if (!latest) {
+            showToast(t('editConflict.readFailed', { error: t('editConflict.unavailable') }), 'error');
+            return;
+          }
+          setConflictState({ projectId: project.id, currentProject: latest, currentConfig: latest.config || '' });
+          showToast(t('editConflict.detected'), 'warning');
+        } catch (readError) {
+          showToast(t('editConflict.readFailed', { error: String(readError) }), 'error');
+        }
+        return;
+      }
       showToast(t('projects.playbookSaveFailed', { error: String(error) }), 'error');
     } finally {
       busy.current = false;
       setIsSavingYaml(false);
     }
+  };
+
+  const reloadEditConflict = async () => {
+    if (!project || busy.current) return;
+    busy.current = true;
+    setIsSavingYaml(true);
+    try {
+      const latest = await api.projects.get(project.id);
+      if (!latest) {
+        showToast(t('editConflict.readFailed', { error: t('editConflict.unavailable') }), 'error');
+        return;
+      }
+      const latestConfig = latest.config || '';
+      onSaved(latest.id, latestConfig);
+      setDraft(undefined);
+      setConflictState(undefined);
+      showToast(t('editConflict.reloaded'), 'success');
+    } catch (error) {
+      showToast(t('editConflict.readFailed', { error: String(error) }), 'error');
+    } finally {
+      busy.current = false;
+      setIsSavingYaml(false);
+    }
+  };
+
+  const overwriteEditConflict = async () => {
+    if (!project || busy.current) return;
+    const conflict = conflictState?.projectId === project.id ? conflictState : undefined;
+    const currentDraft = draftState?.projectId === project.id ? draftState : undefined;
+    if (!conflict || !currentDraft) return;
+    busy.current = true;
+    setIsSavingYaml(true);
+    try {
+      // Re-read and compare before overwriting so a second external change cannot be blindly replaced.
+      const latest = await api.projects.get(project.id);
+      if (!latest) {
+        showToast(t('editConflict.readFailed', { error: t('editConflict.unavailable') }), 'error');
+        return;
+      }
+      const latestConfig = latest.config || '';
+      if (latestConfig !== conflict.currentConfig) {
+        setConflictState({ projectId: project.id, currentProject: latest, currentConfig: latestConfig });
+        showToast(t('editConflict.changedAgain'), 'warning');
+        return;
+      }
+      const contents = parsePlaybookYaml(currentDraft.content);
+      const pinsToSave = pinsUsedInPlaybook(contents.rawObject, currentDraft.pins);
+      const updated = { ...latest, config: currentDraft.content };
+      await api.projects.updateIfCurrent(latest.id, updated, pinsToSave, latestConfig);
+      onSaved(latest.id, currentDraft.content);
+      setDraft(undefined);
+      setConflictState(undefined);
+      showToast(t('projects.playbookSaved'), 'success');
+    } catch (error) {
+      if (isProjectEditConflict(error)) {
+        try {
+          const latest = await api.projects.get(project.id);
+          if (!latest) throw new Error(t('editConflict.unavailable'));
+          setConflictState({ projectId: project.id, currentProject: latest, currentConfig: latest.config || '' });
+          showToast(t('editConflict.changedAgain'), 'warning');
+        } catch (readError) {
+          showToast(t('editConflict.readFailed', { error: String(readError) }), 'error');
+        }
+        return;
+      }
+      showToast(t('projects.playbookSaveFailed', { error: String(error) }), 'error');
+    } finally {
+      busy.current = false;
+      setIsSavingYaml(false);
+    }
+  };
+
+  const dismissEditConflict = () => {
+    if (!busy.current) setConflictState(undefined);
+  };
+
+  const discardYamlDraft = () => {
+    setDraft(undefined);
+    setConflictState(undefined);
   };
 
   const checkYamlDraft = async () => {
@@ -177,8 +301,9 @@ export function useProjectPlaybook({ project, previewDraft, requestConfirm, onSa
 
   return {
     yamlDraft, yamlValidation, isYamlDirty, isSavingYaml, handleYamlChange, handleSaveYamlInline,
-    checkYamlDraft, formatYamlDraft, discardYamlDraft: () => setDraft(undefined), draftPins,
+    checkYamlDraft, formatYamlDraft, discardYamlDraft, draftPins,
     playbookData, playIndex, selectPlay, updatePlaybookDraft, previewResult, targetPreview, previewPlaybookData,
     refreshTargetPreview: () => setTargetPreviewRevision(previous => previous + 1),
+    editConflict, reloadEditConflict, overwriteEditConflict, dismissEditConflict,
   };
 }

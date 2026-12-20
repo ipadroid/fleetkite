@@ -669,6 +669,21 @@ export const projectApi = {
     await getApp().UpdateProjectWithPluginPins(id, project, pins);
   },
 
+  async updateIfCurrent(
+    id: number,
+    project: Partial<Project>,
+    choices: Record<string, string>,
+    baseConfig: string,
+  ): Promise<void> {
+    const app = getApp();
+    if (!app) throw new Error('Wails bridge not available');
+    if (typeof app.UpdateProjectIfCurrent !== 'function') {
+      throw new Error('Concurrent project editing requires the current desktop backend');
+    }
+    if (project.config !== undefined) await projectApi.validateDraft('playbook', project.config);
+    await app.UpdateProjectIfCurrent(id, project, choices ?? {}, baseConfig);
+  },
+
   async deleteProject(id: number): Promise<void> {
     const app = getApp();
     if (!app) throw new Error('Wails bridge not available');
@@ -695,6 +710,20 @@ export const projectApi = {
       throw new Error('Project task files require the current desktop backend');
     }
     await app.SaveProjectTaskFile(projectId, relPath, content, createOnly);
+  },
+
+  async saveTaskFileIfCurrent(
+    projectId: number,
+    relPath: string,
+    content: string,
+    choices: Record<string, string>,
+    baseContent: string,
+  ): Promise<void> {
+    const app = getApp();
+    if (!app || typeof app.SaveProjectTaskFileIfCurrent !== 'function') {
+      throw new Error('Project task files require the current desktop backend');
+    }
+    await app.SaveProjectTaskFileIfCurrent(projectId, relPath, content, choices ?? {}, baseContent);
   },
 
   async saveTaskFileWithPluginPins(
@@ -868,6 +897,18 @@ export const roleApi = {
   },
   async saveProjectRole(projectId: number, name: string, create: boolean, files: RoleFiles): Promise<void> {
     await getApp().SaveProjectRole(projectId, name, create, files);
+  },
+  async saveProjectRoleIfCurrent(
+    projectId: number,
+    name: string,
+    files: RoleFiles,
+    base: RoleFiles,
+  ): Promise<void> {
+    const app = getApp();
+    if (!app || typeof app.SaveProjectRoleIfCurrent !== 'function') {
+      throw new Error('Project roles require the current desktop backend');
+    }
+    await app.SaveProjectRoleIfCurrent(projectId, name, files, base);
   },
   async copyToProject(projectId: number, roleId: number): Promise<string> {
     return await getApp().CopyPublicRoleToProject(projectId, roleId);
