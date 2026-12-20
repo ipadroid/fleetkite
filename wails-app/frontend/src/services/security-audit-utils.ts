@@ -182,16 +182,16 @@ export function getFindingStatus(finding: Pick<SecurityFinding, 'status'>): Secu
 
 export function filterFindings(findings: SecurityFinding[], filter: SecurityFindingFilter): SecurityFinding[] {
   const sorted = sortFindingsBySeverity(findings);
-  const judged = (f: SecurityFinding) => getFindingStatus(f) === 'checked';
+  const enabled = (f: SecurityFinding) => getFindingStatus(f) !== 'disabled';
   switch (filter) {
     case 'risks':
       return sorted.filter(
-        (f) => judged(f) && (f.severity === 'high' || f.severity === 'medium' || f.severity === 'low'),
+        (f) => enabled(f) && (f.severity === 'high' || f.severity === 'medium' || f.severity === 'low'),
       );
     case 'high':
-      return sorted.filter((f) => judged(f) && f.severity === 'high');
+      return sorted.filter((f) => enabled(f) && f.severity === 'high');
     case 'medium':
-      return sorted.filter((f) => judged(f) && f.severity === 'medium');
+      return sorted.filter((f) => enabled(f) && f.severity === 'medium');
     default:
       return sorted;
   }
@@ -254,10 +254,11 @@ export function getScoredHosts(
     'scored_hosts' | 'scanned_hosts' | 'total_hosts' | 'score_unavailable'
   >,
 ): number {
-  if (typeof report.scored_hosts === 'number' && Number.isFinite(report.scored_hosts)) {
+  if (isReportScoreUnavailable(report)) return 0;
+  // Migrated history rows have a zero count but still carry their original score.
+  if (typeof report.scored_hosts === 'number' && report.scored_hosts > 0 && Number.isFinite(report.scored_hosts)) {
     return nonNegativeCount(report.scored_hosts);
   }
-  if (isReportScoreUnavailable(report)) return 0;
   if (typeof report.scanned_hosts === 'number' && Number.isFinite(report.scanned_hosts)) {
     return nonNegativeCount(report.scanned_hosts);
   }

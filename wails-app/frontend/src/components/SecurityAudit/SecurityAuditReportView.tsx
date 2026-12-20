@@ -57,11 +57,20 @@ function SeverityBadge({ severity }: { severity: string }) {
   }
 }
 
+function hasRisk(finding: SecurityFinding) {
+  return ['high', 'medium', 'low'].includes(finding.severity);
+}
+
 function FindingStatusBadge({ finding }: { finding: SecurityFinding }) {
   const { t } = useI18n();
   const status = getFindingStatus(finding);
   if (status === 'incomplete') {
-    return <span className="badge badge-warning">{t('security.checkStatus.incomplete')}</span>;
+    return (
+      <>
+        {hasRisk(finding) && <SeverityBadge severity={finding.severity} />}
+        <span className="badge badge-warning">{t('security.checkStatus.incomplete')}</span>
+      </>
+    );
   }
   if (status === 'disabled') {
     return <span className="badge badge-secondary">{t('security.checkStatus.disabled')}</span>;
@@ -377,10 +386,10 @@ export function SecurityAuditReportView({
                 const evKey = `${selectedHost.host_id}:${finding.id}`;
                 const evOpen =
                   expandedEvidence[evKey] ??
-                  (status === 'checked' && (finding.severity === 'high' || finding.severity === 'medium'));
+                  (status !== 'disabled' && (finding.severity === 'high' || finding.severity === 'medium'));
                 const busyKey = `${finding.remediation_template}:${selectedHost.host_id}`;
                 const cardSeverityClass =
-                  status === 'incomplete'
+                  status === 'incomplete' && !hasRisk(finding)
                     ? 'sev-incomplete'
                     : status === 'disabled'
                       ? 'sev-disabled'

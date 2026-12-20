@@ -208,7 +208,10 @@ export function SecurityAudit({
       const list = await api.security.listReports(50);
       setReports(list);
       const completedMessage = getSecurityAuditCompletionToast(rep);
-      toast.success(t(completedMessage.key, completedMessage.params));
+      const message = t(completedMessage.key, completedMessage.params);
+      if (rep.status === 'failed') toast.error(message);
+      else if (rep.status === 'partial') toast.warning(message);
+      else toast.success(message);
     } catch (err) {
       toast.error(String(err));
     } finally {

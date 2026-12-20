@@ -270,6 +270,7 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   assert.equal(isReportScoreUnavailable(legacyZeroReport), false);
   assert.equal(formatReportScore(legacyZeroReport), '0');
   assert.equal(getScoredHosts(legacyZeroReport), 2);
+  assert.equal(getScoredHosts({ ...legacyZeroReport, scored_hosts: 0 }), 2);
   assert.equal(getReportGrade(legacyZeroReport), 'critical');
   assert.deepEqual(getSecurityAuditCompletionToast(legacyZeroReport), {
     key: 'security.scanCompletedToast',
@@ -298,8 +299,8 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     finding({ id: 'incomplete-high', status: 'incomplete', severity: 'high' }),
     finding({ id: 'disabled-low', status: 'disabled', severity: 'low' }),
   ];
-  assert.deepEqual(filterFindings(findings, 'risks').map((f) => f.id), ['legacy-high', 'checked-medium']);
-  assert.deepEqual(filterFindings(findings, 'high').map((f) => f.id), ['legacy-high']);
+  assert.deepEqual(filterFindings(findings, 'risks').map((f) => f.id), ['legacy-high', 'incomplete-high', 'checked-medium']);
+  assert.deepEqual(filterFindings(findings, 'high').map((f) => f.id), ['legacy-high', 'incomplete-high']);
   assert.deepEqual(filterFindings(findings, 'medium').map((f) => f.id), ['checked-medium']);
   assert.equal(filterFindings(findings, 'all').length, 4);
 }
@@ -399,7 +400,7 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     ...overrides,
   });
 
-  const renderReportHtml = (lang, currentReport, selectedHostId) => withLocale(lang, () =>
+  const renderReportHtml = (lang, currentReport, selectedHostId, findingFilter = 'all') => withLocale(lang, () =>
     renderToStaticMarkup(
       React.createElement(
         I18nProvider,
@@ -407,7 +408,7 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
         React.createElement(SecurityAuditReportView, {
           report: currentReport,
           selectedHostId: selectedHostId ?? currentReport.hosts[0]?.host_id ?? null,
-          findingFilter: 'all',
+          findingFilter,
           expandedEvidence: {},
           creatingTemplate: '',
           onSelectHost: () => {},
@@ -480,6 +481,11 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   assert.ok(zhUnavailable.includes('不适用'), 'disabled finding must be marked not applicable');
   assert.equal(zhUnavailable.includes('优秀'), false, 'unavailable score must not show excellent');
   assert.equal(/security-score-number">0</.test(zhUnavailable), false, 'unavailable score must not show 0');
+
+  const zhHigh = renderReportHtml('zh', unavailableReport, 1, 'high');
+  assert.ok(zhHigh.includes('系统待修复安全更新'));
+  assert.match(zhHigh, /badge-danger">高危<\/span><span class="badge badge-warning">未完成<\/span>/);
+  assert.equal(zhHigh.match(/security-finding-card sev-high/g)?.length, 2);
 
   const enUnavailable = renderReportHtml('en', unavailableReport);
   assert.ok(enUnavailable.includes('>—<'));
@@ -720,7 +726,7 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   const enBlock = i18nSource.slice(enStart);
   assert.ok(zhBlock.includes("'security.scoredHostsNote': '平均分基于 {scored}/{total} 台主机'"));
   assert.ok(zhBlock.includes("'security.scoredHostsCompact': '{scored}/{total} 台参与平均'"));
-  assert.ok(zhBlock.includes("'security.scanCompletedNoScoreToast': '安全体检完成，无可用评分（已扫描 {scanned}/{total} 台主机）'"));
+  assert.ok(zhBlock.includes("'security.scanCompletedNoScoreToast': '安全体检结束，无可用评分（已扫描 {scanned}/{total} 台主机）'"));
   assert.ok(zhBlock.includes("'security.scanCompletedToast': '安全体检完成，平均健康分 {score} 分（已扫描 {scanned}/{total} 台主机，{scored} 台参与平均）'"));
   assert.ok(enBlock.includes("'security.scoredHostsNote': 'Average based on {scored}/{total} hosts'"));
   assert.ok(enBlock.includes("'security.scoredHostsCompact': '{scored}/{total} hosts scored'"));

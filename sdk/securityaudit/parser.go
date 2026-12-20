@@ -101,10 +101,8 @@ func parseHostOutput(meta HostMeta, rawOutput string, policy AuditPolicy, builti
 			continue
 		}
 		f := parseBuiltinFinding(id, sec, nproc, policy)
-		if sec == "" || sec == "UNAVAILABLE" || sec == "UNREADABLE" || strings.Contains(sec, "SSHD_UNREADABLE") {
-			f.Status = CheckIncomplete
-		}
 		if sec == "" {
+			f.Status = CheckIncomplete
 			f.Summary = "未收到该项检查的采集结果。"
 			f.Severity = SeverityInfo
 			f.Recommendation = ""
@@ -410,7 +408,7 @@ func disabledFinding(id string) Finding {
 	}{
 		FindingSSHConfig:          {CategorySSH, "security.finding.ssh_config", "SSH 服务安全配置"},
 		FindingSSHBruteforce:      {CategorySSH, "security.finding.ssh_bruteforce", "SSH 暴力破解与异常登录"},
-		FindingExposedPorts:       {CategoryNetwork, "security.finding.exposed_ports", "公网/全网卡监听端口暴露"},
+		FindingExposedPorts:       {CategoryNetwork, "security.finding.exposed_ports", "全网卡监听端口"},
 		FindingFirewallFail2ban:   {CategoryNetwork, "security.finding.firewall_fail2ban", "主机防火墙与防爆破防护"},
 		FindingPrivilegedAccounts: {CategoryAccess, "security.finding.privileged_accounts", "特权账号与无密码 Sudo 权限"},
 		FindingPersistenceCheck:   {CategoryAccess, "security.finding.persistence_check", "定时任务持久化与异常高耗进程"},
@@ -985,7 +983,7 @@ func parseExposedPorts(section string, policy AuditPolicy) Finding {
 		ID:       FindingExposedPorts,
 		Category: CategoryNetwork,
 		TitleKey: "security.finding.exposed_ports",
-		Title:    "公网/全网卡监听端口暴露",
+		Title:    "全网卡监听端口",
 	}
 	trimmed := strings.TrimSpace(strings.ReplaceAll(section, "\r\n", "\n"))
 	if trimmed == "" || trimmed == "UNAVAILABLE" {

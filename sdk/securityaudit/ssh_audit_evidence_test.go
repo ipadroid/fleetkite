@@ -258,7 +258,7 @@ tcp LISTEN 0 128 0.0.0.0:6379 0.0.0.0:* users:(("redis-server",pid=80,fd=6))
 	if byID[FindingSSHBruteforce].Status != CheckIncomplete || byID[FindingSSHBruteforce].Severity != SeverityInfo {
 		t.Fatalf("expected incomplete ssh_bruteforce, got %+v", byID[FindingSSHBruteforce])
 	}
-	if byID[FindingExposedPorts].Severity != SeverityHigh || byID[FindingExposedPorts].Status != "" {
+	if byID[FindingExposedPorts].Severity != SeverityHigh || byID[FindingExposedPorts].Status != CheckChecked {
 		t.Fatalf("expected independent high port risk preserved, got %+v", byID[FindingExposedPorts])
 	}
 }
