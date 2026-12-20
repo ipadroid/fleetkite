@@ -468,6 +468,12 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     ],
   });
 
+  const planReport = { ...unavailableReport, source_type: 'audit_plan', playbook_name: 'Web <demo>',
+    playbook_id: 9, audit_protocol: 1, plan_sha256: 'a'.repeat(64), plugin_digests: {'fleetkite/service-status': 'b'.repeat(64)} };
+  const planMarkup = renderReportHtml('zh', planReport);
+  assert.ok(planMarkup.includes('只读体检方案') && planMarkup.includes('Web &lt;demo&gt;'));
+  assert.ok(planMarkup.includes(planReport.plan_sha256) && planMarkup.includes('fleetkite/service-status') && planMarkup.includes('b'.repeat(64)));
+  assert.ok(renderReportHtml('en', planReport).includes('Plan version and plugin digests'));
   const zhUnavailable = renderReportHtml('zh', unavailableReport);
   assert.ok(zhUnavailable.includes('—'), 'unavailable score must render em dash');
   assert.ok(zhUnavailable.includes('>—<'), 'unavailable score number must be em dash');
@@ -643,6 +649,8 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     }),
     summary({
       id: 11,
+      source_type: 'audit_plan',
+      playbook_name: 'Web check',
       target_summary: 'Partial Target',
       total_hosts: 3,
       scanned_hosts: 2,
@@ -676,6 +684,7 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   );
 
   const zhHistory = renderHistoryHtml('zh');
+  assert.ok(zhHistory.includes('只读体检方案') && zhHistory.includes('Web check'));
   const zhRows = zhHistory.split('<tr>');
   const zhUnavailableRow = zhRows.find((row) => row.includes('Unavailable Target'));
   const zhPartialRow = zhRows.find((row) => row.includes('Partial Target'));

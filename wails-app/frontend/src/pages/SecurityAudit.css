@@ -463,3 +463,19 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.security-plan-snapshot {
+  max-width: 100%;
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.security-plan-snapshot summary {
+  cursor: pointer;
+  color: var(--primary-600);
+}
+.security-plan-snapshot code {
+  display: block;
+  margin-block: 4px 8px;
+  user-select: all;
+}

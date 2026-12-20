@@ -23,6 +23,18 @@ function scoreRingColor(score: number): string {
   return '#dc2626';
 }
 
+function AuditSourceBadge({ report }: { report: Pick<SecurityAuditReport, 'source_type' | 'playbook_name' | 'playbook_id'> }) {
+  const { t } = useI18n();
+  if (report.source_type === 'audit_plan') {
+    return <span className="badge badge-info">{t('security.sourceAuditPlan')}{report.playbook_name && ` · ${report.playbook_name}`}</span>;
+  }
+  if (report.source_type === 'playbook') {
+    const title = report.playbook_name ? ` · ${report.playbook_name}` : report.playbook_id ? ` #${report.playbook_id}` : '';
+    return <span className="badge badge-warning">{t('security.sourcePlaybookBadge')}{title}</span>;
+  }
+  return <span className="badge badge-secondary">{t('security.sourceBuiltinBadge')}</span>;
+}
+
 function GradeBadge({ grade }: { grade: string | null }) {
   const { t } = useI18n();
   switch (grade) {
@@ -187,19 +199,18 @@ export function SecurityAuditReportView({
             #{report.id} · {report.target_summary} · {report.duration_ms} ms
           </div>
           <div style={{ display: 'flex', justifyContent: 'center' }}>
-            {report.source_type === 'playbook' ? (
-              <span className="badge badge-warning">
-                {t('security.sourcePlaybookBadge')}
-                {report.playbook_name
-                  ? ` · ${report.playbook_name}`
-                  : report.playbook_id
-                    ? ` #${report.playbook_id}`
-                    : ''}
-              </span>
-            ) : (
-              <span className="badge badge-secondary">{t('security.sourceBuiltinBadge')}</span>
-            )}
+            <AuditSourceBadge report={report} />
           </div>
+          {report.source_type === 'audit_plan' && report.plan_sha256 && (
+            <details className="security-plan-snapshot">
+              <summary>{t('security.planSnapshot')}</summary>
+              <div>#{report.playbook_id} · v{report.audit_protocol} · SHA-256</div>
+              <code>{report.plan_sha256}</code>
+              {Object.keys(report.plugin_digests ?? {}).sort().map(id => (
+                <div key={id}>{id}<code>{report.plugin_digests?.[id]}</code></div>
+              ))}
+            </details>
+          )}
         </div>
 
         <div className="card security-summary-card">
@@ -505,14 +516,7 @@ export function SecurityAuditHistoryTable({
                         ) : (
                           <span className="badge badge-secondary">{t('security.sourceManual')}</span>
                         )}
-                        {item.source_type === 'playbook' ? (
-                          <span className="badge badge-warning">
-                            {t('security.sourcePlaybookBadge')}
-                            {item.playbook_name ? ` · ${item.playbook_name}` : ''}
-                          </span>
-                        ) : (
-                          <span className="badge badge-secondary">{t('security.sourceBuiltinBadge')}</span>
-                        )}
+                        <AuditSourceBadge report={item} />
                       </div>
                     </td>
                     <td style={{ fontSize: '12.5px', color: '#334155' }}>

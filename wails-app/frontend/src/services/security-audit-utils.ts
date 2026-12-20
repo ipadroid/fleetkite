@@ -89,6 +89,9 @@ export interface SecurityHostReport {
 }
 
 export interface SecurityAuditReport {
+  audit_protocol?: number;
+  plan_sha256?: string;
+  plugin_digests?: Record<string, string>;
   score_unavailable?: boolean;
   scored_hosts?: number;
   id: number;
