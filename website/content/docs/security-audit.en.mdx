@@ -1,0 +1,283 @@
+---
+title: Security Audit
+description: Complete user guide from your first read-only audit, target selection, report reading, and scheduling to custom plans, production checks, plugin approvals, and YAML validation.
+---
+
+Open **Security audit** in the desktop sidebar to run read-only baseline checks against Linux hosts. FleetKite does not install any persistent agent or kernel module on targets, and it never modifies host configuration automatically.
+
+The page provides three top-level tabs:
+
+- **Start audit**: pick a plan and target hosts, run immediately or schedule it, and jump straight into the **Last audit** report.
+- **Plans**: manage your drafts and published fixed versions, customize presets, or adjust **Default thresholds and exclusions**.
+- **Reports**: browse audit history, inspect host findings, export offline HTML reports, or delete old entries.
+
+<figure>
+  <img
+    src="/screenshots/audit-start.png"
+    className="h-auto w-full rounded-lg"
+    alt="Security audit start page showing preset plans, host selection, Start audit, and Schedule buttons (Chinese UI)"
+  />
+  <figcaption>Start audit page (shown in the Chinese UI): choose a plan, select hosts, groups, or all hosts, then confirm to start read-only checks.</figcaption>
+</figure>
+
+## Run your first audit
+
+### 1. Choose a plan
+
+Under **1 Choose a plan** on the **Start audit** tab, you can start directly with one of three presets:
+
+| Preset | Checks | Summary |
+| --- | --- | --- |
+| Quick audit | 8 | Daily essentials covering SSH, exposed ports, firewall and Fail2ban, privileged accounts, cron and processes, system resources, and pending updates |
+| Standard audit (Recommended) | 16 | Security and health; adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health, and reboot status |
+| Production audit | 24 | Adds 8 optional production checks that stay off until you configure their targets and enable them |
+
+If you have already saved and published a custom plan under **Plans**, click **Use #version-id** to select that fixed version. On the start page, the selected version appears with its name and `#ID` alongside a **Customize a copy** link.
+
+### 2. Select target hosts
+
+Under **2 Select target hosts**, switch between three scopes:
+
+- **Hosts**: pick individual hosts.
+- **Groups**: target one or more inventory groups.
+- **All hosts**: include every host in your inventory.
+
+When the list contains more than 6 rows, a **Search by name, IP or group** input appears. The footer shows the selected host count in real time; for Quick and Standard presets it also displays how many checks will run per host after applying default exclusions.
+
+<Callout title="Scope limit">
+Each run supports at most **32** Linux hosts. If no host is selected, the count exceeds 32, or every check is disabled, **Start audit** and **Schedule** remain disabled.
+</Callout>
+
+### 3. Confirm and run
+
+Clicking **Start audit** freezes the selected plan version (presets are frozen into an immutable read-only version) and opens **Confirm read-only audit**, displaying:
+
+- the plan name and total target host count;
+- the exact list of host names and `IP:port` addresses;
+- an expandable **Version details #ID** section with the fixed version ID and digest.
+
+After clicking **Confirm and run**, the status banner tracks each phase, elapsed time, and progress (a percentage is shown only when the backend reports real completed hosts):
+
+1. **Preparing audit plan…**: freezes the plan version and validates target scope.
+2. **Checking SSH host keys…**: for hosts seen for the first time, a trust dialog lists each key type and SHA-256 fingerprint. Tick the hosts you have verified and click **Trust & Start Audit**, or choose **Skip Trust & Scan**. Key mismatches are surfaced in a separate warning block.
+3. **Saving trusted SSH host keys…**: records the fingerprints you selected.
+4. **Running security audit…**: executes read-only checks and automatically opens the report when finished.
+
+## Read the report
+
+The report view opens automatically after a scan completes. You can also reopen any past run from the **Reports** tab.
+
+### Overview and score
+
+- **Average Score**: displays the score ring and grade (`excellent`, `good`, `warning`, `critical`, or `unreachable`). When no host has a valid score, it displays `—` with **Score unavailable**.
+- **Source and snapshot**: labels whether the run was **Manual** or **Scheduled**, and whether it used the **Built-in Baseline** or a **Read-only audit plan #ID**. Expand **Plan version and plugin digests** to verify the protocol version, plan SHA-256, published snapshot digest, and external plugin digests.
+- **Findings summary**: totals High, Medium, Low, and Pass counts, lists **Top High / Medium Risks**, and reports host coverage.
+
+### Host list and findings
+
+Select any host in **Hosts** on the left, or click **SSH Terminal** to open a session to that machine. The right panel shows:
+
+- **Dimension scores**: when available under the versioned scoring model, **Security** and **Health** scores appear next to the host title. System resources, time sync, filesystem health, reboot status, critical services, backup freshness, and log anomalies count toward Health; all other checks count toward Security.
+- **Coverage badge**: reports `{completed}/{applicable} checks completed`, flagging **Incomplete** when any check did not finish or **No applicable checks** when none applied.
+- **Filters**: filter findings by **All**, **Risks Only**, **High**, **Medium**, **Incomplete**, or **Pass**.
+- **Evidence and recommendations**: redacted evidence is expanded by default for High/Medium findings (other items offer **Show Evidence** / **Hide Evidence**).
+- **Safe hardening playbook**: supported risk cards include **Generate Safe Hardening Playbook**, which creates a playbook with preflight checks and opens it in the playbook workbench for dry-run review—it never modifies servers automatically.
+
+### Export, rerun, and delete
+
+- Click **Export HTML Report** at the top of a report, or **HTML** on any row in the history table, to save a standalone offline HTML file.
+- Reports produced by a published fixed version display **Run again**, which pre-selects that exact version and the original hosts on the start page.
+- Click **Delete** in the history table to remove a report after confirmation. Deleting a report does not affect published plans or schedules.
+
+## Report comparison
+
+For versioned **Read-only audit plan** reports belonging to the same plan (or preset), FleetKite automatically compares the current run with the previous run. Entries are paired strictly by **host ID** and stable **`finding.id`**, never by IP address or hostname.
+
+When differences exist, a collapsible **Compared with report #ID · N checks** panel appears above the host findings using six states:
+
+| State | Meaning |
+| --- | --- |
+| New risk (`new`) | No prior risk; the check completed this time and found a high, medium, or low issue |
+| Persistent (`persistent`) | A risk remains present (or the prior item had a risk and the current run only returned `info`) |
+| Confirmed resolved (`resolved`) | A prior risk completed cleanly and returned **Pass** |
+| Incomplete (`incomplete`) | The host was unreachable/errored or the check did not complete; missing output never proves resolution |
+| Not applicable (`disabled`) | The check is disabled in the plan |
+| Changed or removed (`changed`) | The release ID, digest, plan SHA-256, audit protocol, plugin digests, or scoring version changed, or the host/check left scope |
+
+First runs, non-plan reports, reports without release metadata, and cross-plan runs do not render a comparison section.
+
+## Scheduling
+
+After choosing a plan and target scope on **Start audit**, click **Schedule** to open the same modal used by the schedules center right inside the Security Audit page:
+
+- pre-fills the target scope and frozen fixed version ID, locking the task type to security audit;
+- configures recurrence and notification channels (with inline retry if loading channels fails);
+- keeps you on the Security Audit page after saving.
+
+**Important**: schedules pin a **fixed version ID**, so editing a draft never alters existing schedules. For **Groups** or **All hosts**, targets are resolved against the current inventory at each execution time; manual **Start audit** runs freeze the exact host list shown in the confirmation dialog.
+
+## Default thresholds and exclusions
+
+On the **Plans** tab, click **Default thresholds and exclusions** next to **Presets** to open **Security Audit Baseline Policy**. These defaults apply **only to presets and new copies**—existing saved plans and pinned schedules stay unchanged.
+
+Configurable defaults cover:
+
+- **The 8 core checks**: `ssh_config`, `ssh_bruteforce`, `exposed_ports`, `firewall_fail2ban`, `privileged_accounts`, `persistence_check`, `system_health`, and `pending_updates`;
+- **Allowed ports**: up to 128 integer ports (`1–65535`), separated by commas or spaces;
+- **Default thresholds**:
+  - SSH brute force: Medium `20` / High `200`
+  - Disk usage: Medium `80%` / High `90%`
+  - Memory usage: Medium `85%` / High `95%`
+  - High CPU process: `85%`
+  - Public listener count: `8`
+
+Click **Reset Defaults** to restore built-in values.
+
+## Advanced plan editing
+
+Click **Customize** next to a preset on **Plans** (or **View checks**, **Configure checks**, or **Customize a copy** on **Start audit**) to open the plan editor dialog. The header shows `#plan-id`, a template badge (for example **Standard · 16 checks**), or **From #id**, plus an **Unsaved** badge whenever changes are pending.
+
+<figure>
+  <img
+    src="/screenshots/audit-plan.png"
+    className="h-auto w-full rounded-lg"
+    alt="Audit plan editor dialog with Visual editor and YAML tabs, optional production check filter, external plugin dependencies, and version history (Chinese UI)"
+  />
+  <figcaption>Audit plan editor (shown in the Chinese UI): switch between the visual editor and YAML, manage plugin pins, run a single-host trial, or publish a fixed version.</figcaption>
+</figure>
+
+### Visual editor and YAML modes
+
+The editor toolbar switches between **Visual editor** and **YAML**:
+
+- **Visual editor**: edit the **Play name** and review the live `enabled/total` counter. Expand any check to update its name, `audit.id`, enabled toggle, `when` expression, and parameters, or duplicate/remove it. **Add a check** groups every built-in check plus the external `fleetkite/service-status` check by category.
+- **YAML**: edit the full plan YAML directly. Switching back to **Visual editor** performs strict parsing; if the document contains syntax errors or fields the visual form cannot represent safely, visual editing stays locked so nothing is silently rewritten.
+
+### Drafts, trials, and fixed versions
+
+The editor keeps mutable drafts separate from immutable published versions:
+
+- **Save draft only**: runs offline validation and stores the draft without publishing or connecting to any host.
+- **Single-host read-only trial**: expand the trial panel (available once the draft is saved with no unsaved edits), select one asset, and click **Run trial** to validate against a real host and view its report. Verify the host's SSH fingerprint first.
+- **Save and use**: saves the draft, publishes an immutable fixed version `#ID`, and selects it on **Start audit** **without executing any commands**. If saving succeeds but publishing fails, the draft is preserved so you can retry.
+- **Revert / Make a copy / Delete draft**: **Revert** appears whenever edits are unsaved. Inside **Version history**, switch between **This plan only** and **All versions**, and click **Open as copy** to branch any published version into a new draft while preserving its plugin pins. Deleting a draft never removes past reports or published versions.
+
+### Execution and pass conditions (CEL)
+
+- **`when` (optional on any check)**: strict boolean CEL with access only to `host.name`, `host.id`, `host.ip`, `host.port`, and `host.user`. No templates; max 4096 bytes.
+- **`audit.pass_when` (required on external checks)**: strict boolean CEL bound only to the plugin's returned `result` map. No templates; max 4096 bytes. For example, `fleetkite/service-status` defaults to:
+  `result.exists && result.activeState == 'active'`
+
+## Optional production checks
+
+Creating a plan from **Production audit** includes 8 optional checks that start disabled. In the visual editor, click **Optional checks only** next to the checks heading to focus on them.
+
+Enabling any production check authorizes reading that specific read-only metadata. In YAML, you must set `audit.enabled` explicitly (`true` or `false`), and the same check/target pair may only be enabled once per plan.
+
+| Check | Required / optional arguments | Notes and constraints |
+| --- | --- | --- |
+| Certificate expiry (`certificate_expiry`) | `target` (required when enabled), `limit` (1–3650 days, default 30) | Absolute PEM path ending in `.pem` or `.crt`; checks expiry only |
+| Container policy (`container_policy`) | `target` (required when enabled) | Format `docker:NAME` or `podman:NAME`; checks runtime, privilege, health, host network, and PID mode without exporting environment variables |
+| Critical services (`critical_services`) | `target`, `expected` (both required when enabled) | `target` is a `*.service` unit name; `expected` is `active` or `inactive` |
+| Backup freshness (`backup_freshness`) | `target` (required when enabled), `limit` (1–87600 hours, default 24) | Absolute backup directory path; checks the newest non-empty regular file directly inside that directory without claiming recoverability |
+| Kernel policy (`kernel_policy`) | `target`, `expected` (both required when enabled) | Allowlisted parameters only: `kernel.randomize_va_space` and `kernel.kptr_restrict` (`"0"`/`"1"`/`"2"`), plus `net.ipv4.ip_forward`, `fs.protected_symlinks`, and `fs.protected_hardlinks` (`"0"`/`"1"`); `expected` must be a string |
+| Startup drift (`startup_drift`) | `expected` (optional) | Digests enabled systemd services and timers; omitting `expected` records a baseline without scoring |
+| Log anomalies (`log_anomalies`) | `target` (required when enabled), `limit` (1–1440 minutes, default 60) | **Non-SSH** `*.service` unit only (`ssh.service` / `sshd.service` disallowed); counts error-level and above entries |
+| SSH authorization drift (`ssh_authorization_drift`) | `target` (required when enabled), `expected` (optional) | Absolute path ending in `/authorized_keys`; digests public-key fingerprints without storing key bodies or comments |
+
+For `startup_drift` and `ssh_authorization_drift`, leave `expected` blank on the first trial, verify the reference digest in the report evidence, and then paste the 64-character lowercase hex SHA-256 digest into `expected`. Until confirmed, the check stays **Incomplete**.
+
+## External plugin dependencies and approval
+
+The **External plugin dependencies** section automatically scans every external plugin referenced in `plays[0].tasks` (including disabled tasks):
+
+- **Read-only allowlist**: external plugins used in audit plans may only request `facts.read` and `service.status`. Extra or duplicate permissions are blocked.
+- **Install and approve in Plugin Manager**: the editor never installs or approves plugins itself. Open **Plugin Manager** to install (for example `examples/plugins/service-status`), review permissions, and approve the exact version.
+- **Exact version locks**: unlocked plugins require selecting an exact version (`version · first 12 digest chars`). Once saved and pinned, the digest is **Locked** and cannot be altered inside the editor—branch a copy or manage versions in Plugin Manager to upgrade.
+
+Dependency statuses include:
+
+- **Ready**: installed, approved, and within the read-only permission allowlist.
+- **Plugin missing**: no installed package matches the plugin ID.
+- **No version selected**: unlocked plugin without a chosen exact version.
+- **Version unavailable**: no installed package matches the selected or locked digest.
+- **Not approved**: the exact version has not been approved in Plugin Manager.
+- **Permissions exceed read-only allowlist**: disallowed or duplicate permissions declared.
+
+## Example YAML
+
+The example below combines a built-in threshold override, a `when` condition, optional production checks (with explicit `audit.enabled`), and the external read-only `fleetkite/service-status` plugin. Install and approve `fleetkite/service-status` in **Plugin Manager** before publishing:
+
+```yaml
+plays:
+  - name: Web production read-only audit
+    hosts: all
+    gather_facts: false
+    tasks:
+      - name: SSH configuration
+        type: audit_check
+        args:
+          check: ssh_config
+        audit:
+          id: ssh_config
+          enabled: true
+
+      - name: System resources
+        type: audit_check
+        args:
+          check: system_health
+          disk_medium_percent: 75
+          disk_high_percent: 90
+          mem_medium_percent: 80
+          mem_high_percent: 95
+        audit:
+          id: system_health
+          enabled: true
+
+      - name: App certificate expiry
+        type: audit_check
+        when: "host.name == 'web-01' && host.port == 22"
+        args:
+          check: certificate_expiry
+          target: /etc/ssl/certs/app.pem
+          limit: 30
+        audit:
+          id: cert_app_expiry
+          enabled: true
+
+      - name: Kernel ASLR baseline
+        type: audit_check
+        args:
+          check: kernel_policy
+          target: kernel.randomize_va_space
+          expected: "2"
+        audit:
+          id: kernel_aslr
+          enabled: false
+
+      - name: Nginx service status
+        type: fleetkite/service-status
+        args:
+          unit: nginx.service
+        audit:
+          id: nginx_service
+          enabled: true
+          pass_when: "result.exists && result.activeState == 'active'"
+          severity: high
+          recommendation: Inspect nginx.service status and recent error logs.
+```
+
+## Notes and limits
+
+- **YAML safety and size**: max `1 MiB`, max nesting depth `16`, max `128` checks per plan. Only a single YAML document with one play is allowed, with `hosts: all` and boolean `gather_facts: false`. Anchors, aliases, merge keys, custom tags, directives, and duplicate keys are rejected.
+- **`audit.id` format**: unique per plan; starts with a letter or digit; uses only letters, digits, dots, underscores, and hyphens; up to 128 characters.
+- **No implicit coercion**: thresholds and ports must be integers, `audit.enabled` and `gather_facts` must be booleans, and `kernel_policy.expected` must be a quoted string.
+- **Missing data is never zero-filled**: unreadable logs, stale caches, or missing metadata are recorded as **Incomplete** rather than `0` or `pass`. Incomplete items suppress official dimension and overall scores.
+- **Updates and OS lifecycle**: pending-update checks never refresh package caches; metadata older than 7 days or with unknown age is marked **Incomplete**. OS lifecycle relies on offline data and makes no inference for unknown distributions or stale data.
+- **Read-only boundary**: audits only collect state and never silently change servers. Generated hardening playbooks still require explicit preflight review before running.
+
+## Next steps
+
+- [Security Practices](/docs/security) — host key verification, transfer boundaries, and Vault protection
+- [External Plugins](/docs/external-plugins) — permission manifests, signatures, and local approval
+- [The Desktop Workbench](/docs/desktop) — asset management, schedules center, and playbook workbench
