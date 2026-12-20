@@ -29,11 +29,16 @@ func (s *Store) CreatePlay(play *Play) (int64, error) {
 	play = &encoded
 
 	result, err := s.db.Exec(
-		`INSERT INTO plays (playbook_id, name, hosts, vars, sort_order) VALUES (?, ?, ?, ?, ?)`,
-		play.PlaybookID, play.Name, play.Hosts, play.Vars, play.Order,
+		`INSERT INTO plays (playbook_id, name, hosts, vars, sort_order) SELECT id, ?, ?, ?, ? FROM projects WHERE id=? AND audit_protocol=0`,
+		play.Name, play.Hosts, play.Vars, play.Order, play.PlaybookID,
 	)
 	if err != nil {
 		return 0, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return 0, err
+	} else if n == 0 {
+		return 0, ErrProjectNotFound
 	}
 	return result.LastInsertId()
 }
@@ -42,7 +47,7 @@ func (s *Store) CreatePlay(play *Play) (int64, error) {
 func (s *Store) GetPlay(id int64) (*Play, error) {
 	p := &Play{}
 	err := s.db.QueryRow(
-		`SELECT id, playbook_id, name, hosts, vars, sort_order FROM plays WHERE id=?`, id,
+		`SELECT id, playbook_id, name, hosts, vars, sort_order FROM plays WHERE id=? AND `+ordinaryPlaybookOwner, id,
 	).Scan(&p.ID, &p.PlaybookID, &p.Name, &p.Hosts, &p.Vars, &p.Order)
 	if err == sql.ErrNoRows {
 		return nil, ErrPlayNotFound
@@ -59,7 +64,7 @@ func (s *Store) GetPlay(id int64) (*Play, error) {
 // ListPlays retrieves all plays for a playbook
 func (s *Store) ListPlays(playbookID int64) ([]Play, error) {
 	rows, err := s.db.Query(
-		`SELECT id, playbook_id, name, hosts, vars, sort_order FROM plays WHERE playbook_id=? ORDER BY sort_order`, playbookID,
+		`SELECT id, playbook_id, name, hosts, vars, sort_order FROM plays WHERE playbook_id=? AND `+ordinaryPlaybookOwner+` ORDER BY sort_order`, playbookID,
 	)
 	if err != nil {
 		return nil, err
@@ -92,7 +97,7 @@ func (s *Store) UpdatePlay(id int64, play *Play) error {
 	play = &encoded
 
 	_, err := s.db.Exec(
-		`UPDATE plays SET name=?, hosts=?, vars=?, sort_order=? WHERE id=?`,
+		`UPDATE plays SET name=?, hosts=?, vars=?, sort_order=? WHERE id=? AND `+ordinaryPlaybookOwner,
 		play.Name, play.Hosts, play.Vars, play.Order, id,
 	)
 	return err
@@ -100,7 +105,7 @@ func (s *Store) UpdatePlay(id int64, play *Play) error {
 
 // DeletePlay deletes a play
 func (s *Store) DeletePlay(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM plays WHERE id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM plays WHERE id=? AND `+ordinaryPlaybookOwner, id)
 	return err
 }
 

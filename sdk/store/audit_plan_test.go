@@ -550,3 +550,48 @@ func TestAuditPlanEncryptionMigrationAndMissingKey(t *testing.T) {
 		t.Fatal("missing key was silently recreated")
 	}
 }
+
+func TestAuditPlanExcludesLegacyPlayAndTaskRows(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	plan, err := s.CreateAuditPlan(&Project{Name: "plan", Config: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreatePlay(&Play{PlaybookID: plan, Name: "wrong"}); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("legacy play: %v", err)
+	}
+	if _, err := s.CreateTask(&Task{PlaybookID: plan, Name: "wrong"}); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("legacy task: %v", err)
+	}
+	normal, err := s.CreateProject(&Project{Name: "normal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	play, err := s.CreatePlay(&Play{PlaybookID: normal, Name: "ordinary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateTask(&Task{PlaybookID: normal, Name: "ordinary", PlayID: &play})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.GetPlay(play); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.GetTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("UPDATE projects SET audit_protocol=1 WHERE id=?", normal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.GetPlay(play); !errors.Is(err, ErrPlayNotFound) {
+		t.Fatalf("read restricted play: %v", err)
+	}
+	if _, err = s.GetTask(task); !errors.Is(err, ErrTaskNotFound) {
+		t.Fatalf("read restricted task: %v", err)
+	}
+}

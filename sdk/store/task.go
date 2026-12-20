@@ -37,12 +37,17 @@ func (s *Store) CreateTask(task *Task) (int64, error) {
 
 	result, err := s.db.Exec(
 		`INSERT INTO tasks (playbook_id, play_id, name, action_type, action_args, when_cond, tags, loop_text, retries, delay, ignore_errors, sort_order)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		task.PlaybookID, task.PlayID, task.Name, task.ActionType, task.ActionArgs,
-		task.When, task.Tags, task.Loop, task.Retries, task.Delay, task.IgnoreErrors, task.Order,
+		 SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM projects WHERE id=? AND audit_protocol=0`,
+		task.PlayID, task.Name, task.ActionType, task.ActionArgs,
+		task.When, task.Tags, task.Loop, task.Retries, task.Delay, task.IgnoreErrors, task.Order, task.PlaybookID,
 	)
 	if err != nil {
 		return 0, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return 0, err
+	} else if n == 0 {
+		return 0, ErrProjectNotFound
 	}
 	return result.LastInsertId()
 }
@@ -53,7 +58,7 @@ func (s *Store) GetTask(id int64) (*Task, error) {
 	var playID sql.NullInt64
 	err := s.db.QueryRow(
 		`SELECT id, playbook_id, play_id, name, action_type, action_args, when_cond, tags, loop_text, retries, delay, ignore_errors, sort_order
-		 FROM tasks WHERE id=?`, id,
+		 FROM tasks WHERE id=? AND `+ordinaryPlaybookOwner, id,
 	).Scan(&t.ID, &t.PlaybookID, &playID, &t.Name, &t.ActionType, &t.ActionArgs,
 		&t.When, &t.Tags, &t.Loop, &t.Retries, &t.Delay, &t.IgnoreErrors, &t.Order)
 	if err == sql.ErrNoRows {
@@ -75,7 +80,7 @@ func (s *Store) GetTask(id int64) (*Task, error) {
 func (s *Store) ListTasks(playbookID int64) ([]Task, error) {
 	rows, err := s.db.Query(
 		`SELECT id, playbook_id, play_id, name, action_type, action_args, when_cond, tags, loop_text, retries, delay, ignore_errors, sort_order
-		 FROM tasks WHERE playbook_id=? ORDER BY sort_order`, playbookID,
+		 FROM tasks WHERE playbook_id=? AND `+ordinaryPlaybookOwner+` ORDER BY sort_order`, playbookID,
 	)
 	if err != nil {
 		return nil, err
@@ -113,7 +118,7 @@ func (s *Store) UpdateTask(id int64, task *Task) error {
 	task = &encoded
 
 	_, err := s.db.Exec(
-		`UPDATE tasks SET play_id=?, name=?, action_type=?, action_args=?, when_cond=?, tags=?, loop_text=?, retries=?, delay=?, ignore_errors=?, sort_order=? WHERE id=?`,
+		`UPDATE tasks SET play_id=?, name=?, action_type=?, action_args=?, when_cond=?, tags=?, loop_text=?, retries=?, delay=?, ignore_errors=?, sort_order=? WHERE id=? AND `+ordinaryPlaybookOwner,
 		task.PlayID, task.Name, task.ActionType, task.ActionArgs, task.When, task.Tags,
 		task.Loop, task.Retries, task.Delay, task.IgnoreErrors, task.Order, id,
 	)
@@ -122,7 +127,7 @@ func (s *Store) UpdateTask(id int64, task *Task) error {
 
 // DeleteTask deletes a task
 func (s *Store) DeleteTask(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM tasks WHERE id=?`, id)
+	_, err := s.db.Exec(`DELETE FROM tasks WHERE id=? AND `+ordinaryPlaybookOwner, id)
 	return err
 }
 

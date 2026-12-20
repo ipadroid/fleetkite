@@ -336,3 +336,6 @@ func (s *Store) updateProjectIfCurrentByProtocol(id int64, project *Project, bas
 func (s *Store) UpdateProjectIfCurrent(id int64, project *Project, baseConfig string) (bool, error) {
 	return s.updateProjectIfCurrentByProtocol(id, project, baseConfig, projectAuditProtocolNormal)
 }
+
+// Legacy play/task rows are never part of a restricted plan.
+const ordinaryPlaybookOwner = `EXISTS (SELECT 1 FROM projects WHERE id=playbook_id AND audit_protocol=0)`

@@ -199,6 +199,21 @@ func (a *FleetKite) UninstallPlugin(id, digest string) error {
 	if err != nil {
 		return err
 	}
+	// Audit plans have their own editor and must never appear as ordinary
+	// upgrade targets. Their pins still protect installed packages.
+	plans, err := a.store.ListAuditPlans()
+	if err != nil {
+		return err
+	}
+	for i := range plans {
+		lock, err := extension.ReadLock(a.pluginProjectDirectory(&plans[i]))
+		if err != nil {
+			return errors.New("cannot verify audit plan dependencies")
+		}
+		if lock.Plugins[id].Digest == digest {
+			return fmt.Errorf("plugin is pinned by audit plan %q", plans[i].Name)
+		}
+	}
 	var names []string
 	for _, project := range projects {
 		if project.LockError != "" {
