@@ -203,6 +203,86 @@ const BUILTIN_CHECK_META_BY_ID: Record<BuiltinCheckId, BuiltinCheckMeta> = {
       en: 'Reads trusted reboot indicators for the distribution and reports unknown when no reliable signal exists.',
     },
   },
+  certificate_expiry: {
+    id: 'certificate_expiry',
+    category: 'app_business',
+    label: { zh: '证书有效期检查', en: 'Certificate expiry' },
+    defaultName: { zh: '证书有效期检查', en: 'Certificate expiry' },
+    description: {
+      zh: '核对已选业务 PEM 证书的有效期，仅使用明确授权的证书元数据。',
+      en: 'Checks the expiry of a selected PEM certificate using only explicitly authorized certificate metadata.',
+    },
+  },
+  container_policy: {
+    id: 'container_policy',
+    category: 'app_business',
+    label: { zh: '容器运行约束检查', en: 'Container policy' },
+    defaultName: { zh: '容器运行约束检查', en: 'Container policy' },
+    description: {
+      zh: '检查指定 Docker 或 Podman 容器的运行约束与健康摘要，禁止导出环境变量。',
+      en: 'Checks runtime constraints and health summary for a specified Docker or Podman container without exporting environment variables.',
+    },
+  },
+  critical_services: {
+    id: 'critical_services',
+    category: 'app_business',
+    label: { zh: '关键服务检查', en: 'Critical services' },
+    defaultName: { zh: '关键服务检查', en: 'Critical services' },
+    description: {
+      zh: '核对用户指定的关键 systemd 服务及其期望状态（active 或 inactive）。',
+      en: 'Checks a specified critical systemd service against its expected state (active or inactive).',
+    },
+  },
+  backup_freshness: {
+    id: 'backup_freshness',
+    category: 'files_system',
+    label: { zh: '备份新鲜度检查', en: 'Backup freshness' },
+    defaultName: { zh: '备份新鲜度检查', en: 'Backup freshness' },
+    description: {
+      zh: '检查指定备份目录的最近修改时间、大小与存在性，不据此宣称可恢复。',
+      en: 'Checks existence, size and recency in a specified backup directory without claiming recoverability.',
+    },
+  },
+  kernel_policy: {
+    id: 'kernel_policy',
+    category: 'files_system',
+    label: { zh: '内核参数基线检查', en: 'Kernel policy' },
+    defaultName: { zh: '内核参数基线检查', en: 'Kernel policy' },
+    description: {
+      zh: '对照版本化配置基线，仅只读核对指定的内核参数值。',
+      en: 'Compares only the selected read-only kernel parameter against a versioned baseline value.',
+    },
+  },
+  startup_drift: {
+    id: 'startup_drift',
+    category: 'audit_anomaly',
+    label: { zh: '启动项基线漂移检查', en: 'Startup drift' },
+    defaultName: { zh: '启动项基线漂移检查', en: 'Startup drift' },
+    description: {
+      zh: '对比已确认的启动服务与定时器摘要基线，未填写期望摘要时仅建立参照且不评分。',
+      en: 'Compares confirmed startup service and timer digests; when no expected digest is set it only records a baseline and does not score.',
+    },
+  },
+  log_anomalies: {
+    id: 'log_anomalies',
+    category: 'audit_anomaly',
+    label: { zh: '服务日志异常计数', en: 'Log anomalies' },
+    defaultName: { zh: '服务日志异常计数', en: 'Log anomalies' },
+    description: {
+      zh: '限定非 SSH 服务与时间窗口，仅汇总异常计数，排除重复 SSH 事件。',
+      en: 'Counts log anomalies for a selected non-SSH service within a time window, excluding duplicate SSH events.',
+    },
+  },
+  ssh_authorization_drift: {
+    id: 'ssh_authorization_drift',
+    category: 'identity_access',
+    label: { zh: 'SSH 授权公钥漂移检查', en: 'SSH authorization drift' },
+    defaultName: { zh: 'SSH 授权公钥漂移检查', en: 'SSH authorization drift' },
+    description: {
+      zh: '核对经授权的 authorized_keys 公钥指纹集合摘要变化，不存储密钥正文。未填写期望摘要时仅建立参照且不评分。',
+      en: 'Checks digest changes for authorized_keys public key fingerprints without storing key contents. When no expected digest is set it only records a baseline and does not score.',
+    },
+  },
 };
 
 export const BUILTIN_CHECKS: readonly BuiltinCheckMeta[] = BUILTIN_CHECK_IDS.map((id) => BUILTIN_CHECK_META_BY_ID[id]);

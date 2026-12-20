@@ -2,18 +2,23 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useI18n } from '../../i18n';
 import {
+  CRITICAL_SERVICE_EXPECTED_VALUES,
   DEFAULT_SERVICE_STATUS_PASS_WHEN,
   EXPOSED_PORTS_COUNT_FIELD,
   HEALTH_THRESHOLD_FIELDS,
+  KERNEL_POLICY_TARGETS,
   MAX_AUDIT_PLAN_TASKS,
   PERSISTENCE_CPU_FIELD,
+  PRODUCTION_CHECK_CONTRACTS,
   SERVICE_STATUS_TYPE,
   SEVERITIES,
   SSH_BRUTEFORCE_FIELDS,
+  allowedKernelExpectedValues,
   createBuiltinCheckTask,
   createServiceStatusTask,
   duplicateAuditTask,
   isBuiltinCheckId,
+  isProductionCheckId,
   parseAuditPlanSource,
   removeAuditTask,
   serializeAuditPlanDraft,
@@ -26,6 +31,8 @@ import type {
   AuditSeverity,
   AuditTaskCommon,
   HealthThresholdKey,
+  ProductionCheckId,
+  ProductionTaskDraft,
   SshBruteforceFieldKey,
 } from './auditPlanDraft';
 import {
@@ -87,6 +94,32 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.exposedPortsHint': 'allowed_ports 为 1–65535 的整数端口列表，最多 128 个，支持逗号或空格分隔；监听数阈值不低于 1；留空使用默认值。',
     'editor.cpuPercent': '高 CPU 进程阈值',
     'editor.cpuPercentHint': '1–100 的整数；留空使用默认阈值。',
+    'editor.productionAuthNote': '启用此检查即授权读取所指定的只读元数据；未配置目标时不应采集。',
+    'editor.productionTarget': '目标（target）',
+    'editor.productionExpected': '期望值（expected）',
+    'editor.productionLimitDays': '提前告警天数（limit）',
+    'editor.productionLimitHours': '最大备份时效（小时，limit）',
+    'editor.productionLimitMinutes': '统计时间窗（分钟，limit）',
+    'editor.productionSelectPlaceholder': '请选择…',
+    'editor.productionTargetPlaceholder.certificate_expiry': '/etc/ssl/certs/app.pem',
+    'editor.productionTargetPlaceholder.backup_freshness': '/var/backups/app',
+    'editor.productionTargetPlaceholder.container_policy': 'docker:web 或 podman:web',
+    'editor.productionTargetPlaceholder.critical_services': 'nginx.service',
+    'editor.productionTargetPlaceholder.ssh_authorization_drift': '/home/ubuntu/.ssh/authorized_keys',
+    'editor.productionTargetPlaceholder.log_anomalies': 'nginx.service',
+    'editor.productionExpectedPlaceholder.digest': '64 位小写十六进制 SHA-256 摘要（可选）',
+    'editor.productionTargetHint.certificate_expiry': '启用后必填：绝对 PEM 证书路径（以 / 开头，.pem 结尾）。',
+    'editor.productionTargetHint.backup_freshness': '启用后必填：绝对备份目录路径（以 / 开头）。',
+    'editor.productionTargetHint.container_policy': '启用后必填：docker:NAME 或 podman:NAME。',
+    'editor.productionTargetHint.critical_services': '启用后必填：systemd 服务名，例如 nginx.service。',
+    'editor.productionTargetHint.kernel_policy': '启用后必填：仅支持受控内核参数白名单。',
+    'editor.productionTargetHint.ssh_authorization_drift': '启用后必填：绝对路径且以 /authorized_keys 结尾。',
+    'editor.productionTargetHint.log_anomalies': '启用后必填：非 SSH 的 *.service 服务单元名。',
+    'editor.productionExpectedHint.critical_services': '启用后必填：active 或 inactive。',
+    'editor.productionExpectedHint.kernel_policy': '启用后必填：字符串 0 或 1（randomize_va_space 与 kptr_restrict 也允许 2）。',
+    'editor.productionExpectedHint.startup_drift': '可选：64 位小写十六进制摘要；未填写时仅建立参照且不评分。',
+    'editor.productionExpectedHint.ssh_authorization_drift': '可选：64 位小写十六进制摘要；未填写时仅建立参照且不评分。',
+    'editor.productionLimitHint': '{min}–{max} 的正整数；留空使用默认值 {defaultValue}。',
     'editor.unit': '服务单元（unit）',
     'editor.unitPlaceholder': 'nginx.service',
     'editor.unitHint': 'systemd 单元名，例如 nginx.service。',
@@ -148,6 +181,7 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.task.checkUnsupported': 'audit_check 不支持检查项：{check}。',
     'issue.task.thresholdType': '参数 {field} 必须是整数（不会自动转换字符串或小数）。',
     'issue.task.portsType': '参数 {field} 必须是整数数组（不会自动转换字符串或小数）。',
+    'issue.task.argStringType': '参数 {field} 必须是字符串（不会自动转换数字或布尔值）。',
     'issue.task.auditBuiltinField': 'audit_check 不支持 audit.{field}。',
     'issue.task.auditUnknownField': 'audit 包含不支持的字段：{field}。',
     'issue.task.unitMissing': '服务状态检查缺少 args.unit。',
@@ -191,6 +225,21 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.exposed_ports.ports.range': '端口 {port} 超出有效范围（1–65535）。',
     'issue.exposed_ports.ports.tooMany': 'allowed_ports 最多只能包含 {max} 个端口。',
     'issue.persistence.percent.range': '“{field}”必须在 1 到 100 之间。',
+    'issue.production.target.required': '启用此检查后必须填写 target。',
+    'issue.production.target.blank': 'target 不能为空白字符串；留空请清除该字段。',
+    'issue.production.target.pemPath': 'target 必须是绝对 .pem 证书路径，且不能包含 .. 或空白字符。',
+    'issue.production.target.absDir': 'target 必须是绝对目录路径，且不能包含 .. 或空白字符。',
+    'issue.production.target.container': 'target 必须是 docker:NAME 或 podman:NAME 格式。',
+    'issue.production.target.serviceUnit': 'target 必须是合法的 *.service 服务单元名。',
+    'issue.production.target.nonSshService': 'log_anomalies 不允许选择 SSH 服务（ssh.service / sshd.service）。',
+    'issue.production.target.kernelParam': 'target 必须是受支持的内核参数枚举值。',
+    'issue.production.target.authorizedKeys': 'target 必须是绝对路径且以 /authorized_keys 结尾。',
+    'issue.production.expected.required': '启用此检查后必须填写 expected。',
+    'issue.production.expected.blank': 'expected 不能为空白字符串；留空请清除该字段。',
+    'issue.production.expected.serviceState': 'expected 必须是 active 或 inactive。',
+    'issue.production.expected.kernelValue': 'expected 必须是以下字符串之一：{allowed}。',
+    'issue.production.expected.sha256': 'expected 必须是 64 位小写十六进制摘要。',
+    'issue.production.limit.range': 'limit 必须是 {min} 到 {max} 之间的整数。',
   },
   en: {
     'editor.label': 'Audit plan editor',
@@ -239,6 +288,32 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'editor.exposedPortsHint': 'allowed_ports is a list of integer ports from 1–65535, at most 128, separated by commas or spaces; the count threshold must be at least 1; leave blank for defaults.',
     'editor.cpuPercent': 'High CPU process threshold',
     'editor.cpuPercentHint': 'Integer from 1–100; leave blank to use the default threshold.',
+    'editor.productionAuthNote': 'Enabling this check authorizes reading the specified read-only metadata; unconfigured checks should not collect.',
+    'editor.productionTarget': 'Target (target)',
+    'editor.productionExpected': 'Expected value (expected)',
+    'editor.productionLimitDays': 'Alert window (days, limit)',
+    'editor.productionLimitHours': 'Max backup age (hours, limit)',
+    'editor.productionLimitMinutes': 'Lookback window (minutes, limit)',
+    'editor.productionSelectPlaceholder': 'Select…',
+    'editor.productionTargetPlaceholder.certificate_expiry': '/etc/ssl/certs/app.pem',
+    'editor.productionTargetPlaceholder.backup_freshness': '/var/backups/app',
+    'editor.productionTargetPlaceholder.container_policy': 'docker:web or podman:web',
+    'editor.productionTargetPlaceholder.critical_services': 'nginx.service',
+    'editor.productionTargetPlaceholder.ssh_authorization_drift': '/home/ubuntu/.ssh/authorized_keys',
+    'editor.productionTargetPlaceholder.log_anomalies': 'nginx.service',
+    'editor.productionExpectedPlaceholder.digest': '64-char lowercase hex SHA-256 digest (optional)',
+    'editor.productionTargetHint.certificate_expiry': 'Required when enabled: absolute PEM certificate path ending in .pem.',
+    'editor.productionTargetHint.backup_freshness': 'Required when enabled: absolute backup directory path starting with /.',
+    'editor.productionTargetHint.container_policy': 'Required when enabled: docker:NAME or podman:NAME.',
+    'editor.productionTargetHint.critical_services': 'Required when enabled: systemd unit name, e.g. nginx.service.',
+    'editor.productionTargetHint.kernel_policy': 'Required when enabled: one of the allowlisted kernel parameters.',
+    'editor.productionTargetHint.ssh_authorization_drift': 'Required when enabled: absolute path ending in /authorized_keys.',
+    'editor.productionTargetHint.log_anomalies': 'Required when enabled: non-SSH *.service unit name.',
+    'editor.productionExpectedHint.critical_services': 'Required when enabled: active or inactive.',
+    'editor.productionExpectedHint.kernel_policy': 'Required when enabled: string "0" or "1" ("2" is also allowed for randomize_va_space and kptr_restrict).',
+    'editor.productionExpectedHint.startup_drift': 'Optional: 64-char lowercase hex digest; when unset only establishes a baseline and does not score.',
+    'editor.productionExpectedHint.ssh_authorization_drift': 'Optional: 64-char lowercase hex digest; when unset only establishes a baseline and does not score.',
+    'editor.productionLimitHint': 'Positive integer from {min}–{max}; leave blank for the default ({defaultValue}).',
     'editor.unit': 'Service unit (unit)',
     'editor.unitPlaceholder': 'nginx.service',
     'editor.unitHint': 'systemd unit name, e.g. nginx.service.',
@@ -300,6 +375,7 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.task.checkUnsupported': 'audit_check does not support check: {check}.',
     'issue.task.thresholdType': 'Argument {field} must be an integer (strings and decimals are not coerced).',
     'issue.task.portsType': 'Argument {field} must be an array of integers (strings and decimals are not coerced).',
+    'issue.task.argStringType': 'Argument {field} must be a string (numbers and booleans are not coerced).',
     'issue.task.auditBuiltinField': 'audit_check does not support audit.{field}.',
     'issue.task.auditUnknownField': 'Unsupported audit field: {field}.',
     'issue.task.unitMissing': 'The service status check is missing args.unit.',
@@ -343,6 +419,21 @@ const UI_TEXT: Record<Language, Record<string, string>> = {
     'issue.exposed_ports.ports.range': 'Port {port} is outside the valid range (1–65535).',
     'issue.exposed_ports.ports.tooMany': 'allowed_ports may contain at most {max} ports.',
     'issue.persistence.percent.range': '"{field}" must be between 1 and 100.',
+    'issue.production.target.required': 'target is required when this check is enabled.',
+    'issue.production.target.blank': 'target must not be blank; clear the field to remove it.',
+    'issue.production.target.pemPath': 'target must be an absolute .pem certificate path without .. or whitespace.',
+    'issue.production.target.absDir': 'target must be an absolute directory path without .. or whitespace.',
+    'issue.production.target.container': 'target must use docker:NAME or podman:NAME format.',
+    'issue.production.target.serviceUnit': 'target must be a valid *.service unit name.',
+    'issue.production.target.nonSshService': 'log_anomalies does not allow SSH services (ssh.service / sshd.service).',
+    'issue.production.target.kernelParam': 'target must be one of the supported kernel parameters.',
+    'issue.production.target.authorizedKeys': 'target must be an absolute path ending with /authorized_keys.',
+    'issue.production.expected.required': 'expected is required when this check is enabled.',
+    'issue.production.expected.blank': 'expected must not be blank; clear the field to remove it.',
+    'issue.production.expected.serviceState': 'expected must be active or inactive.',
+    'issue.production.expected.kernelValue': 'expected must be one of: {allowed}.',
+    'issue.production.expected.sha256': 'expected must be a 64-character lowercase hex digest.',
+    'issue.production.limit.range': 'limit must be an integer between {min} and {max}.',
   },
 };
 
@@ -416,6 +507,46 @@ function applyExposedPortsField(
 function applyPersistenceCpuField(task: AuditPlanTaskDraft, value: string): AuditPlanTaskDraft {
   if (task.kind !== 'persistence_check') return task;
   return { ...task, highCpuPercent: value };
+}
+
+function applyProductionField(
+  task: AuditPlanTaskDraft,
+  field: 'target' | 'expected' | 'limit',
+  value: string,
+): AuditPlanTaskDraft {
+  if (!isProductionCheckId(task.kind)) return task;
+  const prod = task as ProductionTaskDraft;
+  if (field === 'target') {
+    return { ...prod, target: value, targetPresent: value !== '' };
+  }
+  if (field === 'expected') {
+    return { ...prod, expected: value, expectedPresent: value !== '' };
+  }
+  return { ...prod, limit: value };
+}
+
+const LIMIT_LABEL_KEYS: Record<'days' | 'hours' | 'minutes', string> = {
+  days: 'editor.productionLimitDays',
+  hours: 'editor.productionLimitHours',
+  minutes: 'editor.productionLimitMinutes',
+};
+
+function productionTargetOptions(current: string): string[] {
+  const options: string[] = [...KERNEL_POLICY_TARGETS];
+  if (current !== '' && !options.includes(current)) {
+    options.push(current);
+  }
+  return options;
+}
+
+function productionExpectedOptions(kind: ProductionCheckId, target: string, current: string): string[] {
+  const base = kind === 'critical_services'
+    ? [...CRITICAL_SERVICE_EXPECTED_VALUES]
+    : [...allowedKernelExpectedValues(target)];
+  if (current !== '' && !base.includes(current)) {
+    base.push(current);
+  }
+  return base;
 }
 
 export interface AuditPlanEditorProps {
@@ -905,6 +1036,124 @@ export function AuditPlanEditor({ source, onChange, onInvalidEdit, disabled }: A
                           <small className="audit-plan-hint">{text(lang, 'editor.cpuPercentHint')}</small>
                         </>
                       )}
+                      {isProductionCheckId(task.kind) && (() => {
+                        const prod = task as ProductionTaskDraft;
+                        const contract = PRODUCTION_CHECK_CONTRACTS[prod.kind];
+                        const targetId = fieldId(`tasks-${index}-target`);
+                        const targetPath = `${taskPath}.args.target`;
+                        const expectedId = fieldId(`tasks-${index}-expected`);
+                        const expectedPath = `${taskPath}.args.expected`;
+                        const limitId = fieldId(`tasks-${index}-limit`);
+                        const limitPath = `${taskPath}.args.limit`;
+                        return (
+                          <>
+                            <div className="audit-plan-auth-note" role="note">
+                              {text(lang, 'editor.productionAuthNote')}
+                            </div>
+                            <div className="audit-plan-grid">
+                              {contract.hasTarget && (
+                                <div className="audit-plan-field">
+                                  <label htmlFor={targetId}>{text(lang, 'editor.productionTarget')}</label>
+                                  {prod.kind === 'kernel_policy' ? (
+                                    <select
+                                      id={targetId}
+                                      className="form-input audit-plan-code"
+                                      value={prod.target}
+                                      onChange={(event) => updateTask(index, (current) => applyProductionField(current, 'target', event.target.value))}
+                                      disabled={disabled}
+                                      {...ariaFor(targetPath, targetId)}
+                                    >
+                                      <option value="">{text(lang, 'editor.productionSelectPlaceholder')}</option>
+                                      {productionTargetOptions(prod.target).map((option) => (
+                                        <option key={option} value={option}>{option}</option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      id={targetId}
+                                      className="form-input audit-plan-code"
+                                      type="text"
+                                      spellCheck={false}
+                                      autoComplete="off"
+                                      value={prod.target}
+                                      placeholder={text(lang, `editor.productionTargetPlaceholder.${prod.kind}`)}
+                                      onChange={(event) => updateTask(index, (current) => applyProductionField(current, 'target', event.target.value))}
+                                      disabled={disabled}
+                                      {...ariaFor(targetPath, targetId)}
+                                    />
+                                  )}
+                                  {renderIssue(targetPath, targetId)}
+                                  <small className="audit-plan-hint">
+                                    {text(lang, `editor.productionTargetHint.${prod.kind}`)}
+                                  </small>
+                                </div>
+                              )}
+                              {contract.hasExpected && (
+                                <div className="audit-plan-field">
+                                  <label htmlFor={expectedId}>{text(lang, 'editor.productionExpected')}</label>
+                                  {prod.kind === 'critical_services' || prod.kind === 'kernel_policy' ? (
+                                    <select
+                                      id={expectedId}
+                                      className="form-input audit-plan-code"
+                                      value={prod.expected}
+                                      onChange={(event) => updateTask(index, (current) => applyProductionField(current, 'expected', event.target.value))}
+                                      disabled={disabled}
+                                      {...ariaFor(expectedPath, expectedId)}
+                                    >
+                                      <option value="">{text(lang, 'editor.productionSelectPlaceholder')}</option>
+                                      {productionExpectedOptions(prod.kind, prod.target, prod.expected).map((option) => (
+                                        <option key={option} value={option}>{option}</option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      id={expectedId}
+                                      className="form-input audit-plan-code"
+                                      type="text"
+                                      spellCheck={false}
+                                      autoComplete="off"
+                                      value={prod.expected}
+                                      placeholder={text(lang, 'editor.productionExpectedPlaceholder.digest')}
+                                      onChange={(event) => updateTask(index, (current) => applyProductionField(current, 'expected', event.target.value))}
+                                      disabled={disabled}
+                                      {...ariaFor(expectedPath, expectedId)}
+                                    />
+                                  )}
+                                  {renderIssue(expectedPath, expectedId)}
+                                  <small className="audit-plan-hint">
+                                    {text(lang, `editor.productionExpectedHint.${prod.kind}`)}
+                                  </small>
+                                </div>
+                              )}
+                              {contract.limit && (
+                                <div className="audit-plan-field">
+                                  <label htmlFor={limitId}>{text(lang, LIMIT_LABEL_KEYS[contract.limit.unitKey])}</label>
+                                  <input
+                                    id={limitId}
+                                    className="form-input audit-plan-code"
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="off"
+                                    value={prod.limit}
+                                    placeholder={text(lang, 'editor.defaultValue', { value: contract.limit.defaultValue })}
+                                    onChange={(event) => updateTask(index, (current) => applyProductionField(current, 'limit', event.target.value))}
+                                    disabled={disabled}
+                                    {...ariaFor(limitPath, limitId)}
+                                  />
+                                  {renderIssue(limitPath, limitId)}
+                                  <small className="audit-plan-hint">
+                                    {text(lang, 'editor.productionLimitHint', {
+                                      min: contract.limit.min,
+                                      max: contract.limit.max,
+                                      defaultValue: contract.limit.defaultValue,
+                                    })}
+                                  </small>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        );
+                      })()}
                     </>
                   )}
 

@@ -82,6 +82,17 @@
   color: var(--danger-text, #dc2626);
 }
 
+.audit-plan-auth-note {
+  padding: 8px 10px;
+  border: 1px solid var(--info-border, #bfdbfe);
+  border-radius: var(--radius-md, 8px);
+  background: var(--primary-50, #eff6ff);
+  color: var(--text-secondary, #334155);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .audit-plan-issue-list {
   margin: 0;
   padding-left: 18px;

@@ -12,6 +12,7 @@ import {
   EXPOSED_PORTS_COUNT_FIELD,
   MAX_ALLOWED_PORTS,
   PERSISTENCE_CPU_FIELD,
+  PRODUCTION_CHECK_IDS,
   SEVERITIES,
   SSH_BRUTEFORCE_FIELDS,
   createBuiltinCheckTask,
@@ -19,6 +20,7 @@ import {
   createSystemHealthTask,
   duplicateAuditTask,
   isBuiltinCheckId,
+  isProductionCheckId,
   parseAuditPlanSource,
   removeAuditTask,
   serializeAuditPlanDraft,
@@ -686,7 +688,7 @@ function renderWithLanguage(I18nProvider, element, language) {
   assert.ok(cssSource.includes(':focus-visible'));
 }
 
-// 6. 内置检查目录：16 项稳定 ID、七类分组与双语元数据。
+// 6. 内置检查目录：24 项稳定 ID、七类分组与双语元数据。
 {
   const { BUILTIN_CHECKS, BUILTIN_CHECK_CATEGORIES, builtinCheckMeta } = await loadEditorBundle();
   const expectedIds = [
@@ -706,9 +708,18 @@ function renderWithLanguage(I18nProvider, element, language) {
     'audit_logging',
     'filesystem_health',
     'reboot_required',
+    'certificate_expiry',
+    'container_policy',
+    'critical_services',
+    'backup_freshness',
+    'kernel_policy',
+    'startup_drift',
+    'log_anomalies',
+    'ssh_authorization_drift',
   ];
   assert.deepEqual([...BUILTIN_CHECK_IDS], expectedIds);
-  assert.equal(new Set(BUILTIN_CHECK_IDS).size, 16);
+  assert.equal(new Set(BUILTIN_CHECK_IDS).size, 24);
+  assert.deepEqual([...PRODUCTION_CHECK_IDS], expectedIds.slice(16));
   assert.deepEqual(BUILTIN_CHECKS.map((check) => check.id), expectedIds);
   assert.deepEqual(
     BUILTIN_CHECK_CATEGORIES.map((category) => category.id),
@@ -738,10 +749,17 @@ function renderWithLanguage(I18nProvider, element, language) {
   assert.equal(isBuiltinCheckId('service_status'), false);
 }
 
-// 7. 16 项内置检查：解析、校验、序列化与 YAML 稳定往返；audit.id 独立于 args.check。
+// 7. 24 项内置检查：禁用时仅有 args.check 合法；启用状态按契约校验，audit.id 独立于 args.check。
 {
-  const parameterized = new Set(['system_health', 'ssh_bruteforce', 'exposed_ports', 'persistence_check']);
+  const parameterized = new Set([
+    'system_health',
+    'ssh_bruteforce',
+    'exposed_ports',
+    'persistence_check',
+    ...PRODUCTION_CHECK_IDS,
+  ]);
   for (const id of BUILTIN_CHECK_IDS) {
+    const isProd = isProductionCheckId(id);
     const source = [
       'plays:',
       '  - name: 标准体检',
@@ -754,6 +772,7 @@ function renderWithLanguage(I18nProvider, element, language) {
       `          check: ${id}`,
       '        audit:',
       `          id: custom_${id}`,
+      ...(isProd ? ['          enabled: false'] : []),
     ].join('\n');
     const parsed = parseAuditPlanSource(source);
     assert.equal(parsed.ok, true, id + ' should parse: ' + (parsed.ok ? '' : parsed.error.code));
@@ -761,8 +780,8 @@ function renderWithLanguage(I18nProvider, element, language) {
     assert.equal(task.kind, id);
     assert.equal(task.auditId, `custom_${id}`, id + ' keeps its independent audit id');
     assert.notEqual(task.auditId, id);
-    assert.equal(task.enabled, true);
-    assert.equal(task.enabledPresent, false);
+    assert.equal(task.enabled, !isProd);
+    assert.equal(task.enabledPresent, isProd);
     assert.equal(task.when, '');
     assert.equal(task.whenPresent, false);
     assert.deepEqual(validateAuditPlanDraft(parsed.draft), [], id + ' default args validate');
@@ -771,7 +790,7 @@ function renderWithLanguage(I18nProvider, element, language) {
     assert.ok(serialized.source.includes(`check: ${id}`));
     assert.ok(serialized.source.includes(`id: custom_${id}`), id + ' must not rewrite audit id to check id');
     assert.ok(!serialized.source.includes(`id: ${id}`), id + ' audit id is independent');
-    if (!parameterized.has(id)) {
+    if (!parameterized.has(id) || isProd) {
       const argsBlock = serialized.source.slice(serialized.source.indexOf('args:'), serialized.source.indexOf('audit:'));
       assert.deepEqual(
         argsBlock.trim().split('\n').map((line) => line.trim()),
@@ -1037,7 +1056,7 @@ function renderWithLanguage(I18nProvider, element, language) {
   );
 }
 
-// 9. 新增与复制：16 项都可创建、ID 唯一、复制保留参数、audit.id 不被强制改成 check。
+// 9. 新增与复制：24 项都可创建、ID 唯一、复制保留参数、八项生产检查默认禁用。
 {
   const created = Object.fromEntries(BUILTIN_CHECK_IDS.map((id) => [id, createBuiltinCheckTask(id)]));
   assert.equal(created.ssh_config.kind, 'ssh_config');
@@ -1054,16 +1073,21 @@ function renderWithLanguage(I18nProvider, element, language) {
   assert.equal(created.persistence_check.highCpuPercent, '85');
 
   for (const id of BUILTIN_CHECK_IDS) {
+    const isProd = isProductionCheckId(id);
     const task = createBuiltinCheckTask(id, [], `名称 ${id}`);
     assert.equal(task.kind, id);
     assert.equal(task.name, `名称 ${id}`);
     assert.equal(task.auditId, id === 'system_health' ? 'host_health' : id);
-    assert.equal(task.enabled, true);
+    assert.equal(task.enabled, !isProd);
+    assert.equal(task.enabledPresent, isProd);
     assert.equal(task.whenPresent, false);
     const draft = { name: '', tasks: [task] };
     assert.deepEqual(validateAuditPlanDraft(draft), [], id + ' created task validates');
     const serialized = serializeAuditPlanDraft(draft);
     assert.equal(serialized.ok, true, id + ' created task serializes');
+    if (isProd) {
+      assert.ok(serialized.source.includes('enabled: false'), id + ' created task emits enabled: false');
+    }
     const reread = parseAuditPlanSource(serialized.source);
     assert.equal(reread.ok, true);
     assert.deepEqual(reread.draft.tasks[0], task, id + ' created task round-trips');
@@ -1209,6 +1233,7 @@ function renderWithLanguage(I18nProvider, element, language) {
       `          check: ${id}`,
       '        audit:',
       `          id: item_${index}_${id}`,
+      ...(isProductionCheckId(id) ? ['          enabled: false'] : []),
     ]),
   ].join('\n');
   const parsedAll = parseAuditPlanSource(allChecksSource);
@@ -1300,6 +1325,275 @@ function renderWithLanguage(I18nProvider, element, language) {
   assert.ok(badPortsZh.includes('参数 allowed_ports 必须是整数数组'));
   assert.ok(badPortsZh.includes('allowed_ports: 80'), 'invalid ports YAML is preserved');
   assert.ok(!badPortsZh.includes('添加所选检查'));
+}
+
+// 11. 生产方案八项检查：契约校验、启用强制、基线参照语义与 YAML 往返。
+{
+  const validDigest = '0123456789abcdef'.repeat(4);
+
+  // certificate_expiry
+  {
+    const ok = parseAuditPlanSource(singleCheckSource('certificate_expiry', {
+      args: ['target: /etc/ssl/certs/app.pem', 'limit: 45'],
+    }));
+    assert.equal(ok.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(ok.draft), []);
+    const serialized = serializeAuditPlanDraft(ok.draft);
+    assert.equal(serialized.ok, true);
+    assert.deepEqual(parseAuditPlanSource(serialized.source).draft, ok.draft);
+
+    const enabledMissing = parseAuditPlanSource(singleCheckSource('certificate_expiry'));
+    assert.equal(enabledMissing.ok, true);
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(enabledMissing.draft)), ['production.target.required']);
+    assert.equal(serializeAuditPlanDraft(enabledMissing.draft).ok, false);
+
+    const badPath = clone(ok.draft);
+    badPath.tasks[0].target = 'etc/ssl/certs/app.pem';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badPath)), ['production.target.pemPath']);
+    const badExt = clone(ok.draft);
+    badExt.tasks[0].target = '/etc/ssl/certs/app.txt';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badExt)), ['production.target.pemPath']);
+    const traversal = clone(ok.draft);
+    traversal.tasks[0].target = '/etc/ssl/../certs/app.pem';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(traversal)), ['production.target.pemPath']);
+    const limitLow = clone(ok.draft);
+    limitLow.tasks[0].limit = '0';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(limitLow)), ['production.limit.range']);
+    const limitHigh = clone(ok.draft);
+    limitHigh.tasks[0].limit = '3651';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(limitHigh)), ['production.limit.range']);
+    const limitMax = clone(ok.draft);
+    limitMax.tasks[0].limit = '3650';
+    assert.deepEqual(validateAuditPlanDraft(limitMax), []);
+    expectParseFailure(
+      singleCheckSource('certificate_expiry', { args: ['target: 123'] }),
+      'task.argStringType',
+      'certificate_expiry non-string target',
+    );
+    expectParseFailure(
+      singleCheckSource('certificate_expiry', { args: ['target: /etc/a.pem', 'limit: "30"'] }),
+      'task.thresholdType',
+      'certificate_expiry string limit',
+    );
+    expectParseFailure(
+      singleCheckSource('certificate_expiry', { args: ['target: /etc/a.pem', 'expected: active'] }),
+      'task.unsupportedArg',
+      'certificate_expiry unexpected expected arg',
+    );
+  }
+
+  // backup_freshness
+  {
+    const ok = parseAuditPlanSource(singleCheckSource('backup_freshness', {
+      args: ['target: /var/backups/app', 'limit: 48'],
+    }));
+    assert.equal(ok.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(ok.draft), []);
+    assert.deepEqual(parseAuditPlanSource(serializeAuditPlanDraft(ok.draft).source).draft, ok.draft);
+    const badDir = clone(ok.draft);
+    badDir.tasks[0].target = 'var/backups';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badDir)), ['production.target.absDir']);
+    const limitHigh = clone(ok.draft);
+    limitHigh.tasks[0].limit = '87601';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(limitHigh)), ['production.limit.range']);
+    const limitMax = clone(ok.draft);
+    limitMax.tasks[0].limit = '87600';
+    assert.deepEqual(validateAuditPlanDraft(limitMax), []);
+  }
+
+  // container_policy
+  {
+    const okDocker = parseAuditPlanSource(singleCheckSource('container_policy', {
+      args: ['target: docker:web_01.prod'],
+    }));
+    assert.equal(okDocker.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(okDocker.draft), []);
+    const okPodman = parseAuditPlanSource(singleCheckSource('container_policy', {
+      args: ['target: podman:api-1'],
+    }));
+    assert.equal(okPodman.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(okPodman.draft), []);
+    const badPrefix = clone(okDocker.draft);
+    badPrefix.tasks[0].target = 'containerd:web';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badPrefix)), ['production.target.container']);
+    const badEmpty = clone(okDocker.draft);
+    badEmpty.tasks[0].target = 'docker:';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badEmpty)), ['production.target.container']);
+    expectParseFailure(
+      singleCheckSource('container_policy', { args: ['target: docker:web', 'limit: 1'] }),
+      'task.unsupportedArg',
+      'container_policy unsupported limit',
+    );
+  }
+
+  // critical_services
+  {
+    const ok = parseAuditPlanSource(singleCheckSource('critical_services', {
+      args: ['target: nginx.service', 'expected: active'],
+    }));
+    assert.equal(ok.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(ok.draft), []);
+    assert.deepEqual(parseAuditPlanSource(serializeAuditPlanDraft(ok.draft).source).draft, ok.draft);
+    const missingBoth = parseAuditPlanSource(singleCheckSource('critical_services'));
+    assert.equal(missingBoth.ok, true);
+    assert.deepEqual(
+      issueCodes(validateAuditPlanDraft(missingBoth.draft)),
+      ['production.target.required', 'production.expected.required'],
+    );
+    const badState = clone(ok.draft);
+    badState.tasks[0].expected = 'reloading';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badState)), ['production.expected.serviceState']);
+    const badUnit = clone(ok.draft);
+    badUnit.tasks[0].target = 'nginx';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badUnit)), ['production.target.serviceUnit']);
+  }
+
+  // kernel_policy
+  {
+    for (const param of ['kernel.randomize_va_space', 'kernel.kptr_restrict']) {
+      const ok = parseAuditPlanSource(singleCheckSource('kernel_policy', {
+        args: [`target: ${param}`, 'expected: "2"'],
+      }));
+      assert.equal(ok.ok, true);
+      assert.deepEqual(validateAuditPlanDraft(ok.draft), [], param + ' allows "2"');
+    }
+    for (const param of ['net.ipv4.ip_forward', 'fs.protected_symlinks', 'fs.protected_hardlinks']) {
+      const ok = parseAuditPlanSource(singleCheckSource('kernel_policy', {
+        args: [`target: ${param}`, 'expected: "0"'],
+      }));
+      assert.equal(ok.ok, true);
+      assert.deepEqual(validateAuditPlanDraft(ok.draft), [], param + ' allows "0"');
+      const rejectTwo = clone(ok.draft);
+      rejectTwo.tasks[0].expected = '2';
+      assert.deepEqual(
+        issueCodes(validateAuditPlanDraft(rejectTwo)),
+        ['production.expected.kernelValue'],
+        param + ' rejects "2"',
+      );
+    }
+    const badParam = parseAuditPlanSource(singleCheckSource('kernel_policy', {
+      args: ['target: vm.swappiness', 'expected: "1"'],
+    }));
+    assert.equal(badParam.ok, true);
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badParam.draft)), ['production.target.kernelParam']);
+    expectParseFailure(
+      singleCheckSource('kernel_policy', { args: ['target: net.ipv4.ip_forward', 'expected: 0'] }),
+      'task.argStringType',
+      'kernel_policy numeric expected rejected',
+    );
+  }
+
+  // startup_drift
+  {
+    const baseline = parseAuditPlanSource(singleCheckSource('startup_drift'));
+    assert.equal(baseline.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(baseline.draft), [], 'startup_drift without expected establishes baseline');
+    const withDigest = parseAuditPlanSource(singleCheckSource('startup_drift', {
+      args: [`expected: "${validDigest}"`],
+    }));
+    assert.equal(withDigest.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(withDigest.draft), []);
+    assert.deepEqual(parseAuditPlanSource(serializeAuditPlanDraft(withDigest.draft).source).draft, withDigest.draft);
+    const badUpper = clone(withDigest.draft);
+    badUpper.tasks[0].expected = validDigest.toUpperCase();
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badUpper)), ['production.expected.sha256']);
+    const badShort = clone(withDigest.draft);
+    badShort.tasks[0].expected = 'abcd';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badShort)), ['production.expected.sha256']);
+    expectParseFailure(
+      singleCheckSource('startup_drift', { args: ['target: sshd.service'] }),
+      'task.unsupportedArg',
+      'startup_drift rejects target',
+    );
+  }
+
+  // ssh_authorization_drift
+  {
+    const baseline = parseAuditPlanSource(singleCheckSource('ssh_authorization_drift', {
+      args: ['target: /home/ubuntu/.ssh/authorized_keys'],
+    }));
+    assert.equal(baseline.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(baseline.draft), []);
+    const withDigest = clone(baseline.draft);
+    withDigest.tasks[0].expected = validDigest;
+    withDigest.tasks[0].expectedPresent = true;
+    assert.deepEqual(validateAuditPlanDraft(withDigest), []);
+    const badPath = clone(baseline.draft);
+    badPath.tasks[0].target = '/home/ubuntu/.ssh/id_rsa';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badPath)), ['production.target.authorizedKeys']);
+    const badDigest = clone(withDigest);
+    badDigest.tasks[0].expected = 'Z'.repeat(64);
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(badDigest)), ['production.expected.sha256']);
+  }
+
+  // log_anomalies
+  {
+    const ok = parseAuditPlanSource(singleCheckSource('log_anomalies', {
+      args: ['target: nginx.service', 'limit: 120'],
+    }));
+    assert.equal(ok.ok, true);
+    assert.deepEqual(validateAuditPlanDraft(ok.draft), []);
+    assert.deepEqual(parseAuditPlanSource(serializeAuditPlanDraft(ok.draft).source).draft, ok.draft);
+    for (const sshUnit of ['ssh.service', 'sshd.service', 'sshd@127.0.0.1.service']) {
+      const bad = clone(ok.draft);
+      bad.tasks[0].target = sshUnit;
+      assert.deepEqual(
+        issueCodes(validateAuditPlanDraft(bad)),
+        ['production.target.nonSshService'],
+        sshUnit + ' rejected',
+      );
+    }
+    const limitZero = clone(ok.draft);
+    limitZero.tasks[0].limit = '0';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(limitZero)), ['production.limit.range']);
+    const limitHigh = clone(ok.draft);
+    limitHigh.tasks[0].limit = '1441';
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(limitHigh)), ['production.limit.range']);
+    const limitMax = clone(ok.draft);
+    limitMax.tasks[0].limit = '1440';
+    assert.deepEqual(validateAuditPlanDraft(limitMax), []);
+  }
+
+  // 双语渲染：授权提示、基线参照说明、非枚举值保留。
+  const { I18nProvider, AuditPlanEditor } = await loadEditorBundle();
+  const prodSource = [
+    'plays:',
+    '  - name: 生产检查',
+    '    hosts: all',
+    '    gather_facts: false',
+    '    tasks:',
+    '      - name: 证书',
+    '        type: audit_check',
+    '        args: {check: certificate_expiry}',
+    '        audit: {id: cert_item, enabled: false}',
+    '      - name: 启动漂移',
+    '        type: audit_check',
+    '        args: {check: startup_drift}',
+    '        audit: {id: startup_item}',
+    '      - name: 内核基线',
+    '        type: audit_check',
+    '        args: {check: kernel_policy, target: vm.swappiness, expected: "2"}',
+    '        audit: {id: kernel_item}',
+  ].join('\n');
+  const prodZh = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: prodSource, onChange: () => {} }),
+    'zh',
+  );
+  assert.ok(prodZh.includes('启用此检查即授权读取所指定的只读元数据；未配置目标时不应采集。'));
+  assert.ok(prodZh.includes('未填写时仅建立参照且不评分'));
+  assert.ok(prodZh.includes('value="vm.swappiness"'), 'unknown enum target is preserved in select');
+  assert.ok(prodZh.includes('target 必须是受支持的内核参数枚举值。'));
+
+  const prodEn = renderWithLanguage(
+    I18nProvider,
+    React.createElement(AuditPlanEditor, { source: prodSource, onChange: () => {} }),
+    'en',
+  );
+  assert.ok(prodEn.includes('Enabling this check authorizes reading the specified read-only metadata; unconfigured checks should not collect.'));
+  assert.ok(prodEn.includes('only establishes a baseline and does not score'));
+  assert.ok(prodEn.includes('value="vm.swappiness"'));
+  assert.ok(prodEn.includes('target must be one of the supported kernel parameters.'));
 }
 
 function templateSourceForRender() {

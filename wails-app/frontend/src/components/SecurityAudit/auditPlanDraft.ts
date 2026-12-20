@@ -1,5 +1,196 @@
 import * as yaml from 'js-yaml';
 
+// 生产方案八项按需检查（§7.3）的契约常量、类型与纯校验工具。
+// 内联在 auditPlanDraft.ts 以同时兼容 tsconfig moduleResolution: "Node"
+// 与 Node 26 原生 ESM 类型剥离直接导入。
+export const PRODUCTION_CHECK_IDS = [
+  'certificate_expiry',
+  'container_policy',
+  'critical_services',
+  'backup_freshness',
+  'kernel_policy',
+  'startup_drift',
+  'log_anomalies',
+  'ssh_authorization_drift',
+] as const;
+
+export type ProductionCheckId = typeof PRODUCTION_CHECK_IDS[number];
+
+export const KERNEL_POLICY_TARGETS = [
+  'kernel.randomize_va_space',
+  'kernel.kptr_restrict',
+  'net.ipv4.ip_forward',
+  'fs.protected_symlinks',
+  'fs.protected_hardlinks',
+] as const;
+
+export type KernelPolicyTarget = typeof KERNEL_POLICY_TARGETS[number];
+
+export const KERNEL_POLICY_ALLOWED_EXPECTED: Record<KernelPolicyTarget, readonly string[]> = {
+  'kernel.randomize_va_space': ['0', '1', '2'],
+  'kernel.kptr_restrict': ['0', '1', '2'],
+  'net.ipv4.ip_forward': ['0', '1'],
+  'fs.protected_symlinks': ['0', '1'],
+  'fs.protected_hardlinks': ['0', '1'],
+};
+
+export const CRITICAL_SERVICE_EXPECTED_VALUES = ['active', 'inactive'] as const;
+
+export interface ProductionCheckContract {
+  id: ProductionCheckId;
+  hasTarget: boolean;
+  targetRequiredWhenEnabled: boolean;
+  hasExpected: boolean;
+  expectedRequiredWhenEnabled: boolean;
+  limit?: {
+    min: number;
+    max: number;
+    defaultValue: number;
+    unitKey: 'days' | 'hours' | 'minutes';
+  };
+}
+
+export const PRODUCTION_CHECK_CONTRACTS: Record<ProductionCheckId, ProductionCheckContract> = {
+  certificate_expiry: {
+    id: 'certificate_expiry',
+    hasTarget: true,
+    targetRequiredWhenEnabled: true,
+    hasExpected: false,
+    expectedRequiredWhenEnabled: false,
+    limit: { min: 1, max: 3650, defaultValue: 30, unitKey: 'days' },
+  },
+  container_policy: {
+    id: 'container_policy',
+    hasTarget: true,
+    targetRequiredWhenEnabled: true,
+    hasExpected: false,
+    expectedRequiredWhenEnabled: false,
+  },
+  critical_services: {
+    id: 'critical_services',
+    hasTarget: true,
+    targetRequiredWhenEnabled: true,
+    hasExpected: true,
+    expectedRequiredWhenEnabled: true,
+  },
+  backup_freshness: {
+    id: 'backup_freshness',
+    hasTarget: true,
+    targetRequiredWhenEnabled: true,
+    hasExpected: false,
+    expectedRequiredWhenEnabled: false,
+    limit: { min: 1, max: 87600, defaultValue: 24, unitKey: 'hours' },
+  },
+  kernel_policy: {
+    id: 'kernel_policy',
+    hasTarget: true,
+    targetRequiredWhenEnabled: true,
+    hasExpected: true,
+    expectedRequiredWhenEnabled: true,
+  },
+  startup_drift: {
+    id: 'startup_drift',
+    hasTarget: false,
+    targetRequiredWhenEnabled: false,
+    hasExpected: true,
+    expectedRequiredWhenEnabled: false,
+  },
+  log_anomalies: {
+    id: 'log_anomalies',
+    hasTarget: true,
+    targetRequiredWhenEnabled: true,
+    hasExpected: false,
+    expectedRequiredWhenEnabled: false,
+    limit: { min: 1, max: 1440, defaultValue: 60, unitKey: 'minutes' },
+  },
+  ssh_authorization_drift: {
+    id: 'ssh_authorization_drift',
+    hasTarget: true,
+    targetRequiredWhenEnabled: true,
+    hasExpected: true,
+    expectedRequiredWhenEnabled: false,
+  },
+};
+
+const PRODUCTION_CHECK_ID_SET = new Set<string>(PRODUCTION_CHECK_IDS);
+const KERNEL_POLICY_TARGET_SET = new Set<string>(KERNEL_POLICY_TARGETS);
+const CRITICAL_SERVICE_EXPECTED_SET = new Set<string>(CRITICAL_SERVICE_EXPECTED_VALUES);
+
+export const MAX_PRODUCTION_ARG_RUNES = 512;
+const SHA256_LOWER_HEX_PATTERN = /^[0-9a-f]{64}$/;
+const CONTAINER_TARGET_PATTERN = /^(?:docker|podman):[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const SERVICE_UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._:-]{0,247}\.service$/;
+const SSH_SERVICE_UNIT_PATTERN = /^sshd?(?:@.*)?\.service$/i;
+
+export function isProductionCheckId(value: string): value is ProductionCheckId {
+  return PRODUCTION_CHECK_ID_SET.has(value);
+}
+
+function isKernelPolicyTarget(value: string): value is KernelPolicyTarget {
+  return KERNEL_POLICY_TARGET_SET.has(value);
+}
+
+export function allowedKernelExpectedValues(target: string): readonly string[] {
+  if (isKernelPolicyTarget(target)) {
+    return KERNEL_POLICY_ALLOWED_EXPECTED[target];
+  }
+  return ['0', '1', '2'];
+}
+
+function productionAllowedArgs(id: ProductionCheckId): Set<string> {
+  const contract = PRODUCTION_CHECK_CONTRACTS[id];
+  const fields = new Set<string>(['check']);
+  if (contract.hasTarget) fields.add('target');
+  if (contract.hasExpected) fields.add('expected');
+  if (contract.limit) fields.add('limit');
+  return fields;
+}
+
+function hasParentTraversal(path: string): boolean {
+  return path.split('/').some((segment) => segment === '..');
+}
+
+function hasWhitespaceOrControl(value: string): boolean {
+  return /[\s\u0000-\u001f\u007f-\u009f]/.test(value);
+}
+
+function isValidAbsolutePath(value: string): boolean {
+  return (
+    value.startsWith('/')
+    && value.length > 1
+    && !hasWhitespaceOrControl(value)
+    && !hasParentTraversal(value)
+  );
+}
+
+function isValidCertificatePemPath(value: string): boolean {
+  return isValidAbsolutePath(value) && value.toLowerCase().endsWith('.pem');
+}
+
+function isValidAuthorizedKeysPath(value: string): boolean {
+  return isValidAbsolutePath(value) && value.endsWith('/authorized_keys');
+}
+
+function isValidContainerTarget(value: string): boolean {
+  return CONTAINER_TARGET_PATTERN.test(value);
+}
+
+function isValidServiceUnit(value: string): boolean {
+  return SERVICE_UNIT_PATTERN.test(value);
+}
+
+function isSshServiceUnit(value: string): boolean {
+  return SSH_SERVICE_UNIT_PATTERN.test(value);
+}
+
+function isValidCriticalServiceExpected(value: string): boolean {
+  return CRITICAL_SERVICE_EXPECTED_SET.has(value);
+}
+
+function isValidSha256LowerHex(value: string): boolean {
+  return SHA256_LOWER_HEX_PATTERN.test(value);
+}
+
 export type AuditSeverity = 'high' | 'medium' | 'low';
 
 export interface AuditPlanIssue {
@@ -34,12 +225,13 @@ export const BUILTIN_CHECK_IDS = [
   'audit_logging',
   'filesystem_health',
   'reboot_required',
+  ...PRODUCTION_CHECK_IDS,
 ] as const;
 
 export type BuiltinCheckId = typeof BUILTIN_CHECK_IDS[number];
 export type SimpleBuiltinCheckId = Exclude<
   BuiltinCheckId,
-  'system_health' | 'ssh_bruteforce' | 'exposed_ports' | 'persistence_check'
+  'system_health' | 'ssh_bruteforce' | 'exposed_ports' | 'persistence_check' | ProductionCheckId
 >;
 
 export interface SystemHealthTaskDraft extends AuditTaskCommon {
@@ -68,6 +260,15 @@ export interface PersistenceCheckTaskDraft extends AuditTaskCommon {
   highCpuPercent: string;
 }
 
+export interface ProductionTaskDraft extends AuditTaskCommon {
+  kind: ProductionCheckId;
+  target: string;
+  targetPresent: boolean;
+  expected: string;
+  expectedPresent: boolean;
+  limit: string;
+}
+
 export interface SimpleBuiltinTaskDraft extends AuditTaskCommon {
   kind: SimpleBuiltinCheckId;
 }
@@ -77,6 +278,7 @@ export type BuiltinTaskDraft =
   | SshBruteforceTaskDraft
   | ExposedPortsTaskDraft
   | PersistenceCheckTaskDraft
+  | ProductionTaskDraft
   | SimpleBuiltinTaskDraft;
 
 export interface ServiceStatusTaskDraft extends AuditTaskCommon {
@@ -198,6 +400,14 @@ const BUILTIN_ARGS_FIELDS: Record<BuiltinCheckId, Set<string>> = {
   audit_logging: SIMPLE_BUILTIN_ARGS_FIELDS,
   filesystem_health: SIMPLE_BUILTIN_ARGS_FIELDS,
   reboot_required: SIMPLE_BUILTIN_ARGS_FIELDS,
+  certificate_expiry: productionAllowedArgs('certificate_expiry'),
+  container_policy: productionAllowedArgs('container_policy'),
+  critical_services: productionAllowedArgs('critical_services'),
+  backup_freshness: productionAllowedArgs('backup_freshness'),
+  kernel_policy: productionAllowedArgs('kernel_policy'),
+  startup_drift: productionAllowedArgs('startup_drift'),
+  log_anomalies: productionAllowedArgs('log_anomalies'),
+  ssh_authorization_drift: productionAllowedArgs('ssh_authorization_drift'),
 };
 const SERVICE_ARGS_FIELDS = new Set(['unit']);
 const BUILTIN_AUDIT_FIELDS = new Set(['id', 'enabled']);
@@ -470,6 +680,51 @@ function parseTask(raw: unknown, index: number): Outcome<AuditPlanTaskDraft> {
         };
       }
       default: {
+        if (isProductionCheckId(checkId)) {
+          const contract = PRODUCTION_CHECK_CONTRACTS[checkId];
+          let target = '';
+          let targetPresent = false;
+          if (contract.hasTarget && hasKey(args, 'target')) {
+            if (typeof args.target !== 'string') {
+              return failure(`${basePath}.args.target`, 'task.argStringType', { field: 'target' });
+            }
+            const targetTemplate = assertNoTemplate(args.target, `${basePath}.args.target`);
+            if (!targetTemplate.ok) return targetTemplate;
+            target = args.target;
+            targetPresent = true;
+          }
+          let expected = '';
+          let expectedPresent = false;
+          if (contract.hasExpected && hasKey(args, 'expected')) {
+            if (typeof args.expected !== 'string') {
+              return failure(`${basePath}.args.expected`, 'task.argStringType', { field: 'expected' });
+            }
+            const expectedTemplate = assertNoTemplate(args.expected, `${basePath}.args.expected`);
+            if (!expectedTemplate.ok) return expectedTemplate;
+            expected = args.expected;
+            expectedPresent = true;
+          }
+          let limit = '';
+          if (contract.limit && hasKey(args, 'limit')) {
+            const parsed = parseThresholdScalar(args.limit, `${basePath}.args.limit`, 'limit');
+            if (!parsed.ok) return parsed;
+            limit = parsed.value;
+          }
+          const auditCheck = checkBuiltinAuditFields(audit, basePath);
+          if (!auditCheck.ok) return auditCheck;
+          return {
+            ok: true,
+            value: {
+              ...common,
+              kind: checkId,
+              target,
+              targetPresent,
+              expected,
+              expectedPresent,
+              limit,
+            },
+          };
+        }
         const auditCheck = checkBuiltinAuditFields(audit, basePath);
         if (!auditCheck.ok) return auditCheck;
         return {
@@ -867,6 +1122,157 @@ function validateAllowedPorts(issues: AuditPlanIssue[], text: string, path: stri
   }
 }
 
+function validateProductionTarget(
+  issues: AuditPlanIssue[],
+  task: ProductionTaskDraft,
+  path: string,
+): void {
+  const value = task.target;
+  if (value === '') {
+    if (task.enabled && PRODUCTION_CHECK_CONTRACTS[task.kind].targetRequiredWhenEnabled) {
+      issues.push({ path, code: 'production.target.required' });
+    }
+    return;
+  }
+  if (value.trim() === '') {
+    issues.push({ path, code: 'production.target.blank' });
+    return;
+  }
+  if (runeLength(value) > MAX_PRODUCTION_ARG_RUNES) {
+    issues.push({ path, code: 'text.tooLong', params: { max: MAX_PRODUCTION_ARG_RUNES } });
+    return;
+  }
+  if (hasControlCharacter(value)) {
+    issues.push({ path, code: 'text.control' });
+    return;
+  }
+  if (containsTemplate(value)) {
+    issues.push({ path, code: 'text.template' });
+    return;
+  }
+  switch (task.kind) {
+    case 'certificate_expiry':
+      if (!isValidCertificatePemPath(value)) {
+        issues.push({ path, code: 'production.target.pemPath' });
+      }
+      break;
+    case 'backup_freshness':
+      if (!isValidAbsolutePath(value)) {
+        issues.push({ path, code: 'production.target.absDir' });
+      }
+      break;
+    case 'container_policy':
+      if (!isValidContainerTarget(value)) {
+        issues.push({ path, code: 'production.target.container' });
+      }
+      break;
+    case 'critical_services':
+      if (!isValidServiceUnit(value)) {
+        issues.push({ path, code: 'production.target.serviceUnit' });
+      }
+      break;
+    case 'kernel_policy':
+      if (!isKernelPolicyTarget(value)) {
+        issues.push({ path, code: 'production.target.kernelParam' });
+      }
+      break;
+    case 'ssh_authorization_drift':
+      if (!isValidAuthorizedKeysPath(value)) {
+        issues.push({ path, code: 'production.target.authorizedKeys' });
+      }
+      break;
+    case 'log_anomalies':
+      if (!isValidServiceUnit(value)) {
+        issues.push({ path, code: 'production.target.serviceUnit' });
+      } else if (isSshServiceUnit(value)) {
+        issues.push({ path, code: 'production.target.nonSshService' });
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+function validateProductionExpected(
+  issues: AuditPlanIssue[],
+  task: ProductionTaskDraft,
+  path: string,
+): void {
+  const contract = PRODUCTION_CHECK_CONTRACTS[task.kind];
+  const value = task.expected;
+  if (value === '') {
+    if (task.enabled && contract.expectedRequiredWhenEnabled) {
+      issues.push({ path, code: 'production.expected.required' });
+    }
+    return;
+  }
+  if (value.trim() === '') {
+    issues.push({ path, code: 'production.expected.blank' });
+    return;
+  }
+  if (runeLength(value) > MAX_PRODUCTION_ARG_RUNES) {
+    issues.push({ path, code: 'text.tooLong', params: { max: MAX_PRODUCTION_ARG_RUNES } });
+    return;
+  }
+  if (hasControlCharacter(value)) {
+    issues.push({ path, code: 'text.control' });
+    return;
+  }
+  if (containsTemplate(value)) {
+    issues.push({ path, code: 'text.template' });
+    return;
+  }
+  switch (task.kind) {
+    case 'critical_services':
+      if (!isValidCriticalServiceExpected(value)) {
+        issues.push({ path, code: 'production.expected.serviceState' });
+      }
+      break;
+    case 'kernel_policy': {
+      const allowed = allowedKernelExpectedValues(task.target);
+      if (!allowed.includes(value)) {
+        issues.push({
+          path,
+          code: 'production.expected.kernelValue',
+          params: { allowed: allowed.join(', ') },
+        });
+      }
+      break;
+    }
+    case 'startup_drift':
+    case 'ssh_authorization_drift':
+      if (!isValidSha256LowerHex(value)) {
+        issues.push({ path, code: 'production.expected.sha256' });
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+function validateProductionTask(issues: AuditPlanIssue[], task: ProductionTaskDraft, basePath: string): void {
+  const contract = PRODUCTION_CHECK_CONTRACTS[task.kind];
+  if (contract.hasTarget) {
+    validateProductionTarget(issues, task, `${basePath}.args.target`);
+  }
+  if (contract.hasExpected) {
+    validateProductionExpected(issues, task, `${basePath}.args.expected`);
+  }
+  if (contract.limit) {
+    const path = `${basePath}.args.limit`;
+    const parsed = parsePercentField(task.limit);
+    if (parsed.kind === 'invalid') {
+      issues.push({ path, code: 'check.integer', params: { field: 'limit' } });
+    } else if (parsed.kind === 'value' && (parsed.value < contract.limit.min || parsed.value > contract.limit.max)) {
+      issues.push({
+        path,
+        code: 'production.limit.range',
+        params: { min: contract.limit.min, max: contract.limit.max },
+      });
+    }
+  }
+}
+
 function validateBuiltinTask(issues: AuditPlanIssue[], task: BuiltinTaskDraft, basePath: string): void {
   if (task.kind === 'system_health') {
     const values: Record<string, number | undefined> = {};
@@ -943,6 +1349,11 @@ function validateBuiltinTask(issues: AuditPlanIssue[], task: BuiltinTaskDraft, b
     } else if (parsed.kind === 'value' && (parsed.value < 1 || parsed.value > 100)) {
       issues.push({ path, code: 'persistence.percent.range', params: { field: field.yaml } });
     }
+    return;
+  }
+
+  if (isProductionCheckId(task.kind)) {
+    validateProductionTask(issues, task as ProductionTaskDraft, basePath);
   }
 }
 
@@ -1082,6 +1493,26 @@ function serializeBuiltinArgs(task: BuiltinTaskDraft, basePath: string, issues: 
       args[field.yaml] = parsed.value;
     } else if (parsed.kind === 'invalid') {
       issues.push({ path: `${basePath}.args.${field.yaml}`, code: 'check.integer', params: { field: field.yaml } });
+    }
+    return args;
+  }
+
+  if (isProductionCheckId(task.kind)) {
+    const prod = task as ProductionTaskDraft;
+    const contract = PRODUCTION_CHECK_CONTRACTS[prod.kind];
+    if (contract.hasTarget && (prod.targetPresent || prod.target !== '')) {
+      args.target = prod.target;
+    }
+    if (contract.hasExpected && (prod.expectedPresent || prod.expected !== '')) {
+      args.expected = prod.expected;
+    }
+    if (contract.limit) {
+      const parsed = parsePercentField(prod.limit);
+      if (parsed.kind === 'value') {
+        args.limit = parsed.value;
+      } else if (parsed.kind === 'invalid') {
+        issues.push({ path: `${basePath}.args.limit`, code: 'check.integer', params: { field: 'limit' } });
+      }
     }
   }
   return args;
@@ -1234,6 +1665,19 @@ export function createBuiltinCheckTask(
         highCpuPercent: '85',
       };
     default:
+      if (isProductionCheckId(checkId)) {
+        return {
+          ...common(checkId, checkId),
+          enabled: false,
+          enabledPresent: true,
+          kind: checkId,
+          target: '',
+          targetPresent: false,
+          expected: '',
+          expectedPresent: false,
+          limit: '',
+        };
+      }
       return {
         ...common(checkId, checkId),
         kind: checkId,
