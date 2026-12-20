@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Download } from 'lucide-react';
+import { ReleaseNotes } from '@/components/release-notes';
 import { download } from '@/lib/download-content';
 import { i18n, resolveLang } from '@/lib/i18n';
 import { alternates, copy, openGraph, site, twitter } from '@/lib/seo';
@@ -65,6 +66,8 @@ export default async function Page({ params }: PageProps<'/[lang]/download'>) {
           </section>
         ))}
       </div>
+
+      <ReleaseNotes lang={lang} />
 
       <section className="mt-12 rounded-2xl border bg-fd-card p-5">
         <h2 className="mb-2 text-lg font-medium">{c.cliTitle}</h2>

@@ -10,6 +10,28 @@ export type DownloadPlatform = {
   note?: string;
 };
 
+export type FallbackRelease = {
+  tagName: string;
+  publishedAt: string;
+  url: string;
+  lines: string[];
+};
+
+export type ReleaseNotesContent = {
+  title: string;
+  subtitle: string;
+  loadingLabel: string;
+  latestBadge: string;
+  fallbackBadge: string;
+  fallbackNotice: string;
+  publishedPrefix: string;
+  viewRelease: string;
+  viewAllReleases: string;
+  retry: string;
+  emptyBody: string;
+  fallback: FallbackRelease;
+};
+
 export type DownloadContent = {
   title: string;
   description: string;
@@ -21,6 +43,7 @@ export type DownloadContent = {
   buildTitle: string;
   buildDescription: string;
   buildSteps: string[];
+  releaseNotes: ReleaseNotesContent;
 };
 
 const content: Record<Lang, DownloadContent> = {
@@ -72,6 +95,31 @@ const content: Record<Lang, DownloadContent> = {
       'wails build',
       '产物位于 wails-app/build/bin/（macOS 为 FleetKite.app）。',
     ],
+    releaseNotes: {
+      title: '版本发布说明',
+      subtitle: '仅展示已正式发布的最新版本；数据优先实时获取自 GitHub Releases。',
+      loadingLabel: '正在获取最新发布说明…',
+      latestBadge: '最新发布',
+      fallbackBadge: '已记录摘要',
+      fallbackNotice:
+        '暂时无法从 GitHub 获取最新版本，当前仅展示已记录的 v0.1.0 发布摘要，可能并非最新版本。',
+      publishedPrefix: '发布于',
+      viewRelease: '查看该版本详情',
+      viewAllReleases: '查看全部发布',
+      retry: '重试',
+      emptyBody: '该版本未填写正文说明，请前往 GitHub Releases 查看详情。',
+      fallback: {
+        tagName: 'v0.1.0',
+        publishedAt: '2026-12-02T14:59:54Z',
+        url: 'https://github.com/ipadroid/fleetkite/releases/tag/v0.1.0',
+        lines: [
+          'FleetKite 的首个公开版本。它将 SSH 终端、SFTP 文件管理和无 Agent 的 Linux 批量运维整合到同一个桌面工作台，并提供独立 CLI。',
+          '- 桌面版支持多机巡检、可视化剧本编排、变更预检与执行审计。',
+          '- 桌面下载支持 macOS（Apple 芯片和 Intel）、Windows amd64 和 Linux amd64。CLI 支持 macOS 和 Linux 的 amd64／arm64，以及 Windows amd64。',
+          '- 资产列表提供 SHA-256 校验文件。',
+        ],
+      },
+    },
   },
   en: {
     title: 'Download FleetKite',
@@ -121,6 +169,31 @@ const content: Record<Lang, DownloadContent> = {
       'wails build',
       'The build lands in wails-app/build/bin/ (FleetKite.app on macOS).',
     ],
+    releaseNotes: {
+      title: 'Release notes',
+      subtitle: 'Only official releases are shown, loaded live from GitHub Releases when available.',
+      loadingLabel: 'Loading the latest release notes…',
+      latestBadge: 'Latest release',
+      fallbackBadge: 'Archived summary',
+      fallbackNotice:
+        'Unable to reach GitHub for the latest release right now. Showing the recorded summary for v0.1.0, which may not be the latest version.',
+      publishedPrefix: 'Published',
+      viewRelease: 'View release on GitHub',
+      viewAllReleases: 'View all releases',
+      retry: 'Retry',
+      emptyBody: 'No release notes body was provided. View the full details on GitHub Releases.',
+      fallback: {
+        tagName: 'v0.1.0',
+        publishedAt: '2026-12-02T14:59:54Z',
+        url: 'https://github.com/ipadroid/fleetkite/releases/tag/v0.1.0',
+        lines: [
+          "FleetKite's first public release brings together an SSH terminal, SFTP file management, and agentless Linux automation in a desktop workbench and a standalone CLI.",
+          '- Desktop builds are available for macOS (Apple silicon and Intel), Windows amd64, and Linux amd64.',
+          '- CLI builds cover macOS and Linux (amd64/arm64) as well as Windows amd64.',
+          '- SHA-256 checksums are included with the release assets.',
+        ],
+      },
+    },
   },
 };
 
