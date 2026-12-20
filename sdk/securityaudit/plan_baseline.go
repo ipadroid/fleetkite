@@ -9,6 +9,18 @@ import (
 	"github.com/ipadroid/fleetkite/internal/auditplan"
 )
 
+// PlanReadScript selects the fixed collector for one validated, enabled task.
+func PlanReadScript(o auditplan.BuiltinOptions) string {
+	if !auditplan.IsProductionCheck(o.Check) {
+		return PlanScript(o.Check)
+	}
+	p := o.Production
+	if s := productionBusinessScript(o.Check, p.Target, p.Expected, p.Limit); s != "" {
+		return s
+	}
+	return productionSystemScript(o.Check, p.Target, p.Limit)
+}
+
 // PlanScript accepts only catalogue IDs. Each read has its own output and
 // trailer, so an untrusted line can never create a second finding.
 func PlanScript(id string) string {
@@ -50,6 +62,12 @@ fi
 func PlanFinding(o auditplan.BuiltinOptions, raw string) Finding {
 	var f Finding
 	switch {
+	case auditplan.IsProductionCheck(o.Check):
+		p := o.Production
+		f = productionBusinessFinding(o.Check, raw, p.Expected, p.Limit)
+		if f.ID == "" {
+			f = productionSystemFinding(o.Check, raw, p.Expected, p.Limit)
+		}
 	case isValidBuiltinCheckID(o.Check) && o.Check != FindingSystemHealth:
 		p := DefaultAuditPolicy()
 		p.AllowedPorts = o.AllowedPorts
@@ -210,7 +228,7 @@ func FinalizePlanFindings(h *HostReport, findings []Finding) {
 		f.Dimension = "security"
 		group := &security
 		switch f.CheckID {
-		case FindingSystemHealth, "filesystem_health", "time_sync", "reboot_required":
+		case FindingSystemHealth, "filesystem_health", "time_sync", "reboot_required", "critical_services", "backup_freshness", "log_anomalies":
 			f.Dimension = "health"
 			group = &health
 		}

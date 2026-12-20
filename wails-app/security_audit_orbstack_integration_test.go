@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,71 @@ func TestOrbStackSecurityAuditReadOnly(t *testing.T) {
 			}
 		}
 	}
+	// Select only fixed system metadata on the two test VMs. No user key
+	// file, container engine, application data or backup directory is read.
+	production, err := app.SaveAuditPlan(sdk.AuditPlanDocument{}, `plays:
+- name: Production scope integration
+  hosts: all
+  gather_facts: false
+  tasks:
+  - name: Journal service
+    type: audit_check
+    args: {check: critical_services, target: systemd-journald.service, expected: active}
+    audit: {id: service, enabled: true}
+  - name: Kernel
+    type: audit_check
+    args: {check: kernel_policy, target: kernel.randomize_va_space, expected: "2"}
+    audit: {id: kernel, enabled: true}
+  - name: Startup reference
+    type: audit_check
+    args: {check: startup_drift}
+    audit: {id: startup, enabled: true}
+  - name: Journal errors
+    type: audit_check
+    args: {check: log_anomalies, target: systemd-journald.service, limit: 15}
+    audit: {id: errors, enabled: true}
+  - name: Disabled
+    type: audit_check
+    args: {check: backup_freshness}
+    audit: {id: disabled, enabled: false}
+`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []int64{nobleID, rockyID} {
+		report, err := app.RunAuditPlanTrial(*production, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := report.Hosts[0]
+		if len(h.Findings) != 5 || h.ApplicableChecks != 4 || !h.ScoreUnavailable {
+			t.Fatal("unexpected production coverage", h.ApplicableChecks)
+		}
+		for _, f := range h.Findings {
+			t.Log("production", h.Name, f.CheckID, f.Status, f.Severity)
+			switch f.ID {
+			case "service", "kernel":
+				if f.Status != securityaudit.CheckChecked {
+					t.Error(f.ID, f.Summary)
+				}
+			case "startup":
+				if f.Status != securityaudit.CheckIncomplete || !strings.Contains(f.Evidence, "SHA256") {
+					t.Error("missing baseline", f.Summary)
+				}
+			case "disabled":
+				if f.Status != securityaudit.CheckDisabled {
+					t.Error("unexpected backup read")
+				}
+			case "errors":
+				if f.Status != securityaudit.CheckIncomplete && f.Status != securityaudit.CheckChecked {
+					t.Error("unexpected log result")
+				}
+			default:
+				t.Fatal("unknown production finding")
+			}
+		}
+	}
+
 	closedLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

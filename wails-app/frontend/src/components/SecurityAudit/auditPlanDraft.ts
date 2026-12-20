@@ -119,8 +119,8 @@ const CRITICAL_SERVICE_EXPECTED_SET = new Set<string>(CRITICAL_SERVICE_EXPECTED_
 export const MAX_PRODUCTION_ARG_RUNES = 512;
 const SHA256_LOWER_HEX_PATTERN = /^[0-9a-f]{64}$/;
 const CONTAINER_TARGET_PATTERN = /^(?:docker|podman):[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
-const SERVICE_UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._:-]{0,247}\.service$/;
-const SSH_SERVICE_UNIT_PATTERN = /^sshd?(?:@.*)?\.service$/i;
+const SERVICE_UNIT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9@._:-]{0,246}\.service$/;
+const SSH_SERVICE_UNIT_PATTERN = /^(?:sshd?|openssh-server)(?:@.*)?\.service$/i;
 
 export function isProductionCheckId(value: string): value is ProductionCheckId {
   return PRODUCTION_CHECK_ID_SET.has(value);
@@ -146,25 +146,15 @@ function productionAllowedArgs(id: ProductionCheckId): Set<string> {
   return fields;
 }
 
-function hasParentTraversal(path: string): boolean {
-  return path.split('/').some((segment) => segment === '..');
-}
-
-function hasWhitespaceOrControl(value: string): boolean {
-  return /[\s\u0000-\u001f\u007f-\u009f]/.test(value);
-}
-
 function isValidAbsolutePath(value: string): boolean {
-  return (
-    value.startsWith('/')
-    && value.length > 1
-    && !hasWhitespaceOrControl(value)
-    && !hasParentTraversal(value)
-  );
+  return value.startsWith('/') && value.trim() === value
+    && !/^\/(proc|sys|dev)(\/|$)/.test(value)
+    && !hasControlCharacter(value)
+    && value.slice(1).split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..');
 }
 
 function isValidCertificatePemPath(value: string): boolean {
-  return isValidAbsolutePath(value) && value.toLowerCase().endsWith('.pem');
+  return isValidAbsolutePath(value) && /\.(pem|crt)$/i.test(value);
 }
 
 function isValidAuthorizedKeysPath(value: string): boolean {
@@ -176,7 +166,7 @@ function isValidContainerTarget(value: string): boolean {
 }
 
 function isValidServiceUnit(value: string): boolean {
-  return SERVICE_UNIT_PATTERN.test(value);
+  return SERVICE_UNIT_PATTERN.test(value) && !value.includes('..') && !value.endsWith('@.service');
 }
 
 function isSshServiceUnit(value: string): boolean {
@@ -1129,7 +1119,7 @@ function validateProductionTarget(
 ): void {
   const value = task.target;
   if (value === '') {
-    if (task.enabled && PRODUCTION_CHECK_CONTRACTS[task.kind].targetRequiredWhenEnabled) {
+    if (task.targetPresent || (task.enabled && PRODUCTION_CHECK_CONTRACTS[task.kind].targetRequiredWhenEnabled)) {
       issues.push({ path, code: 'production.target.required' });
     }
     return;
@@ -1201,7 +1191,7 @@ function validateProductionExpected(
   const contract = PRODUCTION_CHECK_CONTRACTS[task.kind];
   const value = task.expected;
   if (value === '') {
-    if (task.enabled && contract.expectedRequiredWhenEnabled) {
+    if (task.expectedPresent || (task.enabled && contract.expectedRequiredWhenEnabled)) {
       issues.push({ path, code: 'production.expected.required' });
     }
     return;
@@ -1386,6 +1376,7 @@ export function validateAuditPlanDraft(draft: AuditPlanDraft): AuditPlanIssue[] 
     issues.push({ path: 'tasks', code: 'tasks.tooMany', params: { max: MAX_AUDIT_PLAN_TASKS } });
   }
 
+  const enabledTargets = new Set<string>();
   const idCounts = new Map<string, number>();
   for (const task of draft.tasks) {
     if (task.auditId.trim() !== '') idCounts.set(task.auditId, (idCounts.get(task.auditId) ?? 0) + 1);
@@ -1405,6 +1396,14 @@ export function validateAuditPlanDraft(draft: AuditPlanDraft): AuditPlanIssue[] 
       issues.push({ path: `${basePath}.audit.id`, code: 'audit.id.duplicate', params: { id: task.auditId } });
     }
 
+    if (isProductionCheckId(task.kind)) {
+      if (!task.enabledPresent) issues.push({ path: `${basePath}.audit.enabled`, code: 'production.explicit' });
+      const scope = JSON.stringify([task.kind, (task as ProductionTaskDraft).target]);
+      if (task.enabled && enabledTargets.has(scope)) {
+        issues.push({ path: `${basePath}.args.target`, code: 'production.duplicate' });
+      }
+      if (task.enabled) enabledTargets.add(scope);
+    }
     if (typeof task.enabled !== 'boolean') {
       issues.push({ path: `${basePath}.audit.enabled`, code: 'task.enabledType' });
     }

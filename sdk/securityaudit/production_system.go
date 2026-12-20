@@ -2,11 +2,11 @@ package securityaudit
 
 import (
 	"fmt"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/ipadroid/fleetkite/internal/auditplan"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
@@ -16,7 +16,7 @@ const (
 	prodCheckSSHAuthDrift   = "ssh_authorization_drift"
 	prodCheckLogAnomalies   = "log_anomalies"
 	defaultLogWindowMinutes = 60
-	maxLogWindowMinutes     = 10080
+	maxLogWindowMinutes     = 1440
 )
 
 var (
@@ -29,10 +29,7 @@ var (
 		"fs.protected_hardlinks":    "/proc/sys/fs/protected_hardlinks",
 	}
 	lowerSHA256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	serviceUnitRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_@.-]{0,119}\.service$`)
 	digitsOnlyRe  = regexp.MustCompile(`^[0-9]{1,12}$`)
-	sshUnitNames  = map[string]struct{}{"ssh.service": {}, "sshd.service": {}, "openssh-server.service": {}}
-	sshUnitPrefix = []string{"ssh@", "sshd@"}
 )
 
 // productionSystemScript 返回生产方案系统与日志类检查的只读 POSIX sh 片段。
@@ -51,12 +48,12 @@ func productionSystemScript(id, target string, limit int) string {
 		}
 		return startupDriftScript
 	case prodCheckSSHAuthDrift:
-		if !isValidAuthorizedKeysPath(target) {
+		if !auditplan.ValidProductionTarget(id, target) {
 			return ""
 		}
 		return buildSSHAuthDriftScript(target)
 	case prodCheckLogAnomalies:
-		if !isValidNonSSHServiceUnit(target) {
+		if !auditplan.ValidProductionTarget(id, target) {
 			return ""
 		}
 		return buildLogAnomaliesScript(target, normalizeLogWindowMinutes(limit))
@@ -203,9 +200,13 @@ elif ! command -v ssh-keygen >/dev/null 2>&1; then
 elif ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
   printf 'AK_STATE=NO_SHA256\n'
 else
+  ak_lines=$(LC_ALL=C awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n+0 }' "$ak_path" 2>/dev/null) || ak_lines=""
   ak_raw=$(LC_ALL=C ssh-keygen -l -E sha256 -f "$ak_path" 2>/dev/null)
   ak_rc=$?
-  if [ "$ak_rc" -ne 0 ]; then
+  ak_parsed=$(printf '%%s\n' "$ak_raw" | LC_ALL=C awk '$2 ~ /^SHA256:[A-Za-z0-9+\/=]+$/ && length($2)==50 { n++ } END { print n+0 }')
+  if [ "$ak_lines" = 0 ] && [ -z "$ak_raw" ]; then
+    printf 'AK_STATE=OK\nAK_COUNT=0\nAK_DIGEST=%%s\n' "$(printf '' | ak_hash)"
+  elif [ "$ak_rc" -ne 0 ] || [ "$ak_parsed" != "$ak_lines" ]; then
     printf 'AK_STATE=PARSE_FAILED\n'
   else
     ak_list=$(printf '%%s\n' "$ak_raw" | LC_ALL=C awk '$2 ~ /^SHA256:[A-Za-z0-9+\/=]+$/ { print $2 }' | LC_ALL=C sort -u)
@@ -236,41 +237,24 @@ func buildLogAnomaliesScript(unit string, minutes int) string {
 	since := fmt.Sprintf("%d minutes ago", minutes)
 	return fmt.Sprintf(`la_unit=%s
 la_since=%s
-if ! command -v journalctl >/dev/null 2>&1; then
-  printf 'LA_STATE=NO_JOURNALCTL\n'
-elif [ ! -d /var/log/journal ] && [ ! -d /run/log/journal ]; then
-  printf 'LA_STATE=NO_JOURNAL\n'
-else
-  la_out=$(LC_ALL=C journalctl -u "$la_unit" -p err --since "$la_since" --no-pager -o short-unix 2>&1)
-  la_rc=$?
-  if [ "$la_rc" -ne 0 ]; then
-    printf 'LA_STATE=QUERY_FAILED\n'
-  else
-    la_res=$(printf '%%s\n' "$la_out" | LC_ALL=C awk '
-      /^(Hint: You are currently not seeing messages|No journal files|Insufficient permissions|Permission denied)/ { blocked=1; next }
-      /^[0-9]+(\.[0-9]+)? / {
-        if ($0 ~ /(^|[[:space:]])(sshd|ssh)(\[[0-9]+\])?:/) next
-        n++
-      }
-      END {
-        if (blocked) print "BLOCKED"
-        else print n + 0
-      }
-    ')
-    if [ "$la_res" = "BLOCKED" ] || [ -z "$la_res" ]; then
-      printf 'LA_STATE=NO_ACCESS\n'
-    else
-      case "$la_res" in
-        ''|*[!0-9]*)
-          printf 'LA_STATE=QUERY_FAILED\n'
-          ;;
-        *)
-          printf 'LA_STATE=OK\nLA_COUNT=%%s\n' "$la_res"
-          ;;
-      esac
-    fi
-  fi
-fi
+# Stream only journal metadata. Require a successful trailer, and treat
+# permission hints or unknown output as incomplete, even on success.
+{
+  LC_ALL=C journalctl -u "$la_unit" -p err --since "$la_since" --no-pager -o json --output-fields=SYSLOG_IDENTIFIER 2>&1 &&
+    printf 'FK_JOURNAL_OK\n'
+} | LC_ALL=C awk '
+  /^FK_JOURNAL_OK$/ { ok=1; next }
+  /^-- No entries --$/ { next }
+  /^\{.*"__CURSOR"[[:space:]]*:.*\}$/ {
+    if ($0 !~ /"SYSLOG_IDENTIFIER"[[:space:]]*:[[:space:]]*"(ssh|sshd|sshd-session)"/) n++
+    next
+  }
+  { invalid=1 }
+  END {
+    if (!ok || invalid) print "LA_STATE=QUERY_FAILED"
+    else printf "LA_STATE=OK\nLA_COUNT=%%d\n", n
+  }
+'
 `, util.ShellEscape(unit), util.ShellEscape(since))
 }
 
@@ -346,7 +330,7 @@ func parseDriftFinding(
 		return f
 	}
 	count, err := strconv.Atoi(countStr)
-	if err != nil || count <= 0 {
+	if err != nil || count < 0 || (count == 0 && (id != prodCheckSSHAuthDrift || digest != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) {
 		f.Summary = failSummary
 		f.Evidence = "集合计数无效，未回显原始输出。"
 		f.Recommendation = "确认主机存在有效记录后重新采集。"
@@ -449,37 +433,6 @@ func parseStrictKV(output string) (map[string]string, bool) {
 
 func isValidKernelPolicyValue(v string) bool {
 	return v == "0" || v == "1" || v == "2"
-}
-
-func isValidAuthorizedKeysPath(p string) bool {
-	if p == "" || !strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") || len(p) > 4096 {
-		return false
-	}
-	for _, r := range p {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	if strings.Contains(p, "/../") || strings.HasSuffix(p, "/..") {
-		return false
-	}
-	return path.Clean(p) == p
-}
-
-func isValidNonSSHServiceUnit(unit string) bool {
-	if !serviceUnitRe.MatchString(unit) || strings.Contains(unit, "..") {
-		return false
-	}
-	lower := strings.ToLower(unit)
-	if _, forbidden := sshUnitNames[lower]; forbidden {
-		return false
-	}
-	for _, prefix := range sshUnitPrefix {
-		if strings.HasPrefix(lower, prefix) {
-			return false
-		}
-	}
-	return true
 }
 
 func normalizeLogWindowMinutes(limit int) int {

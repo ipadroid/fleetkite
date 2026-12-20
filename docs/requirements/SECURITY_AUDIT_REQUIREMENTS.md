@@ -1,7 +1,7 @@
 # FleetKite 一键安全体检与可控加固需求
 
 > 入口文档：[产品总需求](REQUIREMENTS.md) · 联动文档：[定时任务中心与结果通知需求](SCHEDULED_TASKS_REQUIREMENTS.md) · 任务跟踪：[TODO](../../TODO.md)
-> 原有基线规则和传统巡检剧本已交付。开发版已完成[安全体检设计](SECURITY_AUDIT_PLAYBOOK_DESIGN.md)的 SA01 至 SA04。只读方案可按快速八项或标准十六项创建，支持单机试跑和本地发布。手动或定时体检可选择固定版本。历史对比、迁移预览和回退见[第 8 节](SECURITY_AUDIT_PLAYBOOK_DESIGN.md#8-评分对比与实施顺序)。
+> 原有基线规则和传统巡检剧本已交付。开发版已完成[安全体检设计](SECURITY_AUDIT_PLAYBOOK_DESIGN.md)的 SA01 至 SA05。只读方案可按快速八项、标准十六项或生产二十四项（新增八项默认关闭）创建，支持单机试跑和本地发布。手动或定时体检可选择固定版本。历史对比、迁移预览和回退见[第 8 节](SECURITY_AUDIT_PLAYBOOK_DESIGN.md#8-评分对比与实施顺序)。
 
 ## 1. 背景与目标
 

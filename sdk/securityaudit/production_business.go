@@ -2,10 +2,10 @@ package securityaudit
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/ipadroid/fleetkite/internal/auditplan"
 	"github.com/ipadroid/fleetkite/pkg/util"
 )
 
@@ -17,13 +17,6 @@ const (
 
 	defaultCertificateWarnDays = 30
 	defaultBackupMaxAgeHours   = 24
-)
-
-var (
-	// 容器名仅允许常见安全字符，禁止路径分隔符、空白及前置短横线。
-	containerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	// systemd 服务单元须为具体 *.service 名称，禁止通配符、路径与空白。
-	systemdServiceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@:-]{0,120}\.service$`)
 )
 
 // productionBusinessScript 返回生产业务四项只读检查的 POSIX sh 采集片段。
@@ -58,37 +51,6 @@ func productionBusinessFinding(id, output, expected string, limit int) Finding {
 	default:
 		return Finding{}
 	}
-}
-
-func isSafeAbsolutePath(target string) bool {
-	if target == "" || !strings.HasPrefix(target, "/") {
-		return false
-	}
-	return !strings.ContainsAny(target, "\x00\r\n")
-}
-
-func parseContainerTarget(target string) (runtime, name string, ok bool) {
-	rt, n, found := strings.Cut(target, ":")
-	if !found {
-		return "", "", false
-	}
-	if rt != "docker" && rt != "podman" {
-		return "", "", false
-	}
-	if !containerNameRe.MatchString(n) {
-		return "", "", false
-	}
-	return rt, n, true
-}
-
-func isValidServiceTarget(target string) bool {
-	if !systemdServiceRe.MatchString(target) {
-		return false
-	}
-	if strings.Contains(target, "..") || strings.HasSuffix(target, "@.service") {
-		return false
-	}
-	return true
 }
 
 // parseBusinessKV 严格解析 KEY=VALUE 行，拒绝重复键、空行以外的异常行和未授权键。
@@ -138,7 +100,7 @@ func certificateExpiryScript(target string, limit int) string {
 	}
 	escapedTarget := util.ShellEscape(target)
 	warnStr := strconv.Itoa(warnDays)
-	if !isSafeAbsolutePath(target) {
+	if !auditplan.ValidProductionTarget(productionCertificateExpiryID, target) {
 		// 即使目标不合规，仍以转义形式留在注释之外的字面赋值中，避免拼接原文引发语法风险。
 		return fmt.Sprintf("cert_path=%s\nwarn_days=%s\nprintf 'STATUS=invalid_target\\n'\n", escapedTarget, warnStr)
 	}
@@ -233,13 +195,13 @@ func parseCertificateExpiry(output string, limit int) Finding {
 		}
 		if wdStr, hasWD := fields["WARN_DAYS"]; hasWD {
 			wd, err := strconv.Atoi(wdStr)
-			if err != nil || wd <= 0 {
+			if err != nil || wd != warnDays {
 				f.Summary = "证书预警天数格式无效"
 				return f
 			}
 		}
 		f.Status = CheckChecked
-		if remSec < 0 {
+		if remSec <= 0 {
 			f.Severity = SeverityHigh
 			f.Summary = "业务证书已过期"
 			f.Evidence = "仅核对指定本地证书有效期元数据，当前已超过到期时间。"
@@ -255,7 +217,7 @@ func parseCertificateExpiry(output string, limit int) Finding {
 			return f
 		}
 		f.Severity = SeverityPass
-		f.Summary = "业务证书仍在有效期内"
+		f.Summary = "业务证书未达到到期预警阈值"
 		f.Evidence = fmt.Sprintf("仅核对指定本地证书有效期元数据，剩余约 %d 天，预警阈值 %d 天。", remDays, warnDays)
 		return f
 	default:
@@ -271,7 +233,7 @@ func backupFreshnessScript(target string, limit int) string {
 	}
 	escapedTarget := util.ShellEscape(target)
 	hoursStr := strconv.Itoa(maxHours)
-	if !isSafeAbsolutePath(target) {
+	if !auditplan.ValidProductionTarget(productionBackupFreshnessID, target) {
 		return fmt.Sprintf("backup_dir=%s\nmax_hours=%s\nprintf 'STATUS=invalid_target\\n'\n", escapedTarget, hoursStr)
 	}
 	return fmt.Sprintf(`backup_dir=%s
@@ -364,7 +326,7 @@ func parseBackupFreshness(output string, limit int) Finding {
 	}
 	if mhStr, hasMH := fields["MAX_AGE_HOURS"]; hasMH {
 		mh, err := strconv.Atoi(mhStr)
-		if err != nil || mh <= 0 {
+		if err != nil || mh != maxHours {
 			f.Summary = "备份时效阈值格式无效"
 			return f
 		}
@@ -435,6 +397,11 @@ func parseBackupFreshness(output string, limit int) Finding {
 			return f
 		}
 		ageHours := ageSec / 3600
+		if statErrors > 0 {
+			f.Summary = "部分备份文件元数据读取失败，无法确认最新状态"
+			f.Evidence = fmt.Sprintf("已知非空文件距今约 %d 小时，另有 %d 个文件读取失败，不代表备份可恢复。", ageHours, statErrors)
+			return f
+		}
 		if ageSec > int64(maxHours)*3600 {
 			f.Status = CheckChecked
 			f.Severity = SeverityMedium
@@ -443,11 +410,7 @@ func parseBackupFreshness(output string, limit int) Finding {
 			f.Recommendation = "请核查备份调度与运行日志，并定期开展恢复演练。"
 			return f
 		}
-		if statErrors > 0 {
-			f.Summary = "部分备份文件元数据读取失败，无法确认最新状态"
-			f.Evidence = fmt.Sprintf("已知非空文件距今约 %d 小时，另有 %d 个文件读取失败，不代表备份可恢复。", ageHours, statErrors)
-			return f
-		}
+
 		f.Status = CheckChecked
 		f.Severity = SeverityPass
 		f.Summary = "存在时效内的非空备份文件"
@@ -461,8 +424,8 @@ func parseBackupFreshness(output string, limit int) Finding {
 }
 
 func containerPolicyScript(target string) string {
-	runtime, name, ok := parseContainerTarget(target)
-	if !ok {
+	runtime, name, _ := strings.Cut(target, ":")
+	if !auditplan.ValidProductionTarget(productionContainerPolicyID, target) {
 		return "printf 'STATUS=invalid_target\\n'\n"
 	}
 	escapedName := util.ShellEscape(name)
@@ -471,10 +434,21 @@ ctr_name=%s
 if ! command -v "$ctr_bin" >/dev/null 2>&1; then
   printf 'STATUS=missing_tool\n'
 else
-  raw=$("$ctr_bin" inspect --type container --format '{{.State.Running}}|{{.HostConfig.Privileged}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}' -- "$ctr_name" 2>/dev/null)
+  unset DOCKER_HOST DOCKER_CONTEXT CONTAINER_HOST CONTAINER_CONNECTION
+  if [ "$ctr_bin" = docker ]; then
+    local_only=--host=unix:///var/run/docker.sock
+  else
+    local_only=--remote=false
+  fi
+  raw=$("$ctr_bin" "$local_only" inspect --type container --format '{{.State.Running}}|{{.HostConfig.Privileged}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.PidMode}}' -- "$ctr_name" 2>/dev/null)
   if [ $? -ne 0 ] || [ -z "$raw" ]; then
     printf 'STATUS=inspect_error\n'
   else
+    case "$raw" in
+      *'|'*'|'*'|'*'|'*'|'*) raw="" ;;
+      *'|'*'|'*'|'*'|'*) ;;
+      *) raw="" ;;
+    esac
     c_run=${raw%%%%|*}
     c_rest=${raw#*|}
     c_priv=${c_rest%%%%|*}
@@ -496,7 +470,7 @@ else
     else
       c_host_pid=false
     fi
-    if [ -z "$c_run" ] || [ -z "$c_priv" ] || [ -z "$c_health" ]; then
+    if [ -z "$c_net" ] || [ -z "$c_run" ] || [ -z "$c_priv" ] || [ -z "$c_health" ]; then
       printf 'STATUS=parse_error\n'
     else
       printf 'STATUS=ok\nRUNNING=%%s\nPRIVILEGED=%%s\nHEALTH=%%s\nHOST_NET=%%s\nHOST_PID=%%s\n' "$c_run" "$c_priv" "$c_health" "$c_host_net" "$c_host_pid"
@@ -592,7 +566,7 @@ func isBoolToken(s string) bool {
 }
 
 func criticalServicesScript(target, expected string) string {
-	if !isValidServiceTarget(target) {
+	if !auditplan.ValidProductionTarget(productionCriticalServicesID, target) {
 		return "printf 'STATUS=invalid_target\\n'\n"
 	}
 	if expected != "active" && expected != "inactive" {
@@ -605,10 +579,10 @@ if ! command -v systemctl >/dev/null 2>&1; then
 else
   load_state=$(systemctl show -p LoadState --value -- "$svc_unit" 2>/dev/null)
   load_rc=$?
-  if [ "$load_rc" -ne 0 ] || [ -z "$load_state" ]; then
-    printf 'STATUS=query_failed\n'
-  elif [ "$load_state" = "not-found" ]; then
+  if [ "$load_state" = "not-found" ]; then
     printf 'STATUS=not_found\n'
+  elif [ "$load_rc" -ne 0 ] || [ -z "$load_state" ]; then
+    printf 'STATUS=query_failed\n'
   else
     case "$load_state" in
       loaded|masked|error|stub)

@@ -6,9 +6,10 @@ import (
 	"slices"
 )
 
-// BuiltinOptions are evaluation inputs only. Check is a closed selector for a
+// BuiltinOptions contains validated inputs. Check is a closed selector for a
 // fixed collector, never a command. Zero optional values use policy defaults.
 type BuiltinOptions struct {
+	Production                         ProductionOptions
 	Check                              string
 	Health                             HealthOptions
 	SSHMedium, SSHHigh, CPU, PortCount int

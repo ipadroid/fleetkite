@@ -2,7 +2,9 @@ package securityaudit
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -34,7 +36,7 @@ func checkPOSIXSyntax(t *testing.T, name, script string) {
 	}
 }
 
-func assertNoLeak(t *testing.T, name string, f Finding, secrets ...string) {
+func assertNoBusinessLeak(t *testing.T, name string, f Finding, secrets ...string) {
 	t.Helper()
 	if f.RemediationTemplate != "" {
 		t.Fatalf("%s: RemediationTemplate must be empty, got %q", name, f.RemediationTemplate)
@@ -158,7 +160,7 @@ func TestCertificateExpiryFinding(t *testing.T) {
 			if f.ID != "certificate_expiry" || f.Dimension != "security" || f.Status != tc.status || f.Severity != tc.severity {
 				t.Fatalf("got %+v, want status=%s severity=%s", f, tc.status, tc.severity)
 			}
-			assertNoLeak(t, tc.name, f, "secret.example.com", "/etc/ssl", "STATUS=ok")
+			assertNoBusinessLeak(t, tc.name, f, "secret.example.com", "/etc/ssl", "STATUS=ok")
 		})
 	}
 }
@@ -179,7 +181,7 @@ func TestBackupFreshnessFinding(t *testing.T) {
 		{"incomplete_all_empty_with_err", "STATUS=all_empty\nTOTAL_FILES=2\nNONEMPTY_FILES=0\nSTAT_ERRORS=1\nMAX_AGE_HOURS=24\n", 24, CheckIncomplete, SeverityInfo},
 		{"incomplete_recent_with_stat_err", "STATUS=ok\nTOTAL_FILES=2\nNONEMPTY_FILES=2\nSTAT_ERRORS=1\nAGE_SECONDS=3600\nMAX_AGE_HOURS=24\n", 24, CheckIncomplete, SeverityInfo},
 		{"incomplete_future_mtime", "STATUS=ok\nTOTAL_FILES=1\nNONEMPTY_FILES=1\nSTAT_ERRORS=0\nAGE_SECONDS=-60\nMAX_AGE_HOURS=24\n", 24, CheckIncomplete, SeverityInfo},
-		{"medium_stale_even_with_stat_err", "STATUS=ok\nTOTAL_FILES=2\nNONEMPTY_FILES=1\nSTAT_ERRORS=1\nAGE_SECONDS=100000\nMAX_AGE_HOURS=24\n", 24, CheckChecked, SeverityMedium},
+		{"incomplete_stale_with_stat_err", "STATUS=ok\nTOTAL_FILES=2\nNONEMPTY_FILES=1\nSTAT_ERRORS=1\nAGE_SECONDS=100000\nMAX_AGE_HOURS=24\n", 24, CheckIncomplete, SeverityInfo},
 		{"not_found", "STATUS=not_found\n", 24, CheckIncomplete, SeverityInfo},
 		{"not_dir", "STATUS=not_dir\n", 24, CheckIncomplete, SeverityInfo},
 		{"unreadable", "STATUS=unreadable\n", 24, CheckIncomplete, SeverityInfo},
@@ -201,7 +203,7 @@ func TestBackupFreshnessFinding(t *testing.T) {
 			if f.Status == CheckChecked && !strings.Contains(f.Evidence, "不代表备份可恢复") {
 				t.Fatalf("backup_freshness evidence must disclaim recoverability: %q", f.Evidence)
 			}
-			assertNoLeak(t, tc.name, f, "db.sql", "/var/backups", "STATUS=ok")
+			assertNoBusinessLeak(t, tc.name, f, "db.sql", "/var/backups", "STATUS=ok")
 		})
 	}
 }
@@ -237,7 +239,7 @@ func TestContainerPolicyFinding(t *testing.T) {
 			if f.ID != "container_policy" || f.Dimension != "security" || f.Status != tc.status || f.Severity != tc.severity {
 				t.Fatalf("got %+v, want status=%s severity=%s", f, tc.status, tc.severity)
 			}
-			assertNoLeak(t, tc.name, f, "PASSWORD", "123", "STATUS=ok")
+			assertNoBusinessLeak(t, tc.name, f, "PASSWORD", "123", "STATUS=ok")
 		})
 	}
 }
@@ -274,7 +276,38 @@ func TestCriticalServicesFinding(t *testing.T) {
 			if f.ID != "critical_services" || f.Dimension != "health" || f.Status != tc.status || f.Severity != tc.severity {
 				t.Fatalf("got %+v, want status=%s severity=%s", f, tc.status, tc.severity)
 			}
-			assertNoLeak(t, tc.name, f, "nginx.service", "STATUS=ok")
+			assertNoBusinessLeak(t, tc.name, f, "nginx.service", "STATUS=ok")
 		})
+	}
+}
+
+func TestProductionBusinessScriptReceipts(t *testing.T) {
+	bin := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "app's private data")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cert := filepath.Join(dir, "private.pem")
+	if err := os.WriteFile(cert, []byte("not real"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeBin(t, bin, "openssl", "echo notAfter=test")
+	writeFakeBin(t, bin, "date", `case "$*" in *-d*) echo 8000000 ;; *) echo 10000 ;; esac`)
+	writeFakeBin(t, bin, "stat", "echo 9000:8")
+	writeFakeBin(t, bin, "docker", `[ "$1" = "--host=unix:///var/run/docker.sock" ] || exit 1
+echo 'true|false|healthy|bridge|'`)
+	writeFakeBin(t, bin, "podman", `[ "$1" = "--remote=false" ] || exit 1
+echo 'true|true|healthy|bridge|'`)
+	for _, tt := range []struct{ id, target, severity string }{
+		{"certificate_expiry", cert, SeverityPass},
+		{"backup_freshness", dir, SeverityPass},
+		{"container_policy", "docker:private", SeverityPass},
+		{"container_policy", "podman:private", SeverityHigh},
+	} {
+		raw := runScriptWithFakePath(t, productionBusinessScript(tt.id, tt.target, "", 0), bin)
+		f := productionBusinessFinding(tt.id, raw, "", 0)
+		if strings.Contains(raw, "private") || f.Status != CheckChecked || f.Severity != tt.severity {
+			t.Error(tt.id, raw, f)
+		}
 	}
 }

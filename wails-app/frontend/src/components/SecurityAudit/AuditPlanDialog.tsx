@@ -160,9 +160,12 @@ export function AuditPlanDialog({ hosts, onClose, onReport, onReleasesChanged }:
     });
   }
 
-  function startBaseline(kind: 'quick' | 'standard') {
+  function startBaseline(kind: 'quick' | 'standard' | 'production') {
     return perform(async () => {
       load(empty, await api.security.auditPlans().NewAuditBaseline(en, kind));
+      if (kind === 'production') setNotice(en
+        ? 'Eight optional checks start disabled. Review the target and permissions before enabling each one.'
+        : '新增八项默认关闭。启用前请逐项确认检查目标和读取权限。');
       setInitial('');
     });
   }
@@ -287,6 +290,9 @@ export function AuditPlanDialog({ hosts, onClose, onReport, onReleasesChanged }:
         </button>
         <button className="btn btn-secondary" disabled={locked || dirty} onClick={() => void startBaseline('standard')}>
           {en ? 'New standard plan · 16' : '新建标准方案 · 16 项'}
+        </button>
+        <button className="btn btn-secondary" disabled={locked || dirty} onClick={() => void startBaseline('production')}>
+          {en ? 'New production plan · 24' : '新建生产方案 · 24 项'}
         </button>
         {!!base.id && <button className="btn btn-secondary" disabled={locked || dirty}
           onClick={() => {

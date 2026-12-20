@@ -159,7 +159,22 @@ To roll back a schedule, select the earlier version explicitly. To edit it, open
 
 Start with **New quick plan · 8** to copy the current eight checks, their switches, thresholds and allowed ports. **New standard plan · 16** adds file permissions, account policy, OS lifecycle, time synchronization, mandatory access control, audit logging, filesystem health and reboot hints. Edit individual checks in the form or YAML. Disabled checks collect no data.
 
-System resources, time synchronization, filesystem health and reboot hints contribute to Health. The other checks contribute to Security. High CPU alone is advisory. Each dimension shows a dash when no check applies or a check is incomplete. The combined score deducts each applicable finding once and is withheld if any check is incomplete. Past reports retain their scores.
+**New production plan · 24** adds eight checks to the standard plan. All eight start disabled. Review the permitted target before enabling a check. Set `audit.enabled` explicitly in YAML. Use `when` to scope assets. Each check and target pair can be enabled once per plan. Failed reads remain incomplete. Existing plans, schedules and external plugin permissions stay unchanged.
+
+| Check | Configuration |
+| --- | --- |
+| Certificate expiry · `certificate_expiry` | Set `target` to an absolute path to a local PEM certificate (.pem or .crt). Only the expiry date is checked. The warning window (`limit`) is 1–3650 days, default 30. |
+| Container policy · `container_policy` | Use `docker:NAME` or `podman:NAME`. Checks local running, privileged, health, host network and PID settings. Reports omit environment variables. |
+| Critical service · `critical_services` | Select a specific `.service` unit. Set `expected` to `active` or `inactive`. |
+| Backup freshness · `backup_freshness` | Specify an absolute directory path. Checks the latest modification time of nonempty regular files directly under it. Set `limit` to 1–87600 hours, default 24. Verify recoverability separately. |
+| Kernel policy · `kernel_policy` | Select one parameter in the form. Quote its numeric `expected` value in YAML, for example `"1"`. |
+| Startup drift · `startup_drift` | Takes a digest of enabled systemd service and timer names. Omit `target`. |
+| Log anomalies · `log_anomalies` | Select a non-SSH service unit. Counts errors and higher-priority events over 1–1440 minutes (`limit`, default 60). |
+| SSH authorization drift · `ssh_authorization_drift` | Specify an absolute path ending in `/authorized_keys`. The host computes a digest of the public key fingerprint set. Reports omit key text and comments. |
+
+For startup and SSH authorization drift, omit `expected` on the first trial. Review the reference digest in the report evidence, verify the baseline independently, then copy its 64 lowercase hexadecimal characters into `expected` and rerun. The check remains incomplete until confirmation. Use separate scopes for assets with different baselines.
+
+System resources, time synchronization, filesystem health, reboot hints, critical services, backup freshness and log anomalies contribute to Health. The other checks contribute to Security. High CPU alone is advisory. Each dimension shows a dash when no check applies or a check is incomplete. The combined score deducts each applicable finding once and is withheld if any check is incomplete. Past reports retain their scores.
 
 Update checks use local metadata without refreshing repositories. Missing timestamps or metadata older than seven days leave the check incomplete. Offline lifecycle data covers [Ubuntu standard security maintenance](https://ubuntu.com/about/release-cycle) and [Rocky Linux major releases](https://docs.rockylinux.org/releases/). The 2026-12-20 snapshot is valid through 2027-06-30. Unknown versions, expired data and uncertain end dates leave support status unconfirmed.
 

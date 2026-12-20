@@ -231,7 +231,7 @@ func TestSSHAuthorizationDriftScriptAndFinding(t *testing.T) {
 	keyFile := filepath.Join(t.TempDir(), "authorized_keys")
 	secretComment := "SECRET_COMMENT_DO_NOT_LEAK"
 	secretBody := "AAAAC3NzaC1lZDI1NTE5AAAAISECRETKEYBODYDONOTLEAK"
-	if err := os.WriteFile(keyFile, []byte("ssh-ed25519 "+secretBody+" "+secretComment+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(keyFile, []byte(strings.Repeat("ssh-ed25519 "+secretBody+" "+secretComment+"\n", 3)), 0o600); err != nil {
 		t.Fatalf("write key file: %v", err)
 	}
 	fp1 := "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
@@ -259,8 +259,16 @@ func TestSSHAuthorizationDriftScriptAndFinding(t *testing.T) {
 	if f.Status != CheckChecked || f.Severity != SeverityMedium {
 		t.Fatalf("expected medium drift, got %+v", f)
 	}
+	if err := os.WriteFile(keyFile, []byte("# Empty authorized set\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeBin(t, fakeBin, "ssh-keygen", "exit 1")
+	emptyRaw := runScriptWithFakePath(t, productionSystemScript("ssh_authorization_drift", keyFile, 0), fakeBin)
+	if f := productionSystemFinding("ssh_authorization_drift", emptyRaw, expectedDigest, 0); f.Status != CheckChecked || f.Severity != SeverityMedium {
+		t.Fatal(f)
+	}
 	// 不存在的路径不得报错退出外层，且必须返回 incomplete+info。
-	missingRaw := runScriptWithFakePath(t, productionSystemScript("ssh_authorization_drift", keyFile+".missing", 0), fakeBin)
+	missingRaw := runScriptWithFakePath(t, productionSystemScript("ssh_authorization_drift", filepath.Join(t.TempDir(), "authorized_keys"), 0), fakeBin)
 	f = productionSystemFinding("ssh_authorization_drift", missingRaw, expectedDigest, 0)
 	if f.Status != CheckIncomplete || f.Severity != SeverityInfo {
 		t.Fatalf("expected incomplete+info for missing file, got %+v", f)
@@ -295,5 +303,22 @@ func TestLogAnomaliesFindingAndNoLeak(t *testing.T) {
 			t.Fatalf("expected incomplete+info for %q, got %+v", out, f)
 		}
 		assertNoLeak(t, f, "RAW_SECRET_LOG_LINE", "nginx.service")
+	}
+}
+
+func TestProductionJournalReceipts(t *testing.T) {
+	for _, test := range []struct{ stub, want string }{
+		{`printf '%s\n' '{"__CURSOR":"secret","SYSLOG_IDENTIFIER":"app"}' '{"__CURSOR":"secret","SYSLOG_IDENTIFIER":"sshd"}'`, "LA_COUNT=1"},
+		{"true", "LA_COUNT=0"},
+		{"echo 'Hint: You are currently not seeing messages'", "LA_STATE=QUERY_FAILED"},
+		{"echo secret; exit 1", "LA_STATE=QUERY_FAILED"},
+		{"exit 2", "LA_STATE=QUERY_FAILED"},
+	} {
+		bin := t.TempDir()
+		writeFakeBin(t, bin, "journalctl", test.stub)
+		raw := runScriptWithFakePath(t, productionSystemScript("log_anomalies", "app.service", 30), bin)
+		if !strings.Contains(raw, test.want) || strings.Contains(raw, "secret") {
+			t.Fatal(raw)
+		}
 	}
 }

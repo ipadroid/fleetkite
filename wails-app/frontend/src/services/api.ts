@@ -1420,7 +1420,7 @@ export interface AuditPlanRelease {
 
 interface AuditPlanBridge {
   ListAuditPlans(): Promise<Pick<AuditPlanDocument, 'id' | 'name'>[]>;
-  NewAuditBaseline(english: boolean, kind: 'quick' | 'standard'): Promise<string>;
+  NewAuditBaseline(english: boolean, kind: 'quick' | 'standard' | 'production'): Promise<string>;
   NewAuditPlanTemplate(english: boolean): Promise<string>;
   GetAuditPlan(id: number): Promise<AuditPlanDocument>;
   SaveAuditPlan(base: AuditPlanDocument, source: string, choices: Record<string, string>): Promise<AuditPlanDocument>;

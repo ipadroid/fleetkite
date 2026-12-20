@@ -192,11 +192,20 @@ func parsePlay(play *yaml.Node) (Plan, error) {
 	}
 
 	seenIDs := make(map[string]struct{}, len(tasksNode.Content))
+	scopes := map[[2]string]bool{}
 	tasks := make([]Task, 0, len(tasksNode.Content))
 	for _, taskNode := range tasksNode.Content {
 		task, err := parseTask(taskNode, seenIDs)
 		if err != nil {
 			return Plan{}, err
+		}
+		// A second task ID must not double-charge the same production read.
+		if task.Audit.Enabled && IsProductionCheck(task.Builtin.Check) {
+			key := [2]string{task.Builtin.Check, task.Builtin.Production.Target}
+			if scopes[key] {
+				return Plan{}, nodeError(taskNode, "duplicate enabled production check target")
+			}
+			scopes[key] = true
 		}
 		tasks = append(tasks, task)
 	}
@@ -239,14 +248,6 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	var options BuiltinOptions
-	if builtin {
-		options, err = parseBuiltin(args)
-		if err != nil {
-			return Task{}, nodeError(argsField.value, "%v", err)
-		}
-	}
-
 	auditField, err := requireField(fields, node, "audit")
 	if err != nil {
 		return Task{}, err
@@ -254,6 +255,23 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 	metadata, err := parseAudit(auditField.value, builtin, seenIDs)
 	if err != nil {
 		return Task{}, err
+	}
+
+	var options BuiltinOptions
+	if builtin {
+		id, _ := args["check"].(string)
+		if IsProductionCheck(id) {
+			if findMappingValue(auditField.value, "enabled") == nil {
+				return Task{}, nodeError(auditField.value, "production checks require explicit audit.enabled")
+			}
+			options.Check = id
+			options.Production, err = parseProduction(id, args, metadata.Enabled)
+		} else {
+			options, err = parseBuiltin(args)
+		}
+		if err != nil {
+			return Task{}, nodeError(argsField.value, "%v", err)
+		}
 	}
 
 	var passIf, runIf *Condition

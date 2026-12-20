@@ -74,6 +74,7 @@ function expectParseFailure(source, code, label) {
 }
 
 function singleCheckSource(check, { args = [], audit = [], name = '检查', auditId = 'check_' + check } = {}) {
+  if (isProductionCheckId(check) && !audit.some(line => line.startsWith('enabled:'))) audit = [...audit, 'enabled: true'];
   return [
     'plays:',
     '  - hosts: all',
@@ -1331,6 +1332,16 @@ function renderWithLanguage(I18nProvider, element, language) {
 {
   const validDigest = '0123456789abcdef'.repeat(4);
 
+  {
+    const source = singleCheckSource('startup_drift');
+    const implicit = parseAuditPlanSource(source.replace('enabled: true', ''));
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(implicit.draft)), ['production.explicit']);
+    const pair = parseAuditPlanSource(source).draft;
+    pair.tasks.push({ ...pair.tasks[0], auditId: 'other' });
+    assert.deepEqual(issueCodes(validateAuditPlanDraft(pair)), ['production.duplicate']);
+    pair.tasks[1].enabled = false;
+    assert.deepEqual(validateAuditPlanDraft(pair), []);
+  }
   // certificate_expiry
   {
     const ok = parseAuditPlanSource(singleCheckSource('certificate_expiry', {
@@ -1569,11 +1580,11 @@ function renderWithLanguage(I18nProvider, element, language) {
     '      - name: 启动漂移',
     '        type: audit_check',
     '        args: {check: startup_drift}',
-    '        audit: {id: startup_item}',
+    '        audit: {id: startup_item, enabled: true}',
     '      - name: 内核基线',
     '        type: audit_check',
     '        args: {check: kernel_policy, target: vm.swappiness, expected: "2"}',
-    '        audit: {id: kernel_item}',
+    '        audit: {id: kernel_item, enabled: true}',
   ].join('\n');
   const prodZh = renderWithLanguage(
     I18nProvider,

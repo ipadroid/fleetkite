@@ -26,7 +26,7 @@
 - [配置与插件仓库拆分、持续负载与故障注入](requirements/CORE_PLUGIN_AUDIT.md#p2-modules-soak)
 - [核心执行与插件审计](requirements/CORE_PLUGIN_AUDIT.md)
 - [一键安全体检与可控加固](requirements/SECURITY_AUDIT_REQUIREMENTS.md)
-- [安全体检插件化与可编辑剧本设计（分期开发）](requirements/SECURITY_AUDIT_PLAYBOOK_DESIGN.md)
+- [安全体检插件化与可编辑剧本设计（快速、标准和生产方案）](requirements/SECURITY_AUDIT_PLAYBOOK_DESIGN.md)
 - [定时任务中心与结果通知](requirements/SCHEDULED_TASKS_REQUIREMENTS.md)
 - [用户文档优化与同步](requirements/USER_DOCUMENTATION_REQUIREMENTS.md)
 - [官网与发布流水线](requirements/WEBSITE_REQUIREMENTS.md)

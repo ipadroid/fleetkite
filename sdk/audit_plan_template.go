@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/ipadroid/fleetkite/internal/auditplan"
 	"github.com/ipadroid/fleetkite/sdk/securityaudit"
 	"gopkg.in/yaml.v3"
 )
@@ -50,6 +51,14 @@ var baselineCatalogue = []struct{ id, zh, en string }{
 	{"audit_logging", "审计与日志", "Audit and logging"},
 	{"filesystem_health", "文件系统", "Filesystem health"},
 	{"reboot_required", "重启提示", "Reboot required"},
+	{"certificate_expiry", "证书有效期", "Certificate expiry"},
+	{"container_policy", "容器运行策略", "Container policy"},
+	{"critical_services", "关键服务", "Critical service"},
+	{"backup_freshness", "备份时效", "Backup freshness"},
+	{"kernel_policy", "内核配置", "Kernel policy"},
+	{"startup_drift", "启动项变化", "Startup drift"},
+	{"log_anomalies", "服务日志异常", "Service log errors"},
+	{"ssh_authorization_drift", "SSH 授权变化", "SSH authorization drift"},
 }
 
 func auditPlanTemplate(policy securityaudit.AuditPolicy, english bool) (string, error) {
@@ -81,12 +90,18 @@ func baselineTemplate(policy securityaudit.AuditPolicy, english bool, kind strin
 		play.Name = label("系统健康体检", "System health audit")
 	case "quick":
 		play.Name = label("快速体检", "Quick audit")
+	case "production":
+		play.Name = label("生产体检", "Production audit")
 	case "standard":
 		play.Name = label("标准体检", "Standard audit")
 	default:
 		return "", fmt.Errorf("unknown audit baseline")
 	}
 	for _, item := range baselineCatalogue {
+		production := auditplan.IsProductionCheck(item.id)
+		if production && kind != "production" {
+			continue
+		}
 		if kind == "resources" && item.id != "system_health" || kind == "quick" && !slices.Contains(securityaudit.BuiltinCheckIDs(), item.id) {
 			continue
 		}
@@ -106,7 +121,7 @@ func baselineTemplate(policy securityaudit.AuditPolicy, english bool, kind strin
 		case "persistence_check":
 			args["high_cpu_percent"] = p.HighCPUPercent
 		}
-		play.Tasks = append(play.Tasks, auditPlanTemplateTask{Name: label(item.zh, item.en), Type: "audit_check", Args: args, Audit: auditPlanTemplateMetadata{ID: id, Enabled: !slices.Contains(p.DisabledChecks, item.id)}})
+		play.Tasks = append(play.Tasks, auditPlanTemplateTask{Name: label(item.zh, item.en), Type: "audit_check", Args: args, Audit: auditPlanTemplateMetadata{ID: id, Enabled: !production && !slices.Contains(p.DisabledChecks, item.id)}})
 	}
 	out, err := yaml.Marshal(auditPlanTemplateDocument{Plays: []auditPlanTemplatePlay{play}})
 	return string(out), err

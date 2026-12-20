@@ -17,7 +17,7 @@ type planHost struct {
 }
 
 func (h *planHost) Baseline(ctx context.Context, opts auditplan.BuiltinOptions) (auditplan.Verdict, string, bool) {
-	script := securityaudit.PlanScript(opts.Check)
+	script := securityaudit.PlanReadScript(opts)
 	if script == "" || ctx.Err() != nil {
 		return auditplan.Verdict{}, "", false
 	}
