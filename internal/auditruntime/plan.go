@@ -39,9 +39,13 @@ type check struct {
 
 // Prepared is an immutable snapshot for one run across multiple targets.
 type Prepared struct {
+	name   string
 	checks []check
 	redact func(string) string
 }
+
+// Name returns the display name after applying all checks’ redaction rules.
+func (p *Prepared) Name() string { return p.name }
 
 // Prepare validates the entire plan and snapshots grants and dependencies
 // before the caller has to open any connections. Do not reuse across runs.
@@ -65,6 +69,7 @@ func Prepare(source string, store extension.Store, lock extension.ProjectLock) (
 		}
 		prepared.checks = append(prepared.checks, c)
 	}
+	prepared.name = secrets.Redact(plan.Name)
 	for i := range prepared.checks {
 		c := &prepared.checks[i]
 		c.title = secrets.Redact(c.title)

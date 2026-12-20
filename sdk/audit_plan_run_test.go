@@ -92,3 +92,46 @@ func TestAuditPlanStructuredReport(t *testing.T) {
 		t.Fatalf("export error or sensitive details exposed: %v", err)
 	}
 }
+
+func TestAuditPlanTrialHistory(t *testing.T) {
+	a, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	source, err := a.NewAuditPlanTemplate(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := auditruntime.Prepare(source, extension.Store(t.TempDir()), extension.ProjectLock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := AuditPlanDocument{ID: 42, Source: source}
+	target := auditruntime.Target{ID: 7, Name: "test asset"}
+	open := func(context.Context) (auditruntime.Host, error) { return pilotHost{}, nil }
+	report, err := a.recordAuditTrial(t.Context(), doc, prepared, target, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.store.GetSecurityAuditReport(report.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PlaybookID != 42 || got.PlaybookName != "System health audit" || got.ScoreUnavailable || got.AverageScore != 90 || got.AuditProtocol != 1 || len(got.PlanSHA256) != 64 || got.PlanSHA256 != report.PlanSHA256 || got.Hosts[0].HostID != 7 {
+		t.Fatalf("invalid stored report: %+v", got)
+	}
+	html, err := securityaudit.RenderHTMLReport(*got)
+	if err != nil || !strings.Contains(string(html), got.PlanSHA256) || strings.Contains(string(html), "disk_medium_percent") {
+		t.Fatalf("invalid trial export: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := a.recordAuditTrial(ctx, doc, prepared, target, open); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	history, err := a.store.ListSecurityAuditReports(10, 0)
+	if err != nil || len(history) != 1 || history[0].SourceType != securityaudit.SourceTypeAuditPlan || history[0].PlaybookID != 42 {
+		t.Fatalf("history=%+v, err=%v", history, err)
+	}
+}
