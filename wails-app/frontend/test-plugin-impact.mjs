@@ -164,9 +164,16 @@ assert.deepEqual(bridgeCalls, [[7, 'demo', 'f'.repeat(64)]]);
 globalThis.window = {
   go: { main: { App: { PreviewPluginChange: async () => ({ checked: 0, issues: null, addedPermissions: null, approved: true }) } } },
 };
-assert.deepEqual(await previewPluginChange(1, 'x', 'y'), {
-  checked: 0, issues: [], addedPermissions: [], approved: true,
-});
+await assert.rejects(() => previewPluginChange(1, 'x', 'y'), /Invalid plugin impact report/);
+let active = true;
+let dispatched = 0;
+await loadImpactEntries(Array.from({length: 10}, (_, id) => ({id})), 'demo', 'd', async () => {
+  dispatched++;
+  await Promise.resolve();
+  active = false;
+  return report();
+}, () => active);
+assert.equal(dispatched, 4);
 globalThis.window = { go: { main: { App: {} } } };
 await assert.rejects(() => previewPluginChange(1, 'x', 'y'), /desktop backend/);
 delete globalThis.window;
@@ -304,13 +311,13 @@ const upgradeProps = {
   onSelect: () => {}, onApprove: () => {}, onApply: () => {}, onClose: () => {},
 };
 const unapprovedUpgradeHtml = renderToStaticMarkup(React.createElement(PluginUpgradeDialog, upgradeProps));
-assert.match(unapprovedUpgradeHtml, /目标版本尚未授权/);
-assert.match(findButton(unapprovedUpgradeHtml, '锁定所选项目（0）'), /disabled/);
+assert.match(unapprovedUpgradeHtml, /请先审查并批准/);
+assert.doesNotMatch(unapprovedUpgradeHtml, /升级所选项目/);
 assert.doesNotMatch(findButton(unapprovedUpgradeHtml, '审查并授权新版'), /disabled/);
 const selectedUpgradeHtml = renderToStaticMarkup(React.createElement(PluginUpgradeDialog, {
-  ...upgradeProps, selected: [1],
+  ...upgradeProps, approved: true, selected: [1],
 }));
-assert.doesNotMatch(findButton(selectedUpgradeHtml, '锁定所选项目（1）'), /disabled/);
+assert.doesNotMatch(findButton(selectedUpgradeHtml, '升级所选项目（1）'), /disabled/);
 
 // 10. 源码约束：首次绑定/解除保留，切换与升级前读取报告，取消不写入。
 const managerSource = readFileSync(path.join(frontendDir, 'src/pages/PluginManager.tsx'), 'utf8');

@@ -44,23 +44,16 @@ export function PluginUpgradeDialog({ zh, name, version, digest, projects, appro
           </label>
         </li>)}
       </ul>
-      {!approved && <p>{zh
-        ? '目标版本尚未授权：可以先将项目锁定到此版本，但授权前项目无法运行。'
-        : 'The target version is not approved. You can pin projects to it now, but they cannot run until approval.'}</p>}
-      <p>{zh ? '继续前会先读取每个所选项目的变更影响报告。'
-        : 'A change impact report is read for every selected project before continuing.'}</p>
+      {!approved && <p>{zh ? '请先审查并批准这个新版本的权限。' : 'Review and approve the permissions for the new version first.'}</p>}
       {error && <p className="plugin-error" role="alert">{error}</p>}
     </div>
     <footer className="plugin-approval-footer">
       <button className="btn btn-secondary" disabled={busy} onClick={onClose}>{zh ? '关闭' : 'Close'}</button>
-      {!approved && <button className="btn btn-secondary" disabled={busy} onClick={onApprove}>
+      {approved ? <button className="btn btn-primary" disabled={busy || selected.length === 0} onClick={onApply}>
+        {zh ? `升级所选项目（${selected.length}）` : `Upgrade selected (${selected.length})`}
+      </button> : <button className="btn btn-primary" disabled={busy} onClick={onApprove}>
         {zh ? '审查并授权新版' : 'Review and approve new version'}
       </button>}
-      <button className="btn btn-primary" disabled={busy || selected.length === 0} onClick={onApply}>
-        {approved
-          ? zh ? `升级所选项目（${selected.length}）` : `Upgrade selected (${selected.length})`
-          : zh ? `锁定所选项目（${selected.length}）` : `Pin selected (${selected.length})`}
-      </button>
     </footer>
   </dialog>;
 }

@@ -19,12 +19,6 @@ export interface ImpactTargetSnapshot {
   projectIds: number[];
 }
 
-export interface ImpactSelection {
-  pluginId: string;
-  digest: string;
-  projectIds: number[];
-}
-
 export type ImpactBlockReason = 'preview-failed' | 'missing-report' | 'error-issues';
 
 export interface ReportReview {
@@ -92,17 +86,27 @@ export async function loadImpactEntries(
   pluginId: string,
   digest: string,
   preview: (projectID: number, id: string, digest: string) => Promise<ProjectCheckReport>,
+  active: () => boolean = () => true,
 ): Promise<ImpactEntry[]> {
-  return Promise.all(projects.map(async project => {
-    try {
-      return { project, report: await preview(project.id, pluginId, digest) };
-    } catch (error) {
-      return { project, error: error instanceof Error ? error.message : String(error) };
+  // Bound concurrent scans and stop dispatching queued projects on cancellation.
+  const entries: ImpactEntry[] = [];
+  let next = 0;
+  async function worker() {
+    while (active() && next < projects.length) {
+      const index = next++;
+      const project = projects[index];
+      try {
+        entries[index] = { project, report: await preview(project.id, pluginId, digest) };
+      } catch (error) {
+        entries[index] = { project, error: error instanceof Error ? error.message : String(error) };
+      }
     }
-  }));
+  }
+  await Promise.all(Array.from({ length: Math.min(4, projects.length) }, worker));
+  return entries;
 }
 
-export function impactTargetMatches(snapshot: ImpactTargetSnapshot, current: ImpactSelection): boolean {
+export function impactTargetMatches(snapshot: ImpactTargetSnapshot, current: ImpactTargetSnapshot): boolean {
   if (snapshot.pluginId !== current.pluginId || snapshot.digest !== current.digest) return false;
   if (snapshot.projectIds.length !== current.projectIds.length) return false;
   return snapshot.projectIds.every(id => current.projectIds.includes(id));

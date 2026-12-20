@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { api } from '../services/api';
 import type { ManagedPlugin, PluginApprovalScopes } from '../services/api';
+import { checkMessage } from '../services/checkMessage';
 import { previewPluginChange } from '../services/pluginImpact';
 import { PluginApprovalDialog } from './PluginApprovalDialog';
 import { PluginImpactDialog } from './PluginImpactDialog';
@@ -118,7 +119,7 @@ export function PluginManager() {
     if (reason === 'missing-report') return label('缺少检查报告', 'Check report missing');
     const issue = entry.report?.issues.find(isBlockingIssue);
     return label(
-      `错误级检查问题${issue ? `（${issue.location}：${issue.message}）` : ''}，已阻止升级`,
+      `错误级检查问题${issue ? `（${issue.location}，${checkMessage(issue.message, true)}）` : ''}，已阻止升级`,
       `Error-level check issue${issue ? ` (${issue.location}: ${issue.message})` : ''} blocked the upgrade`,
     );
   }
@@ -146,7 +147,7 @@ export function PluginManager() {
   }
 
   async function previewUpgrade() {
-    if (!active) return;
+    if (!active?.approval || busy) return;
     const chosen = upgradeProjects.filter(project => upgradeSelected.includes(project.id));
     if (!chosen.length) return;
     const projects: ImpactProject[] = chosen.map(project => ({
@@ -159,7 +160,11 @@ export function PluginManager() {
     const requestID = impactRequests.begin();
     setImpact({ mode: 'upgrade', requestID, ...snapshot, projects, entries: [], loading: true });
     setUpgrade(false);
-    const entries = await loadImpactEntries(projects, snapshot.pluginId, snapshot.digest, previewPluginChange);
+    const entries = await loadImpactEntries(projects, snapshot.pluginId, snapshot.digest, async (...args) => {
+      const report = await previewPluginChange(...args);
+      if (!report.approved) throw new Error(label('请重新授权新版。', 'Approve the new version again.'));
+      return report;
+    }, () => impactRequests.isCurrent(requestID));
     if (!impactRequests.isCurrent(requestID)) return;
     const latest = latestSelection.current;
     if (!impactTargetMatches(
@@ -192,7 +197,7 @@ export function PluginManager() {
   }
 
   async function confirmUpgrade() {
-    if (!impact || impact.mode !== 'upgrade' || impact.loading || busy) return;
+    if (!active?.approval || !impact || impact.mode !== 'upgrade' || impact.loading || busy) return;
     const review = reviewEntries(impact.entries, impactAcknowledged);
     if (!review.canApply) return;
     if (impact.pluginId !== id || impact.digest !== digest) return;

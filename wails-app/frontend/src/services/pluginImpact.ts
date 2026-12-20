@@ -30,19 +30,12 @@ export async function previewPluginChange(projectID: number, id: string, digest:
     throw new Error('Plugin impact preview requires the current desktop backend');
   }
   const raw = await app.PreviewPluginChange(projectID, id, digest);
-  if (!raw || typeof raw !== 'object') {
-    throw new Error('Plugin impact preview returned no report');
+  if (!raw || !Number.isSafeInteger(raw.checked) || raw.checked < 0 || typeof raw.approved !== 'boolean' ||
+      !Array.isArray(raw.issues) || !raw.issues.every((issue: ProjectCheckIssue) =>
+        issue && typeof issue.location === 'string' && typeof issue.message === 'string' &&
+        ['error', 'warning', 'deferred'].includes(issue.severity)) ||
+      !Array.isArray(raw.addedPermissions) || !raw.addedPermissions.every((p: unknown) => typeof p === 'string')) {
+    throw new Error('Invalid plugin impact report');
   }
-  return {
-    checked: Number.isFinite(Number(raw.checked)) ? Number(raw.checked) : 0,
-    issues: Array.isArray(raw.issues) ? raw.issues.map((issue: any) => ({
-      location: String(issue?.location ?? ''),
-      severity: String(issue?.severity ?? ''),
-      message: String(issue?.message ?? ''),
-    })) : [],
-    addedPermissions: Array.isArray(raw.addedPermissions)
-      ? raw.addedPermissions.map((permission: unknown) => String(permission))
-      : [],
-    approved: raw.approved === true,
-  };
+  return raw;
 }

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
+import { checkMessage } from '../services/checkMessage';
 import type { ProjectCheckReport } from '../services/pluginImpact';
 import {
   entryBlockReason,
@@ -98,7 +99,7 @@ export function PluginImpactDialog({
                 {severityLabel(issue.severity, zh)}
               </span>
               <code>{issue.location}</code>
-              <span>{issue.message}</span>
+              <span>{checkMessage(issue.message, zh)}</span>
             </li>)}
           </ul> : <p>{zh ? '未发现检查问题。' : 'No issues found.'}</p>}
         </div>
