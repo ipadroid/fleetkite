@@ -549,22 +549,34 @@ func parseMetaSection(section string) (hostname, osName string, nproc int) {
 
 func parseSSHConfig(section string) Finding {
 	f := Finding{
+		Status:   CheckChecked,
 		ID:       FindingSSHConfig,
 		Category: CategorySSH,
 		TitleKey: "security.finding.ssh_config",
 		Title:    "SSH 服务安全配置",
 	}
-	if section == "" || strings.Contains(section, "SSHD_UNREADABLE") {
+	section = strings.ReplaceAll(section, "\r\n", "\n")
+	trimmedSection := strings.TrimSpace(section)
+	if trimmedSection == "" {
+		f.Status = CheckIncomplete
 		f.Severity = SeverityInfo
-		f.Summary = "当前账号无权读取 /etc/ssh/sshd_config，未能完成 SSH 配置核查。"
-		f.Evidence = truncateEvidence(section, maxEvidenceRunes)
-		f.Recommendation = "使用具有读取 /etc/ssh/sshd_config 权限的账号或配置 sudo 后复检。"
+		f.Summary = "未采集到 SSH 配置文本，无法确认 SSH 登录配置。"
+		f.Evidence = "SSHD_MISSING"
+		f.Recommendation = "确认采集账号可读取 /etc/ssh/sshd_config 后复检。"
 		return f
 	}
 
 	var permitRoot, passwordAuth, permitEmpty, portVal string
 	var akUser, akRoot string
 	var evLines []string
+	var markerLines []string
+	var incompleteReasons []string
+	mainReadable := false
+	unreadableMarker := false
+	missingMarker := false
+	dropinUnreadable := false
+	configDirectiveCount := 0
+
 	for _, line := range strings.Split(section, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -580,6 +592,32 @@ func parseSSHConfig(section string) Finding {
 			evLines = append(evLines, line)
 			continue
 		}
+		if strings.HasPrefix(line, "SSHD_CONFIG_READABLE=") {
+			val := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "SSHD_CONFIG_READABLE=")))
+			if val == "true" {
+				mainReadable = true
+			}
+			markerLines = append(markerLines, line)
+			continue
+		}
+		if strings.HasPrefix(line, "SSHD_CONFIG_SCOPE=") || strings.HasPrefix(line, "SSHD_DROPIN_READABLE=") {
+			continue
+		}
+		if line == "SSHD_UNREADABLE" || strings.HasPrefix(line, "SSHD_CONFIG_UNREADABLE") {
+			unreadableMarker = true
+			markerLines = append(markerLines, line)
+			continue
+		}
+		if line == "SSHD_MISSING" || line == "SSHD_CONFIG_MISSING" {
+			missingMarker = true
+			markerLines = append(markerLines, line)
+			continue
+		}
+		if line == "SSHD_DROPIN_UNREADABLE" || line == "SSHD_DROPIN_DIR_UNREADABLE" || strings.HasPrefix(line, "SSHD_DROPIN_UNREADABLE=") {
+			dropinUnreadable = true
+			markerLines = append(markerLines, line)
+			continue
+		}
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
 			continue
@@ -591,82 +629,155 @@ func parseSSHConfig(section string) Finding {
 			if permitRoot == "" {
 				permitRoot = val
 			}
+			configDirectiveCount++
 			evLines = append(evLines, line)
 		case "passwordauthentication":
 			if passwordAuth == "" {
 				passwordAuth = val
 			}
+			configDirectiveCount++
 			evLines = append(evLines, line)
 		case "permitemptypasswords":
 			if permitEmpty == "" {
 				permitEmpty = val
 			}
+			configDirectiveCount++
 			evLines = append(evLines, line)
 		case "port":
 			if portVal == "" {
 				portVal = fields[1]
 			}
+			configDirectiveCount++
 			evLines = append(evLines, line)
 		}
 	}
 
-	f.Evidence = truncateEvidence(strings.Join(evLines, "\n"), maxEvidenceRunes)
+	if unreadableMarker {
+		incompleteReasons = append(incompleteReasons, "sshd_config 不可读")
+	}
+	if missingMarker {
+		incompleteReasons = append(incompleteReasons, "未找到 /etc/ssh/sshd_config")
+	}
+	if dropinUnreadable {
+		incompleteReasons = append(incompleteReasons, "sshd_config.d 中存在不可读配置")
+	}
+	if !mainReadable && configDirectiveCount == 0 && !unreadableMarker && !missingMarker && !dropinUnreadable {
+		incompleteReasons = append(incompleteReasons, "未采集到 sshd 配置文本")
+	}
+	if permitEmpty != "" && permitEmpty != "yes" && permitEmpty != "no" {
+		incompleteReasons = append(incompleteReasons, "PermitEmptyPasswords 值无法识别: "+permitEmpty)
+	}
+	if permitRoot != "" && permitRoot != "yes" && permitRoot != "no" && permitRoot != "prohibit-password" && permitRoot != "forced-commands-only" {
+		incompleteReasons = append(incompleteReasons, "PermitRootLogin 值无法识别: "+permitRoot)
+	}
+	if passwordAuth != "" && passwordAuth != "yes" && passwordAuth != "no" {
+		incompleteReasons = append(incompleteReasons, "PasswordAuthentication 值无法识别: "+passwordAuth)
+	}
 
 	var issues []string
+	explicitRisk := false
 	if permitEmpty == "yes" {
-		issues = append(issues, "允许空密码登录 (PermitEmptyPasswords yes)")
+		issues = append(issues, "配置文本启用空密码登录 (PermitEmptyPasswords yes)")
+		explicitRisk = true
 	}
 	if permitRoot == "yes" {
-		issues = append(issues, "允许 root 密码登录 (PermitRootLogin yes)")
+		issues = append(issues, "配置文本设置 PermitRootLogin yes（允许 root 登录；不等同于密码认证已启用，需结合 PasswordAuthentication 等实际生效配置判断）")
+		explicitRisk = true
 	}
 	if passwordAuth == "yes" {
-		issues = append(issues, "允许密码登录 (PasswordAuthentication yes)")
-	} else if passwordAuth == "" {
-		issues = append(issues, "未显式禁用密码登录 (PasswordAuthentication 默认可能为 yes)")
+		issues = append(issues, "配置文本启用密码认证 (PasswordAuthentication yes)")
+		explicitRisk = true
+	} else if passwordAuth == "" && len(incompleteReasons) == 0 {
+		issues = append(issues, "未显式禁用密码认证 (PasswordAuthentication 默认可能为 yes，实际生效值未验证)")
 	}
 
-	if permitEmpty == "yes" || permitRoot == "yes" {
-		f.Severity = SeverityHigh
-		f.Summary = strings.Join(issues, "；")
-		f.Recommendation = "确认已部署可用 SSH 公钥后，禁用空密码与 root 密码登录并关闭密码认证。"
-		f.RemediationTemplate = TemplateHardenSSH
+	var severity, summary, recommendation, template string
+	switch {
+	case permitEmpty == "yes" || permitRoot == "yes":
+		severity = SeverityHigh
+		summary = strings.Join(issues, "；")
+		recommendation = "确认已部署可用 SSH 公钥后，禁用空密码登录，并显式配置 PasswordAuthentication no 与 PermitRootLogin prohibit-password。"
+		template = TemplateHardenSSH
+	case passwordAuth == "yes":
+		severity = SeverityMedium
+		summary = fmt.Sprintf("配置文本启用密码认证 (PasswordAuthentication yes；当前用户公钥数: %s，root 公钥数: %s)。", defaultZero(akUser), defaultZero(akRoot))
+		recommendation = "建议生成防锁死 SSH 加固剧本（先校验 authorized_keys 再关闭密码认证）。"
+		template = TemplateHardenSSH
+	case passwordAuth == "no":
+		severity = SeverityPass
+		summary = fmt.Sprintf("配置文本显示 PasswordAuthentication no（Port=%s，当前用户公钥=%s）。", defaultStr(portVal, "22"), defaultZero(akUser))
+		recommendation = "保持现有密钥登录策略，定期轮换运维密钥，并通过 sshd -T 核对实际生效配置。"
+	case passwordAuth == "" && len(incompleteReasons) == 0:
+		severity = SeverityLow
+		summary = "配置文本未显式设置 PasswordAuthentication no（实际生效值未验证）。"
+		recommendation = "建议显式配置 PasswordAuthentication no 与 PermitRootLogin prohibit-password。"
+	default:
+		severity = SeverityLow
+		summary = "SSH 配置文本中的密码认证配置无法识别或未完成解析。"
+		recommendation = "建议显式配置 PasswordAuthentication no 与 PermitRootLogin prohibit-password。"
+	}
+
+	if len(incompleteReasons) > 0 {
+		f.Status = CheckIncomplete
+		reasonText := strings.Join(incompleteReasons, "；")
+		if explicitRisk && (severity == SeverityHigh || severity == SeverityMedium) {
+			f.Severity = severity
+			f.Summary = fmt.Sprintf("SSH 配置核查不完整（%s）；已从可读配置文本确认：%s", reasonText, summary)
+			f.Recommendation = recommendation
+			f.RemediationTemplate = template
+		} else {
+			f.Severity = SeverityInfo
+			f.Summary = fmt.Sprintf("SSH 配置核查不完整（%s），无法确认 SSH 认证配置。", reasonText)
+			f.Recommendation = "确认采集账号可读取 /etc/ssh/sshd_config 与 sshd_config.d/*.conf 后复检。"
+		}
+		evParts := []string{"采集状态: 未完成（" + reasonText + "）", sshConfigScopeNote}
+		if len(markerLines) > 0 {
+			evParts = append(evParts, strings.Join(markerLines, "\n"))
+		}
+		if len(evLines) > 0 {
+			evParts = append(evParts, strings.Join(evLines, "\n"))
+		} else if len(markerLines) == 0 {
+			evParts = append(evParts, trimmedSection)
+		}
+		f.Evidence = truncateEvidence(strings.Join(evParts, "\n"), maxEvidenceRunes)
 		return f
 	}
-	if passwordAuth == "yes" {
-		f.Severity = SeverityMedium
-		f.Summary = fmt.Sprintf("SSH 仍开启密码认证（当前用户公钥数: %s，root 公钥数: %s）。", defaultZero(akUser), defaultZero(akRoot))
-		f.Recommendation = "建议生成防锁死 SSH 加固剧本（先校验 authorized_keys 再关闭密码登录）。"
-		f.RemediationTemplate = TemplateHardenSSH
-		return f
+
+	f.Severity = severity
+	f.Summary = "SSH 配置文本（未验证实际生效配置）：" + summary
+	f.Recommendation = recommendation
+	f.RemediationTemplate = template
+	evParts := []string{sshConfigScopeNote}
+	if len(evLines) > 0 {
+		evParts = append(evParts, strings.Join(evLines, "\n"))
 	}
-	if passwordAuth == "" {
-		f.Severity = SeverityLow
-		f.Summary = "未在 sshd_config 中显式设置 PasswordAuthentication no。"
-		f.Recommendation = "建议显式配置 PasswordAuthentication no 与 PermitRootLogin prohibit-password。"
-		return f
-	}
-	f.Severity = SeverityPass
-	f.Summary = fmt.Sprintf("SSH 已禁用密码与空密码登录（Port=%s，当前用户公钥=%s）。", defaultStr(portVal, "22"), defaultZero(akUser))
-	f.Recommendation = "保持现有密钥登录策略，定期轮换运维密钥。"
+	f.Evidence = truncateEvidence(strings.Join(evParts, "\n"), maxEvidenceRunes)
 	return f
 }
 
 func parseSSHBruteforce(section string, policy AuditPolicy) Finding {
 	f := Finding{
+		Status:   CheckChecked,
 		ID:       FindingSSHBruteforce,
 		Category: CategorySSH,
 		TitleKey: "security.finding.ssh_bruteforce",
 		Title:    "SSH 暴力破解与异常登录",
 	}
-	if section == "" || strings.TrimSpace(section) == "UNREADABLE" {
+	section = strings.ReplaceAll(section, "\r\n", "\n")
+	trimmedSection := strings.TrimSpace(section)
+	if trimmedSection == "" {
+		f.Status = CheckIncomplete
 		f.Severity = SeverityInfo
-		f.Summary = "当前账号无权读取认证日志（journalctl / auth.log / secure）。"
+		f.Summary = "未采集到 SSH 认证日志，无法确认 SSH 失败登录情况。"
 		f.Evidence = "UNREADABLE"
-		f.Recommendation = "将运维账号加入 adm/systemd-journal 组或使用具备日志只读权限的账号复检。"
+		f.Recommendation = "确认采集账号可读取 journalctl 或 /var/log/auth.log、/var/log/secure 后复检。"
 		return f
 	}
 
-	var source string
+	var source, sample, window, journalStatus, journalRC, collectStatus, detailShown string
+	unreadableMarker := false
+	totalSeen := false
+	totalValid := false
 	totalFailed := 0
 	ipCounts := make(map[string]int)
 	for _, line := range strings.Split(section, "\n") {
@@ -674,14 +785,50 @@ func parseSSHBruteforce(section string, policy AuditPolicy) Finding {
 		if trimmed == "" {
 			continue
 		}
+		if trimmed == "UNREADABLE" {
+			unreadableMarker = true
+			continue
+		}
 		if strings.HasPrefix(trimmed, "SOURCE=") {
-			source = strings.TrimPrefix(trimmed, "SOURCE=")
+			source = strings.TrimSpace(strings.TrimPrefix(trimmed, "SOURCE="))
 			continue
 		}
 		if strings.HasPrefix(trimmed, "TOTAL_FAILED=") {
-			if n, err := strconv.Atoi(strings.TrimPrefix(trimmed, "TOTAL_FAILED=")); err == nil {
+			totalSeen = true
+			raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "TOTAL_FAILED="))
+			if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
 				totalFailed = n
+				totalValid = true
+			} else {
+				totalValid = false
 			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "SAMPLE=") {
+			sample = strings.TrimSpace(strings.TrimPrefix(trimmed, "SAMPLE="))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "WINDOW=") {
+			window = strings.TrimSpace(strings.TrimPrefix(trimmed, "WINDOW="))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "JOURNALCTL_STATUS=") {
+			journalStatus = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "JOURNALCTL_STATUS=")))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "JOURNALCTL_RC=") {
+			journalRC = strings.TrimSpace(strings.TrimPrefix(trimmed, "JOURNALCTL_RC="))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "COLLECT_STATUS=") {
+			collectStatus = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "COLLECT_STATUS=")))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "DETAIL_SHOWN=") {
+			detailShown = strings.TrimSpace(strings.TrimPrefix(trimmed, "DETAIL_SHOWN="))
+			continue
+		}
+		if strings.HasPrefix(trimmed, "LOGFILE_STATUS=") {
 			continue
 		}
 		if matches := bruteforceIPRegex.FindStringSubmatch(trimmed); len(matches) == 2 {
@@ -694,8 +841,8 @@ func parseSSHBruteforce(section string, policy AuditPolicy) Finding {
 		count int
 	}
 	var top []ipStat
-	for ip, c := range ipCounts {
-		top = append(top, ipStat{ip: ip, count: c})
+	for ip, count := range ipCounts {
+		top = append(top, ipStat{ip: ip, count: count})
 	}
 	slices.SortFunc(top, func(a, b ipStat) int {
 		if b.count != a.count {
@@ -706,37 +853,130 @@ func parseSSHBruteforce(section string, policy AuditPolicy) Finding {
 	if len(top) > 5 {
 		top = top[:5]
 	}
-
 	var topParts []string
 	for _, item := range top {
 		topParts = append(topParts, fmt.Sprintf("%s (%d次)", item.ip, item.count))
 	}
-	evidence := fmt.Sprintf("日志源: %s\n近24小时失败/无效用户次数: %d", defaultStr(source, "auth"), totalFailed)
+
+	isJournal := source == "journalctl" || strings.HasPrefix(strings.ToLower(source), "journalctl")
+	journalBad := journalStatus != "" && journalStatus != "ok"
+	if journalRC != "" {
+		if rc, err := strconv.Atoi(journalRC); err != nil || rc != 0 {
+			journalBad = true
+		}
+	}
+	var incompleteReasons []string
+	if unreadableMarker {
+		incompleteReasons = append(incompleteReasons, "当前账号无权读取认证日志或日志不可读")
+	}
+	if collectStatus == "unreadable" && !unreadableMarker {
+		incompleteReasons = append(incompleteReasons, "认证日志采集失败或不可读")
+	}
+	if source == "" && !unreadableMarker && collectStatus != "unreadable" {
+		incompleteReasons = append(incompleteReasons, "缺少有效日志来源")
+	}
+	if !totalSeen {
+		if source != "" || (!unreadableMarker && collectStatus != "unreadable") {
+			incompleteReasons = append(incompleteReasons, "缺少失败次数统计字段")
+		}
+	} else if !totalValid {
+		incompleteReasons = append(incompleteReasons, "失败次数统计字段无效")
+	}
+	if journalBad && (isJournal || source == "") {
+		incompleteReasons = append(incompleteReasons, sshJournalFailureReason(journalStatus, journalRC))
+	}
+
+	scopeDesc, isTailSample := sshBruteforceScope(source, sample, window)
+	countLabel := "失败/无效用户次数"
+	if isTailSample {
+		countLabel = "抽样内失败/无效用户次数"
+	}
+	evidence := fmt.Sprintf("日志源: %s\n统计范围: %s\n%s: %d", defaultStr(source, "未知"), scopeDesc, countLabel, totalFailed)
+	if journalBad && source != "" && !isJournal {
+		evidence += "\n采集提示: " + sshJournalFailureReason(journalStatus, journalRC) + "，已改用文件尾抽样。"
+	}
+	shownLimit := 500
+	if detailShown != "" {
+		if n := sshAuditFirstInt(detailShown); n >= 0 {
+			shownLimit = n
+		}
+	}
+	if totalFailed > shownLimit {
+		evidence += fmt.Sprintf("\n明细截断: 仅保留最近 %d 条事件用于 Top 来源 IP 统计（总匹配 %d 条）。", shownLimit, totalFailed)
+	}
 	if len(topParts) > 0 {
 		evidence += "\nTop 来源 IP: " + strings.Join(topParts, ", ")
 	}
-	f.Evidence = truncateEvidence(evidence, maxEvidenceRunes)
 
+	scopePrefix := ""
+	if isTailSample {
+		scopePrefix = "文件尾抽样范围内"
+	}
+	var severity, summary, recommendation, template string
 	switch {
 	case totalFailed >= policy.SSHBruteforceHigh:
-		f.Severity = SeverityHigh
-		f.Summary = fmt.Sprintf("检测到高频 SSH 爆破尝试（%d 次失败，高危阈值 %d），需立即封禁恶意来源 IP。", totalFailed, policy.SSHBruteforceHigh)
-		f.Recommendation = "建议安装并启用 Fail2Ban 自动封禁恶意 IP，同时关闭 SSH 密码认证。"
-		f.RemediationTemplate = TemplateInstallFail2ban
+		severity = SeverityHigh
+		summary = fmt.Sprintf("%s检测到高频 SSH 爆破尝试（%d 次失败，高危阈值 %d），需立即封禁恶意来源 IP。", scopePrefix, totalFailed, policy.SSHBruteforceHigh)
+		recommendation = "建议安装并启用 Fail2Ban 自动封禁恶意 IP，同时关闭 SSH 密码认证。"
+		template = TemplateInstallFail2ban
 	case totalFailed >= policy.SSHBruteforceMedium:
-		f.Severity = SeverityMedium
-		f.Summary = fmt.Sprintf("检测到持续 SSH 暴力破解尝试（%d 次失败，中危阈值 %d）。", totalFailed, policy.SSHBruteforceMedium)
-		f.Recommendation = "建议启用 Fail2Ban 并配置防火墙限制 SSH 访问来源。"
-		f.RemediationTemplate = TemplateInstallFail2ban
+		severity = SeverityMedium
+		summary = fmt.Sprintf("%s检测到持续 SSH 暴力破解尝试（%d 次失败，中危阈值 %d）。", scopePrefix, totalFailed, policy.SSHBruteforceMedium)
+		recommendation = "建议启用 Fail2Ban 并配置防火墙限制 SSH 访问来源。"
+		template = TemplateInstallFail2ban
 	case totalFailed > 0:
-		f.Severity = SeverityLow
-		f.Summary = fmt.Sprintf("存在少量 SSH 认证失败记录（%d 次）。", totalFailed)
-		f.Recommendation = "持续观察异常来源 IP，确保仅开放密钥认证。"
+		severity = SeverityLow
+		summary = fmt.Sprintf("%s存在少量 SSH 认证失败记录（%d 次）。", scopePrefix, totalFailed)
+		recommendation = "持续观察异常来源 IP，确保仅开放密钥认证。"
 	default:
-		f.Severity = SeverityPass
-		f.Summary = "未在最近日志中发现 SSH 暴力破解或异常失败记录。"
-		f.Recommendation = "保持安全日志留存与告警观察。"
+		severity = SeverityPass
+		if isTailSample {
+			summary = "在文件尾抽样范围内未发现 SSH 暴力破解或异常失败记录。"
+		} else {
+			summary = "未在最近日志中发现 SSH 暴力破解或异常失败记录。"
+		}
+		recommendation = "保持安全日志留存与告警观察。"
 	}
+
+	if len(incompleteReasons) > 0 {
+		f.Status = CheckIncomplete
+		reasonText := strings.Join(incompleteReasons, "；")
+		if totalValid && totalFailed > 0 {
+			f.Severity = severity
+			f.Summary = fmt.Sprintf("SSH 认证日志采集不完整（%s）；已确认的记录显示：%s", reasonText, summary)
+			f.Recommendation = recommendation
+			f.RemediationTemplate = template
+			f.Evidence = truncateEvidence("采集状态: 未完成（"+reasonText+"）\n"+evidence, maxEvidenceRunes)
+			return f
+		}
+		f.Severity = SeverityInfo
+		f.Summary = fmt.Sprintf("SSH 认证日志核查未完成（%s），无法确认是否存在 SSH 暴力破解或异常失败。", reasonText)
+		f.Recommendation = "确认采集账号可读取 journalctl 或 /var/log/auth.log、/var/log/secure 后复检。"
+		evParts := []string{"采集状态: 未完成（" + reasonText + "）"}
+		if unreadableMarker {
+			evParts = append(evParts, "UNREADABLE")
+		}
+		if journalStatus != "" {
+			evParts = append(evParts, "JOURNALCTL_STATUS="+journalStatus)
+		}
+		if journalRC != "" {
+			evParts = append(evParts, "JOURNALCTL_RC="+journalRC)
+		}
+		if source != "" {
+			evParts = append(evParts, "SOURCE="+source)
+		}
+		if totalSeen && !totalValid {
+			evParts = append(evParts, "TOTAL_FAILED 字段无效")
+		}
+		f.Evidence = truncateEvidence(strings.Join(evParts, "\n"), maxEvidenceRunes)
+		return f
+	}
+
+	f.Severity = severity
+	f.Summary = summary
+	f.Recommendation = recommendation
+	f.RemediationTemplate = template
+	f.Evidence = truncateEvidence(evidence, maxEvidenceRunes)
 	return f
 }
 

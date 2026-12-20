@@ -25,21 +25,59 @@ var builtinAuditSnippets = []auditCheckSnippet{
 		id:       FindingSSHConfig,
 		taskName: "采集 SSH 服务安全配置 (ssh_config)",
 		script: `echo "===FK_AUDIT:ssh_config==="
-if [ -r /etc/ssh/sshd_config ]; then
-  grep -iE "^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PermitEmptyPasswords|Port)[[:space:]]+" /etc/ssh/sshd_config 2>/dev/null || true
-  for f in /etc/ssh/sshd_config.d/*.conf; do
-    [ -r "$f" ] && [ -f "$f" ] && grep -iE "^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PermitEmptyPasswords|Port)[[:space:]]+" "$f" 2>/dev/null || true
-  done
+echo "SSHD_CONFIG_SCOPE=config_text"
+if [ -e /etc/ssh/sshd_config ]; then
+  if [ -f /etc/ssh/sshd_config ] && [ -r /etc/ssh/sshd_config ]; then
+    echo "SSHD_CONFIG_READABLE=true"
+    grep -iE "^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PermitEmptyPasswords|Port)[[:space:]]+" /etc/ssh/sshd_config 2>/dev/null || true
+  else
+    echo "SSHD_CONFIG_READABLE=false"
+    echo "SSHD_UNREADABLE"
+  fi
 else
-  echo "SSHD_UNREADABLE"
+  echo "SSHD_CONFIG_READABLE=false"
+  echo "SSHD_MISSING"
 fi
-ak_user=0
-if [ -n "${HOME:-}" ] && [ -r "$HOME/.ssh/authorized_keys" ]; then
-  ak_user=$(grep -E "^[[:space:]]*(ssh-|ecdsa-|sk-)" "$HOME/.ssh/authorized_keys" 2>/dev/null | wc -l | tr -d " ")
+if [ -d /etc/ssh/sshd_config.d ]; then
+  if [ -r /etc/ssh/sshd_config.d ] && [ -x /etc/ssh/sshd_config.d ]; then
+    for f in /etc/ssh/sshd_config.d/*.conf; do
+      [ -e "$f" ] || continue
+      if [ -f "$f" ] && [ -r "$f" ]; then
+        echo "SSHD_DROPIN_READABLE=true"
+        grep -iE "^[[:space:]]*(PermitRootLogin|PasswordAuthentication|PermitEmptyPasswords|Port)[[:space:]]+" "$f" 2>/dev/null || true
+      else
+        echo "SSHD_DROPIN_UNREADABLE"
+      fi
+    done
+  else
+    echo "SSHD_DROPIN_DIR_UNREADABLE"
+  fi
+fi
+ak_user="UNREADABLE"
+if [ -n "${HOME:-}" ]; then
+  if [ -f "$HOME/.ssh/authorized_keys" ] && [ -r "$HOME/.ssh/authorized_keys" ]; then
+    ak_user=$(grep -E "^[[:space:]]*(ssh-|ecdsa-|sk-)" "$HOME/.ssh/authorized_keys" 2>/dev/null | wc -l | tr -d " ")
+  elif [ ! -e "$HOME/.ssh/authorized_keys" ]; then
+    if [ -d "$HOME/.ssh" ]; then
+      if [ -r "$HOME/.ssh" ] && [ -x "$HOME/.ssh" ]; then
+        ak_user=0
+      fi
+    elif [ -r "$HOME" ] && [ -x "$HOME" ]; then
+      ak_user=0
+    fi
+  fi
 fi
 ak_root="UNREADABLE"
-if [ -r /root/.ssh/authorized_keys ]; then
+if [ -f /root/.ssh/authorized_keys ] && [ -r /root/.ssh/authorized_keys ]; then
   ak_root=$(grep -E "^[[:space:]]*(ssh-|ecdsa-|sk-)" /root/.ssh/authorized_keys 2>/dev/null | wc -l | tr -d " ")
+elif [ ! -e /root/.ssh/authorized_keys ]; then
+  if [ -d /root/.ssh ]; then
+    if [ -r /root/.ssh ] && [ -x /root/.ssh ]; then
+      ak_root=0
+    fi
+  elif [ -r /root ] && [ -x /root ]; then
+    ak_root=0
+  fi
 fi
 echo "AUTHORIZED_KEYS_USER=$ak_user"
 echo "AUTHORIZED_KEYS_ROOT=$ak_root"`,
@@ -50,32 +88,69 @@ echo "AUTHORIZED_KEYS_ROOT=$ak_root"`,
 		script: `echo "===FK_AUDIT:ssh_bruteforce==="
 auth_source=""
 auth_lines=""
+auth_window=""
 if command -v journalctl >/dev/null 2>&1; then
-  jout=$(timeout 4 journalctl -u ssh -u sshd --since "24 hours ago" --no-pager 2>&1 || true)
-  if ! printf "%s" "$jout" | grep -qiE "not seeing messages|Insufficient permissions|No journal files"; then
-    auth_source="journalctl"
-    auth_lines=$(printf "%s\n" "$jout" | grep -E "Failed password|Invalid user" 2>/dev/null || true)
+  if command -v timeout >/dev/null 2>&1; then
+    jout=$(timeout 4 journalctl -u ssh -u sshd --since "24 hours ago" --no-pager 2>&1)
+    jrc=$?
+    if [ "$jrc" -eq 124 ] || [ "$jrc" -eq 137 ]; then
+      echo "JOURNALCTL_STATUS=timeout"
+      echo "JOURNALCTL_RC=$jrc"
+    elif [ "$jrc" -ne 0 ]; then
+      echo "JOURNALCTL_STATUS=error"
+      echo "JOURNALCTL_RC=$jrc"
+    elif printf "%s" "$jout" | grep -qiE "not seeing messages|Insufficient permissions|No journal files"; then
+      echo "JOURNALCTL_STATUS=unavailable"
+      echo "JOURNALCTL_RC=0"
+    else
+      echo "JOURNALCTL_STATUS=ok"
+      echo "JOURNALCTL_RC=0"
+      auth_source="journalctl"
+      auth_window="journalctl:24h"
+      auth_lines=$(printf "%s\n" "$jout" | grep -E "Failed password|Invalid user" 2>/dev/null || true)
+    fi
+  else
+    echo "JOURNALCTL_STATUS=timeout_unavailable"
   fi
+else
+  echo "JOURNALCTL_STATUS=not_installed"
 fi
 if [ -z "$auth_source" ]; then
-  if [ -r /var/log/auth.log ]; then
-    auth_source="/var/log/auth.log"
-    auth_lines=$(tail -n 5000 /var/log/auth.log 2>/dev/null | grep -E "Failed password|Invalid user" 2>/dev/null || true)
-  elif [ -r /var/log/secure ]; then
-    auth_source="/var/log/secure"
-    auth_lines=$(tail -n 5000 /var/log/secure 2>/dev/null | grep -E "Failed password|Invalid user" 2>/dev/null || true)
-  fi
+  for f in /var/log/auth.log /var/log/secure; do
+    if [ -r "$f" ] && [ -f "$f" ]; then
+      tailout=$(tail -n 5000 "$f" 2>/dev/null)
+      trc=$?
+      if [ "$trc" -eq 0 ]; then
+        auth_source="$f"
+        auth_window="tail:5000-lines"
+        auth_lines=$(printf "%s\n" "$tailout" | grep -E "Failed password|Invalid user" 2>/dev/null || true)
+        break
+      else
+        echo "LOGFILE_STATUS=read_error"
+      fi
+    fi
+  done
 fi
 if [ -z "$auth_source" ]; then
+  echo "COLLECT_STATUS=unreadable"
   echo "UNREADABLE"
 else
   echo "SOURCE=$auth_source"
+  if [ "$auth_window" = "journalctl:24h" ]; then
+    echo "WINDOW=journalctl:24h"
+  else
+    echo "SAMPLE=tail:5000-lines"
+  fi
   if [ -z "$auth_lines" ]; then
     echo "TOTAL_FAILED=0"
+    echo "DETAIL_SHOWN=0"
   else
     cnt=$(printf "%s\n" "$auth_lines" | wc -l | tr -d " ")
     echo "TOTAL_FAILED=$cnt"
-    printf "%s\n" "$auth_lines" | tail -n 500
+    shown=$(printf "%s\n" "$auth_lines" | tail -n 500)
+    shown_cnt=$(printf "%s\n" "$shown" | wc -l | tr -d " ")
+    echo "DETAIL_SHOWN=$shown_cnt"
+    printf "%s\n" "$shown"
   fi
 fi`,
 	},
