@@ -74,9 +74,3 @@ func (a *App) GetAuditPlanRelease(id int64) (sdk.AuditPlanDocument, error) {
 	}
 	return a.sdk.GetAuditPlanRelease(id)
 }
-func (a *App) PreviewAuditMigration(projectID int64, english bool) (sdk.AuditMigrationPreview, error) {
-	if a.sdk == nil {
-		return sdk.AuditMigrationPreview{}, errAuditSDK
-	}
-	return a.sdk.PreviewAuditMigration(projectID, english)
-}

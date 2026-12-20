@@ -59,9 +59,9 @@ func TestBuiltinCoverageRequiresCompletion(t *testing.T) {
 		})
 	}
 	full := ParseBuiltinHostOutput(HostMeta{}, sample, DefaultAuditPolicy(), false)
-	partial := ParseHostOutput(HostMeta{}, sample)
-	if !full.ScoreUnavailable || full.ApplicableChecks != 8 || partial.ScoreUnavailable || partial.ApplicableChecks != 1 || partial.Score != 80 {
-		t.Fatalf("builtin %+v, playbook %+v", full, partial)
+	parsed := ParseHostOutput(HostMeta{}, sample)
+	if !full.ScoreUnavailable || full.ApplicableChecks != 8 || !parsed.ScoreUnavailable || parsed.ApplicableChecks != 8 {
+		t.Fatalf("builtin %+v, parsed %+v", full, parsed)
 	}
 	none := ParseBuiltinHostOutput(HostMeta{}, sample+end, AuditPolicy{DisabledChecks: BuiltinCheckIDs()}, false)
 	if !none.ScoreUnavailable || none.ApplicableChecks != 0 || none.HighCount != 0 {

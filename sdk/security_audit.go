@@ -20,7 +20,7 @@ const (
 	perHostSecurityAuditTimeout = 30 * time.Second
 )
 
-// SecurityAuditOptions 控制一次安全体检的触发元信息、并发度、自定义剧本和基线规则。
+// SecurityAuditOptions 控制一次安全体检的触发元信息、并发度、发布版本和基线规则。
 type SecurityAuditOptions struct {
 	ReleaseID         int64                      `json:"release_id,omitempty"`
 	TriggerSource     string                     `json:"trigger_source"`
@@ -28,11 +28,10 @@ type SecurityAuditOptions struct {
 	ScheduledTaskName string                     `json:"scheduled_task_name"`
 	TargetSummary     string                     `json:"target_summary"`
 	Concurrency       int                        `json:"concurrency"`
-	PlaybookID        int64                      `json:"playbook_id,omitempty"`
 	Policy            *securityaudit.AuditPolicy `json:"policy,omitempty"`
 }
 
-// RunSecurityAudit 对指定资产执行安全基线体检（内置只读采集或自定义巡检剧本）并持久化完整报告。
+// RunSecurityAudit 对指定资产执行安全基线体检（内置只读采集或只读体检方案发布版本）并持久化完整报告。
 func (a *FleetKite) RunSecurityAudit(
 	ctx context.Context,
 	hostIDs []int64,
@@ -56,7 +55,7 @@ func (a *FleetKite) RunSecurityAudit(
 
 	var release *preparedRelease
 	if opts.ReleaseID != 0 {
-		if opts.ReleaseID < 0 || opts.PlaybookID != 0 || opts.Policy != nil {
+		if opts.ReleaseID < 0 || opts.Policy != nil {
 			return nil, errReleaseUnavailable
 		}
 		var err error
@@ -116,72 +115,58 @@ func (a *FleetKite) RunSecurityAudit(
 
 	startedAt := time.Now()
 	sourceType := securityaudit.SourceTypeBuiltin
+	var playbookID int64
 	var playbookName string
-	var hostReports []securityaudit.HostReport
-
-	if opts.PlaybookID > 0 {
-		project, err := a.store.GetProject(opts.PlaybookID)
-		if err != nil {
-			return nil, err
-		}
-		sourceType = securityaudit.SourceTypePlaybook
-		playbookName = project.Name
-		hostReports, err = a.runPlaybookSecurityAudit(ctx, hosts, project.ID, opts, concurrency, policy, onProgress)
-		if err != nil {
-			return nil, err
-		}
+	var script string
+	if release != nil {
+		sourceType = securityaudit.SourceTypeAuditPlan
+		playbookID, playbookName = release.PlanID, release.Name
+	} else if len(policy.DisabledChecks) == len(securityaudit.BuiltinCheckIDs()) {
+		return nil, errors.New("至少启用一项安全检查后再运行体检")
 	} else {
-		var script string
-		if release != nil {
-			sourceType = securityaudit.SourceTypeAuditPlan
-			opts.PlaybookID, playbookName = release.PlanID, release.Name
-		} else if len(policy.DisabledChecks) == len(securityaudit.BuiltinCheckIDs()) {
-			return nil, errors.New("至少启用一项安全检查后再运行体检")
-		} else {
-			script = securityaudit.BuildCollectScriptWithPolicy(policy)
-		}
-		hostReports = make([]securityaudit.HostReport, len(hosts))
-		sem := make(chan struct{}, workerLimit)
-		var scannedCounter atomic.Int32
-		var wg sync.WaitGroup
-
-		for i, host := range hosts {
-			i, host := i, host
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					hostReports[i] = unreachableHostReport(host, ctx.Err())
-					emitAuditProgress(onProgress, len(hosts), int(scannedCounter.Add(1)), hostReports[i])
-					return
-				}
-
-				var hr securityaudit.HostReport
-				if release != nil {
-					target, open, err := a.auditTarget(host)
-					if err != nil {
-						hr = unreachableHostReport(host, err)
-					} else {
-						hr = runPlanTarget(ctx, release.plan, target, open)
-					}
-				} else {
-					hr = a.auditSingleHost(ctx, host, script, policy)
-				}
-				hostReports[i] = hr
-				emitAuditProgress(onProgress, len(hosts), int(scannedCounter.Add(1)), hr)
-			}()
-		}
-		wg.Wait()
+		script = securityaudit.BuildCollectScriptWithPolicy(policy)
 	}
+	hostReports := make([]securityaudit.HostReport, len(hosts))
+	sem := make(chan struct{}, workerLimit)
+	var scannedCounter atomic.Int32
+	var wg sync.WaitGroup
+
+	for i, host := range hosts {
+		i, host := i, host
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				hostReports[i] = unreachableHostReport(host, ctx.Err())
+				emitAuditProgress(onProgress, len(hosts), int(scannedCounter.Add(1)), hostReports[i])
+				return
+			}
+
+			var hr securityaudit.HostReport
+			if release != nil {
+				target, open, err := a.auditTarget(host)
+				if err != nil {
+					hr = unreachableHostReport(host, err)
+				} else {
+					hr = runPlanTarget(ctx, release.plan, target, open)
+				}
+			} else {
+				hr = a.auditSingleHost(ctx, host, script, policy)
+			}
+			hostReports[i] = hr
+			emitAuditProgress(onProgress, len(hosts), int(scannedCounter.Add(1)), hr)
+		}()
+	}
+	wg.Wait()
 
 	endedAt := time.Now()
 	report := &securityaudit.Report{
 		TriggerSource:     triggerSource,
 		SourceType:        sourceType,
-		PlaybookID:        opts.PlaybookID,
+		PlaybookID:        playbookID,
 		PlaybookName:      playbookName,
 		ScheduledTaskID:   opts.ScheduledTaskID,
 		ScheduledTaskName: opts.ScheduledTaskName,
@@ -264,247 +249,6 @@ func (r *ExecutionRunner) RunSecurityAudit(
 	onProgress func(securityaudit.Progress),
 ) (*securityaudit.Report, error) {
 	return r.sdk.RunSecurityAudit(ctx, hostIDs, opts, onProgress)
-}
-
-type playbookTaskRecord struct {
-	taskName string
-	status   string
-	err      string
-	output   string
-}
-
-type playbookHostState struct {
-	mu              sync.Mutex
-	host            *store.Host
-	unreachable     bool
-	unreachErr      string
-	outputBuf       auditLimitedBuffer
-	tasks           []playbookTaskRecord
-	progressEmitted bool
-}
-
-func (a *FleetKite) runPlaybookSecurityAudit(
-	ctx context.Context,
-	hosts []*store.Host,
-	playbookID int64,
-	opts SecurityAuditOptions,
-	concurrency int,
-	policy securityaudit.AuditPolicy,
-	onProgress func(securityaudit.Progress),
-) ([]securityaudit.HostReport, error) {
-	uniqueIPs := make([]string, 0, len(hosts))
-	seenIP := make(map[string]bool, len(hosts))
-	states := make([]*playbookHostState, len(hosts))
-	byAssetID := make(map[int64]*playbookHostState, len(hosts))
-	byIP := make(map[string][]*playbookHostState, len(hosts))
-
-	for i, h := range hosts {
-		st := &playbookHostState{host: h}
-		states[i] = st
-		byAssetID[h.ID] = st
-		ip := strings.TrimSpace(h.IP)
-		if ip != "" {
-			byIP[ip] = append(byIP[ip], st)
-			if !seenIP[ip] {
-				seenIP[ip] = true
-				uniqueIPs = append(uniqueIPs, ip)
-			}
-		}
-	}
-
-	execTrigger := strings.TrimSpace(opts.TriggerSource)
-	if execTrigger == "" || execTrigger == "manual" {
-		execTrigger = "security_audit"
-	}
-
-	execOpts := ExecutionOptions{
-		restrictInventory: true,
-		Limit:             strings.Join(uniqueIPs, ","),
-		Concurrency:       concurrency,
-		TriggerSource:     execTrigger,
-		ScheduledTaskID:   opts.ScheduledTaskID,
-		ScheduledTaskName: opts.ScheduledTaskName,
-	}
-
-	var scannedCounter atomic.Int32
-	var anyActivity atomic.Bool
-
-	resolveTargets := func(p Progress) []*playbookHostState {
-		if p.AssetID > 0 {
-			if st, ok := byAssetID[p.AssetID]; ok {
-				return []*playbookHostState{st}
-			}
-		}
-		if ip := strings.TrimSpace(p.Host); ip != "" {
-			return byIP[ip]
-		}
-		return nil
-	}
-
-	hook := func(p Progress) {
-		targets := resolveTargets(p)
-		if len(targets) == 0 {
-			return
-		}
-		anyActivity.Store(true)
-		for _, st := range targets {
-			st.mu.Lock()
-			switch p.Type {
-			case "task_end":
-				st.tasks = append(st.tasks, playbookTaskRecord{
-					taskName: p.Task,
-					status:   p.Status,
-					err:      p.Err,
-					output:   p.Line,
-				})
-				if p.Line != "" {
-					_, _ = st.outputBuf.Write([]byte(p.Line + "\n"))
-				}
-			case "output":
-				if p.Line != "" {
-					_, _ = st.outputBuf.Write([]byte(p.Line + "\n"))
-				}
-			case "host_end":
-				if p.Status == "failed" && len(st.tasks) == 0 {
-					st.unreachable = true
-					st.unreachErr = p.Err
-				}
-				if !st.progressEmitted {
-					st.progressEmitted = true
-					status := securityaudit.HostStatusScanned
-					if st.unreachable {
-						status = securityaudit.HostStatusUnreachable
-					}
-					st.mu.Unlock()
-					emitAuditProgress(onProgress, len(hosts), int(scannedCounter.Add(1)), securityaudit.HostReport{
-						HostID: st.host.ID,
-						Name:   st.host.Name,
-						IP:     st.host.IP,
-						Status: status,
-					})
-					continue
-				}
-			}
-			st.mu.Unlock()
-		}
-	}
-
-	runErr := a.Runner().ExecuteWithOptions(ctx, playbookID, execOpts, hook)
-	if runErr != nil && !anyActivity.Load() {
-		return nil, runErr
-	}
-
-	reports := make([]securityaudit.HostReport, len(hosts))
-	for i, st := range states {
-		st.mu.Lock()
-		h := st.host
-		port := h.Port
-		if port <= 0 {
-			port = 22
-		}
-		meta := securityaudit.HostMeta{
-			HostID: h.ID,
-			Name:   h.Name,
-			IP:     h.IP,
-			Port:   port,
-			User:   h.User,
-		}
-		collected := st.outputBuf.String()
-		var hr securityaudit.HostReport
-
-		switch {
-		case st.unreachable:
-			hr = unreachableHostReport(h, errors.New(st.unreachErr))
-		case strings.Contains(collected, "===FK_AUDIT:") || strings.Contains(collected, "===FK_AUDIT_CUSTOM:"):
-			hr = securityaudit.ParseHostOutputWithPolicy(meta, collected, policy)
-		case len(st.tasks) == 0:
-			errMsg := "自定义巡检剧本未对该主机执行任何任务"
-			if runErr != nil {
-				errMsg = runErr.Error()
-			}
-			hr = securityaudit.HostReport{
-				HostID:   meta.HostID,
-				Name:     meta.Name,
-				IP:       meta.IP,
-				Port:     meta.Port,
-				User:     meta.User,
-				Status:   securityaudit.HostStatusError,
-				Error:    errMsg,
-				Grade:    securityaudit.GradeUnreachable,
-				Findings: []securityaudit.Finding{},
-			}
-		default:
-			hr = buildFallbackPlaybookHostReport(meta, st.tasks)
-		}
-		needProgress := !st.progressEmitted
-		st.progressEmitted = true
-		st.mu.Unlock()
-
-		reports[i] = hr
-		if needProgress {
-			emitAuditProgress(onProgress, len(hosts), int(scannedCounter.Add(1)), hr)
-		}
-	}
-	return reports, nil
-}
-
-func buildFallbackPlaybookHostReport(meta securityaudit.HostMeta, tasks []playbookTaskRecord) securityaudit.HostReport {
-	hr := securityaudit.HostReport{
-		HostID: meta.HostID,
-		Name:   meta.Name,
-		IP:     meta.IP,
-		Port:   meta.Port,
-		User:   meta.User,
-		Status: securityaudit.HostStatusScanned,
-	}
-	findings := make([]securityaudit.Finding, 0, len(tasks))
-	for idx, rec := range tasks {
-		title := strings.TrimSpace(rec.taskName)
-		if title == "" {
-			title = fmt.Sprintf("巡检任务 #%d", idx+1)
-		}
-		ev := cleanTaskLineOutput(rec.output)
-		if len([]rune(ev)) > 1024 {
-			ev = string([]rune(ev)[:1021]) + "..."
-		}
-		f := securityaudit.Finding{
-			ID:       fmt.Sprintf("task_%d", idx+1),
-			Category: securityaudit.CategoryPlaybook,
-			Title:    title,
-			Evidence: ev,
-		}
-		switch rec.status {
-		case "failed":
-			f.Severity = securityaudit.SeverityHigh
-			f.Summary = strings.TrimSpace(rec.err)
-			if f.Summary == "" {
-				f.Summary = "任务执行失败。"
-			}
-			f.Recommendation = "检查该任务对应的远端主机配置或命令输出，排查异常原因。"
-		case "skipped":
-			f.Severity = securityaudit.SeverityInfo
-			f.Summary = "任务被跳过（条件未满足或处于预检模式）。"
-		default:
-			f.Severity = securityaudit.SeverityPass
-			f.Summary = fmt.Sprintf("任务执行通过（状态：%s）。", rec.status)
-		}
-		findings = append(findings, f)
-	}
-	securityaudit.FinalizeHostFindings(&hr, findings)
-	return hr
-}
-
-func cleanTaskLineOutput(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	for _, prefix := range []string{
-		"Command executed successfully. Output:\n",
-		"Command executed successfully. Output:",
-	} {
-		if strings.HasPrefix(trimmed, prefix) {
-			return strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
-		}
-	}
-	return trimmed
 }
 
 func (a *FleetKite) auditSingleHost(ctx context.Context, host *store.Host, script string, policy securityaudit.AuditPolicy) securityaudit.HostReport {

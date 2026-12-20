@@ -95,11 +95,7 @@ func (s *Store) CreateSecurityAuditReport(report *securityaudit.Report) (int64, 
 	}
 	sourceType := report.SourceType
 	if sourceType == "" {
-		if report.PlaybookID > 0 {
-			sourceType = securityaudit.SourceTypePlaybook
-		} else {
-			sourceType = securityaudit.SourceTypeBuiltin
-		}
+		sourceType = securityaudit.SourceTypeBuiltin
 	}
 	rawJSON, err := json.Marshal(report)
 	if err != nil {

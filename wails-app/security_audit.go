@@ -83,78 +83,32 @@ func (a *App) ResetSecurityAuditPolicy() (securityaudit.AuditPolicy, error) {
 	return reset, err
 }
 
-// CreateAuditPlaybook 基于当前基线规则与目标主机生成可编辑的标准巡检剧本并存入项目库。
-func (a *App) CreateAuditPlaybook(hostIDs []int64) (int64, error) {
-	if a.sdk == nil {
-		return 0, errors.New("SDK not initialized")
-	}
-	seen := make(map[int64]bool, len(hostIDs))
-	remHosts := make([]securityaudit.RemediationHost, 0, len(hostIDs))
-	for _, id := range hostIDs {
-		if id <= 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		h, err := a.sdk.Store().GetHost(id)
-		if err != nil {
-			return 0, fmt.Errorf("asset %d: %w", id, err)
-		}
-		port := h.Port
-		if port <= 0 {
-			port = 22
-		}
-		remHosts = append(remHosts, securityaudit.RemediationHost{
-			HostID: h.ID,
-			Name:   h.Name,
-			IP:     h.IP,
-			Port:   port,
-			User:   h.User,
-		})
-	}
-
-	policy, err := a.sdk.Store().GetSecurityAuditPolicy()
-	if err != nil {
-		return 0, err
-	}
-	baseName, yamlContent, err := securityaudit.BuildAuditPlaybook(remHosts, policy)
-	if err != nil {
-		return 0, err
-	}
-	projectName := fmt.Sprintf("%s (%s)", baseName, time.Now().Format("2006-01-02"))
-	projectID, _, err := a.sdk.Store().CreateImportedProject(projectName, yamlContent, "")
-	if err != nil {
-		return 0, err
-	}
-	return projectID, nil
-}
-
 // RunSecurityAuditByTarget 按范围（all / groups / hosts）解析目标主机并执行安全体检。
 func (a *App) RunSecurityAuditByTarget(scope string, groupIDs []int64, hostIDs []int64) (*securityaudit.Report, error) {
-	return a.RunSecurityAuditWithOptions(scope, groupIDs, hostIDs, 0)
+	return a.RunSecurityAuditWithOptions(scope, groupIDs, hostIDs)
 }
 
-// RunSecurityAuditWithOptions 按目标范围与可选自定义巡检剧本 ID 执行安全体检并持久化报告。
-func (a *App) RunSecurityAuditWithOptions(scope string, groupIDs []int64, hostIDs []int64, playbookID int64) (*securityaudit.Report, error) {
-	return a.runSecurityTarget(scope, groupIDs, hostIDs, playbookID, 0)
+// RunSecurityAuditWithOptions 按目标范围执行内置只读安全基线体检并持久化报告。
+func (a *App) RunSecurityAuditWithOptions(scope string, groupIDs []int64, hostIDs []int64) (*securityaudit.Report, error) {
+	return a.runSecurityTarget(scope, groupIDs, hostIDs, 0)
 }
 
 func (a *App) RunSecurityAuditRelease(scope string, groupIDs []int64, hostIDs []int64, releaseID int64) (*securityaudit.Report, error) {
 	if releaseID <= 0 {
 		return nil, errors.New("a published audit version is required")
 	}
-	return a.runSecurityTarget(scope, groupIDs, hostIDs, 0, releaseID)
+	return a.runSecurityTarget(scope, groupIDs, hostIDs, releaseID)
 }
 
-func (a *App) runSecurityTarget(scope string, groupIDs []int64, hostIDs []int64, playbookID, releaseID int64) (*securityaudit.Report, error) {
+func (a *App) runSecurityTarget(scope string, groupIDs []int64, hostIDs []int64, releaseID int64) (*securityaudit.Report, error) {
 	if a.sdk == nil {
 		return nil, errors.New("SDK not initialized")
 	}
 	ref := store.SecurityAuditTargetRef{
-		Scope:      scope,
-		GroupIDs:   groupIDs,
-		HostIDs:    hostIDs,
-		PlaybookID: playbookID,
-		ReleaseID:  releaseID,
+		Scope:     scope,
+		GroupIDs:  groupIDs,
+		HostIDs:   hostIDs,
+		ReleaseID: releaseID,
 	}
 	resolvedIDs, summary, err := a.sdk.Store().ResolveSecurityAuditHostIDs(ref)
 	if err != nil {
@@ -163,18 +117,13 @@ func (a *App) runSecurityTarget(scope string, groupIDs []int64, hostIDs []int64,
 	if len(resolvedIDs) == 0 {
 		return nil, errors.New("所选目标范围内暂无主机资产")
 	}
-	if playbookID > 0 {
-		if _, err := a.sdk.Store().GetProject(playbookID); err != nil {
-			return nil, err
-		}
-	}
 	report, err := a.sdk.RunSecurityAudit(
 		a.runtimeContext(),
 		resolvedIDs,
 		sdk.SecurityAuditOptions{
 			TriggerSource: "manual",
 			TargetSummary: summary,
-			PlaybookID:    playbookID, ReleaseID: releaseID,
+			ReleaseID:     releaseID,
 		},
 		func(p securityaudit.Progress) {
 			a.emitEvent("security:progress", p)

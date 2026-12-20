@@ -119,8 +119,11 @@ func TestAuditEvidenceContract(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				report := securityaudit.ParseHostOutput(contractMeta(), tc.raw)
-				if len(report.Findings) != 1 {
-					t.Fatalf("len(Findings) = %d, want 1 for partial built-in output; findings=%+v", len(report.Findings), report.Findings)
+				if len(report.Findings) != 8 {
+					t.Fatalf("len(Findings) = %d, want 8 for built-in output; findings=%+v", len(report.Findings), report.Findings)
+				}
+				if !report.ScoreUnavailable || report.CompletedChecks != 1 || report.ApplicableChecks != 8 {
+					t.Fatalf("unexpected coverage for incomplete built-in output: %+v", report)
 				}
 				finding := contractFinding(t, report, securityaudit.FindingExposedPorts)
 				if finding.Severity != securityaudit.SeverityHigh {
@@ -222,41 +225,6 @@ func TestAuditEvidenceContract(t *testing.T) {
 		}
 		if len(report.Findings) != 8 {
 			t.Errorf("len(Findings) = %d, want 8 including disabled findings", len(report.Findings))
-		}
-	})
-
-	t.Run("legacy_partial_custom_evidence_item_is_preserved", func(t *testing.T) {
-		raw := "===FK_AUDIT:meta===\nHOSTNAME=legacy-custom\nNPROC=2\n" +
-			"===FK_AUDIT:ssh_config===\n" +
-			"PasswordAuthentication no\nAUTHORIZED_KEYS_USER=1\n" +
-			"===FK_AUDIT_CUSTOM:tls_expiry|HIGH|SSL 证书临期检查===\n" +
-			"SUMMARY: 证书将在 3 天内过期。\n" +
-			"RECOMMENDATION: 立即执行 certbot renew 续期证书。\n" +
-			"notAfter=2026-12-01\n"
-
-		report := securityaudit.ParseHostOutput(contractMeta(), raw)
-		if len(report.Findings) != 2 {
-			t.Fatalf("len(Findings) = %d, want 2 for partial legacy playbook; findings=%+v", len(report.Findings), report.Findings)
-		}
-		custom := contractFinding(t, report, "tls_expiry")
-		if custom.Category != securityaudit.CategoryCustom {
-			t.Errorf("custom Category = %q, want %q", custom.Category, securityaudit.CategoryCustom)
-		}
-		if custom.Severity != securityaudit.SeverityHigh {
-			t.Errorf("custom Severity = %q, want %q", custom.Severity, securityaudit.SeverityHigh)
-		}
-		if !strings.Contains(custom.Evidence, "notAfter=2026-12-01") {
-			t.Errorf("custom Evidence = %q, want to retain notAfter=2026-12-01", custom.Evidence)
-		}
-		if !strings.Contains(custom.Recommendation, "certbot renew") {
-			t.Errorf("custom Recommendation = %q, want to retain certbot renew guidance", custom.Recommendation)
-		}
-		if custom.Status == securityaudit.CheckIncomplete || custom.Status == securityaudit.CheckDisabled {
-			t.Errorf("custom Status = %q, want preserved evidence item to remain checked/legacy", custom.Status)
-		}
-		sshConfig := contractFinding(t, report, securityaudit.FindingSSHConfig)
-		if sshConfig.Status == securityaudit.CheckIncomplete || sshConfig.Status == securityaudit.CheckDisabled {
-			t.Errorf("ssh_config Status = %q, want present built-in section to remain checked/legacy", sshConfig.Status)
 		}
 	})
 }

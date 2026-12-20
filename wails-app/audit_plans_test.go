@@ -36,9 +36,6 @@ func TestDesktopAuditPlanLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.RunSecurityAuditWithOptions("hosts", nil, []int64{id}, plan.ID); err == nil {
-		t.Fatal("allowed restricted plan through legacy playbook runner")
-	}
 	report, err := a.RunAuditPlanTrial(*base, id)
 	if err != nil || report.SourceType != securityaudit.SourceTypeAuditPlan || report.ScannedHosts != 1 || report.Hosts[0].ApplicableChecks != 0 || !report.ScoreUnavailable {
 		t.Fatalf("unexpected disabled trial: %+v %v", report, err)

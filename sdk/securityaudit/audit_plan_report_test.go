@@ -133,14 +133,14 @@ func TestLegacyReportsRemainCompatible(t *testing.T) {
 		t.Fatalf("RenderHTMLReport failed: %v", err)
 	}
 	html := string(raw)
-	for _, want := range []string{"自定义巡检剧本（旧巡检剧本）", "80 分", "良好"} {
+	for _, want := range []string{"内置 8 项基线", "80 分", "良好"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("legacy playbook HTML missing %q", want)
 		}
 	}
-	for _, notWant := range []string{"只读体检方案", "协议版本", "方案摘要", "锁定插件摘要", "方案 ID"} {
+	for _, notWant := range []string{"自定义巡检剧本", "传统推断评分", "只读体检方案", "协议版本", "方案摘要", "锁定插件摘要", "方案 ID"} {
 		if strings.Contains(html, notWant) {
-			t.Fatalf("legacy playbook HTML must not render audit-plan metadata %q", notWant)
+			t.Fatalf("legacy playbook HTML must not render removed or audit-plan metadata %q", notWant)
 		}
 	}
 

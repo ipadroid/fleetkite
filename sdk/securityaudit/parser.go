@@ -50,13 +50,13 @@ func ParseHostOutput(meta HostMeta, rawOutput string) HostReport {
 	return ParseHostOutputWithPolicy(meta, rawOutput, DefaultAuditPolicy())
 }
 
-// ParseHostOutputWithPolicy 按指定基线规则解析采集输出（支持内置 8 项与自定义分段协议）并生成单机体检报告。
+// ParseHostOutputWithPolicy 按指定基线规则解析内置 8 项采集输出并生成单机体检报告。
 func ParseHostOutputWithPolicy(meta HostMeta, rawOutput string, policy AuditPolicy) HostReport {
 	return parseHostOutput(meta, rawOutput, policy, false, false)
 }
 
 // ParseBuiltinHostOutput requires the entire configured collection plan, even
-// when SSH disconnects before the end marker. Only playbooks may omit sections.
+// when SSH disconnects before the end marker.
 func ParseBuiltinHostOutput(meta HostMeta, rawOutput string, policy AuditPolicy, interrupted bool) HostReport {
 	return parseHostOutput(meta, rawOutput, policy, true, interrupted)
 }
@@ -88,16 +88,10 @@ func parseHostOutput(meta HostMeta, rawOutput string, policy AuditPolicy, builti
 		disabled[id] = true
 	}
 
-	// 若未输出 ===FK_AUDIT:end=== 但包含任意内置检查分段或自定义分段，视为局部自定义巡检剧本，仅输出出现的分段。
-	partialMode := !builtin && !parsed.hasEnd && (parsed.hasBuiltinCheck || len(parsed.customSections) > 0)
-
 	var findings []Finding
 	builtinOrder := BuiltinCheckIDs()
 	for _, id := range builtinOrder {
-		sec, present := parsed.sections[id]
-		if partialMode && !present {
-			continue
-		}
+		sec := parsed.sections[id]
 		if disabled[id] {
 			findings = append(findings, disabledFinding(id))
 			continue
@@ -132,14 +126,6 @@ func parseHostOutput(meta HostMeta, rawOutput string, policy AuditPolicy, builti
 		}
 		FinalizeHostFindings(&report, findings)
 		return report
-	}
-
-	usedIDs := make(map[string]bool, len(findings)+len(parsed.customSections))
-	for _, f := range findings {
-		usedIDs[f.ID] = true
-	}
-	for i, csec := range parsed.customSections {
-		findings = append(findings, parseCustomFinding(csec, i, usedIDs))
 	}
 
 	FinalizeHostFindings(&report, findings)
@@ -328,16 +314,9 @@ func BuildTopRisks(hosts []HostReport, limit int) []string {
 	return out
 }
 
-type customAuditSection struct {
-	header string
-	body   string
-}
-
 type parsedAuditSections struct {
-	sections        map[string]string
-	customSections  []customAuditSection
-	hasEnd          bool
-	hasBuiltinCheck bool
+	sections map[string]string
+	hasEnd   bool
 }
 
 func parseAuditSections(raw string) parsedAuditSections {
@@ -345,26 +324,16 @@ func parseAuditSections(raw string) parsedAuditSections {
 		sections: make(map[string]string),
 	}
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
-	var currentKind string // "builtin" | "custom" | ""
 	var currentName string
-	var currentCustomHeader string
 	var buf strings.Builder
 	flush := func() {
 		body := strings.TrimSpace(buf.String())
-		switch currentKind {
-		case "builtin":
-			if currentName != "" {
-				if existing, ok := res.sections[currentName]; ok && existing != "" && body != "" {
-					res.sections[currentName] = existing + "\n" + body
-				} else if !ok || body != "" {
-					res.sections[currentName] = body
-				}
+		if currentName != "" {
+			if existing, ok := res.sections[currentName]; ok && existing != "" && body != "" {
+				res.sections[currentName] = existing + "\n" + body
+			} else if !ok || body != "" {
+				res.sections[currentName] = body
 			}
-		case "custom":
-			res.customSections = append(res.customSections, customAuditSection{
-				header: currentCustomHeader,
-				body:   body,
-			})
 		}
 		buf.Reset()
 	}
@@ -374,26 +343,14 @@ func parseAuditSections(raw string) parsedAuditSections {
 			flush()
 			name := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "===FK_AUDIT:"), "==="))
 			if name == "end" {
-				currentKind = ""
 				currentName = ""
 				res.hasEnd = true
 			} else {
-				currentKind = "builtin"
 				currentName = name
-				if isValidBuiltinCheckID(name) {
-					res.hasBuiltinCheck = true
-				}
 			}
 			continue
 		}
-		if strings.HasPrefix(trimmed, "===FK_AUDIT_CUSTOM:") && strings.HasSuffix(trimmed, "===") {
-			flush()
-			currentKind = "custom"
-			currentName = ""
-			currentCustomHeader = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(trimmed, "===FK_AUDIT_CUSTOM:"), "==="))
-			continue
-		}
-		if currentKind != "" {
+		if currentName != "" {
 			buf.WriteString(line)
 			buf.WriteByte('\n')
 		}
@@ -426,97 +383,6 @@ func disabledFinding(id string) Finding {
 		TitleKey: info.titleKey,
 		Title:    info.title,
 		Summary:  "已按基线规则跳过该项检查（不计入扣分）。",
-	}
-}
-
-func parseCustomFinding(sec customAuditSection, index int, usedIDs map[string]bool) Finding {
-	parts := strings.SplitN(sec.header, "|", 3)
-	var rawID, rawSev, title string
-	switch len(parts) {
-	case 3:
-		rawID = strings.TrimSpace(parts[0])
-		rawSev = strings.TrimSpace(parts[1])
-		title = strings.TrimSpace(parts[2])
-	case 2:
-		rawSev = strings.TrimSpace(parts[0])
-		title = strings.TrimSpace(parts[1])
-	default:
-		title = strings.TrimSpace(sec.header)
-	}
-
-	sev := normalizeCustomSeverity(rawSev)
-	if title == "" {
-		if rawID != "" {
-			title = rawID
-		} else {
-			title = fmt.Sprintf("自定义检查 #%d", index+1)
-		}
-	}
-
-	id := rawID
-	if id == "" {
-		id = fmt.Sprintf("custom_%d", index+1)
-	}
-	baseID := id
-	for suffix := 2; usedIDs[id]; suffix++ {
-		id = fmt.Sprintf("%s_%d", baseID, suffix)
-	}
-	usedIDs[id] = true
-
-	var summaryParts []string
-	var recParts []string
-	var evLines []string
-	for _, line := range strings.Split(sec.body, "\n") {
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(trimmed, "SUMMARY:"):
-			if val := strings.TrimSpace(strings.TrimPrefix(trimmed, "SUMMARY:")); val != "" {
-				summaryParts = append(summaryParts, val)
-			}
-		case strings.HasPrefix(trimmed, "RECOMMENDATION:"):
-			if val := strings.TrimSpace(strings.TrimPrefix(trimmed, "RECOMMENDATION:")); val != "" {
-				recParts = append(recParts, val)
-			}
-		case trimmed != "":
-			evLines = append(evLines, line)
-		}
-	}
-
-	evidence := truncateEvidence(strings.Join(evLines, "\n"), maxEvidenceRunes)
-	summary := strings.Join(summaryParts, "；")
-	if summary == "" {
-		if evidence != "" {
-			summary = truncateEvidence(evidence, 160)
-		} else {
-			summary = fmt.Sprintf("自定义检查「%s」执行完成（等级：%s）。", title, sev)
-		}
-	}
-
-	return Finding{
-		ID:             id,
-		Category:       CategoryCustom,
-		Severity:       sev,
-		Title:          title,
-		Summary:        summary,
-		Evidence:       evidence,
-		Recommendation: strings.Join(recParts, "；"),
-	}
-}
-
-func normalizeCustomSeverity(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case SeverityHigh:
-		return SeverityHigh
-	case SeverityMedium:
-		return SeverityMedium
-	case SeverityLow:
-		return SeverityLow
-	case SeverityPass:
-		return SeverityPass
-	case SeverityInfo:
-		return SeverityInfo
-	default:
-		return SeverityInfo
 	}
 }
 

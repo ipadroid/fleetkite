@@ -410,7 +410,6 @@ func TestAppSecurityAuditPolicyCreatePlaybookAndScheduleIntegration(t *testing.T
 
 	app, cleanup := setupTestApp(t)
 	defer cleanup()
-	db := app.sdk.Store()
 
 	// 1. 规则配置读取、保存、校验与重置
 	script := app.GetSecurityAuditScript()
@@ -441,18 +440,37 @@ func TestAppSecurityAuditPolicyCreatePlaybookAndScheduleIntegration(t *testing.T
 		t.Fatal("script preview did not reflect the current policy")
 	}
 
-	// 2. 启动模拟 SSH，保存主机并验证另存为巡检剧本与自定义剧本生成安全报告
+	// 2. 启动模拟 SSH，保存主机并验证内置基线策略生效与三参 RunSecurityAuditWithOptions
 	mockOut := `===FK_AUDIT:meta===
-HOSTNAME=app-custom-node
+HOSTNAME=app-builtin-node
 NPROC=2
 ===FK_AUDIT:ssh_config===
 PasswordAuthentication no
 AUTHORIZED_KEYS_USER=1
+===FK_AUDIT:ssh_bruteforce===
+SOURCE=journalctl
+TOTAL_FAILED=0
 ===FK_AUDIT:exposed_ports===
 tcp LISTEN 0 128 0.0.0.0:6379 0.0.0.0:* users:(("redis-server",pid=1,fd=5))
-===FK_AUDIT_CUSTOM:tls_cert|medium|SSL 证书有效期===
-SUMMARY: 证书将于 12 天后到期
-RECOMMENDATION: 安排续期
+===FK_AUDIT:firewall_fail2ban===
+SVC_ufw=active
+SVC_fail2ban=active
+FAIL2BAN_PROC=running
+===FK_AUDIT:privileged_accounts===
+UID0=root,
+===FK_AUDIT:persistence_check===
+---TOP_PROCS---
+  PID %CPU COMMAND
+  1 1.0 systemd
+===FK_AUDIT:system_health===
+---DF---
+Filesystem Type 1024-blocks Used Available Capacity Mounted on
+/dev/sda1 ext4 1000 300 700 30% /
+---MEM---
+Mem:            2048        500        1000           0         548        1548
+---LOAD---
+0.10 0.10 0.10
+===FK_AUDIT:end===
 `
 	ip, port, pubKey := startMockAuditSSH(t, mockOut)
 	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0700); err != nil {
@@ -464,128 +482,37 @@ RECOMMENDATION: 安排续期
 	}
 
 	hostID, err := app.CreateHost(&sdk.Host{
-		Name: "Custom Playbook Host", IP: ip, Port: port, User: "ops", Password: "audit-secret-pw",
+		Name: "Builtin Policy Host", IP: ip, Port: port, User: "ops", Password: "audit-secret-pw",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// 另存为标准巡检剧本并验证忽略了被禁用的 pending_updates
-	genProjID, err := app.CreateAuditPlaybook([]int64{hostID})
-	if err != nil {
-		t.Fatalf("CreateAuditPlaybook failed: %v", err)
-	}
-	genProj, err := db.GetProject(genProjID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(genProj.Config, "===FK_AUDIT:pending_updates===") {
-		t.Fatalf("expected disabled pending_updates to be skipped in CreateAuditPlaybook")
-	}
-	if _, err := config.LoadConfigFromYAML(genProj.Config); err != nil {
-		t.Fatalf("generated audit playbook YAML load failed: %v", err)
-	}
-
-	// 创建自定义巡检剧本并执行产出报告（验证应用保存的白名单 6379 与自定义分段）
-	customYAML := `gather_facts: false
-plays:
-  - name: 自定义巡检
-    hosts: all
-    gather_facts: false
-    tasks:
-      - name: 运行自定义检查
-        type: shell
-        changed_when: "false"
-        args:
-          command: "echo run_custom"
-`
-	customProjID, err := db.CreateProject(&store.Project{Name: "my-custom-audit", Config: customYAML})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rep, err := app.RunSecurityAuditWithOptions(store.SecurityAuditScopeHosts, nil, []int64{hostID}, customProjID)
+	rep, err := app.RunSecurityAuditWithOptions(store.SecurityAuditScopeHosts, nil, []int64{hostID})
 	if err != nil {
 		t.Fatalf("RunSecurityAuditWithOptions failed: %v", err)
 	}
-	if rep.SourceType != securityaudit.SourceTypePlaybook || rep.PlaybookID != customProjID || rep.PlaybookName != "my-custom-audit" {
-		t.Fatalf("unexpected playbook report metadata: %+v", rep)
+	if rep.SourceType != securityaudit.SourceTypeBuiltin || rep.PlaybookID != 0 || rep.PlaybookName != "" {
+		t.Fatalf("unexpected builtin report metadata: %+v", rep)
 	}
-	// 6379 被白名单放行(pass)，ssh_config(pass)，自定义检查(medium -10) -> 90分
-	if rep.MediumCount != 1 || rep.HighCount != 0 || rep.AverageScore != 90 {
-		t.Fatalf("expected policy whitelist + custom medium finding (score 90), got %+v", rep)
+	// 6379 被白名单放行(pass)，pending_updates 被禁用，其余全部通过 -> 100 分
+	if rep.HighCount != 0 || rep.MediumCount != 0 || rep.AverageScore != 100 {
+		t.Fatalf("expected policy whitelist + disabled pending_updates (score 100), got %+v", rep)
 	}
 
-	// 3. 定时任务绑定自定义巡检剧本并触发 IM Webhook 告警
-	var mu sync.Mutex
-	var hookPayloads []map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var decoded map[string]any
-		_ = json.Unmarshal(body, &decoded)
-		mu.Lock()
-		hookPayloads = append(hookPayloads, decoded)
-		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	chID, err := app.CreateNotificationChannel(NotificationChannelInput{
-		Name: "Custom Audit Hook", Kind: "custom", Enabled: true, URL: srv.URL + "/hook",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	targetRef, err := store.FormatSecurityAuditTargetRef(store.SecurityAuditTargetRef{
-		Scope:      store.SecurityAuditScopeHosts,
-		HostIDs:    []int64{hostID},
-		PlaybookID: customProjID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	taskID, err := app.CreateScheduledTask(ScheduledTaskInput{
-		Name:          "Custom Playbook Audit Schedule",
+	// 3. 旧版带 playbook_id 的定时任务目标必须被拒绝
+	if _, err := app.CreateScheduledTask(ScheduledTaskInput{
+		Name:          "Legacy Playbook Audit Schedule",
 		Enabled:       true,
 		CronExpr:      "0 3 * * *",
 		TargetType:    store.TargetTypeSecurityAudit,
-		TargetRef:     targetRef,
+		TargetRef:     `{"scope":"hosts","host_ids":[` + strconv.FormatInt(hostID, 10) + `],"playbook_id":1}`,
 		MisfirePolicy: store.MisfirePolicySkip,
 		NotifyPolicy:  store.NotifyPolicyOnChangeOrFailure,
 		NotifyDesktop: false,
-		ChannelIDs:    []int64{chID},
-	})
-	if err != nil {
-		t.Fatal(err)
+	}); err == nil {
+		t.Fatal("expected CreateScheduledTask to reject legacy playbook_id target")
 	}
-
-	views, err := app.ListScheduledTasks()
-	if err != nil || len(views) != 1 || !strings.Contains(views[0].TargetName, "my-custom-audit") {
-		t.Fatalf("expected TargetName to contain custom playbook name, got %+v err=%v", views, err)
-	}
-
-	svc := &projectAutomationService{
-		app:                  app,
-		ctx:                  t.Context(),
-		store:                db,
-		notifyClient:         srv.Client(),
-		activeScheduledTasks: make(map[int64]bool),
-		runSecurityAudit: func(runCtx context.Context, ids []int64, opts sdk.SecurityAuditOptions, onProgress func(securityaudit.Progress)) (*securityaudit.Report, error) {
-			if opts.PlaybookID != customProjID {
-				t.Fatalf("expected PlaybookID=%d in scheduled audit opts, got %+v", customProjID, opts)
-			}
-			return app.sdk.RunSecurityAudit(runCtx, ids, opts, onProgress)
-		},
-	}
-	if _, err := svc.runScheduledTaskNow(taskID, time.Now()); err != nil {
-		t.Fatalf("runScheduledTaskNow failed: %v", err)
-	}
-	svc.wg.Wait()
-
-	mu.Lock()
-	if len(hookPayloads) != 1 {
-		t.Fatalf("expected 1 webhook notification for scheduled custom audit, got %d", len(hookPayloads))
-	}
-	mu.Unlock()
 
 	// 4. 重置规则恢复默认
 	reset, err := app.ResetSecurityAuditPolicy()

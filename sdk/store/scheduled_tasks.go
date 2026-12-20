@@ -35,13 +35,12 @@ const (
 	NotifyPolicyAlways            = "always"
 )
 
-// SecurityAuditTargetRef 描述定时安全体检任务的目标主机范围与可选自定义巡检剧本 ID 或已发布方案版本 ID。
+// SecurityAuditTargetRef 描述定时安全体检任务的目标主机范围与可选已发布方案版本 ID。
 type SecurityAuditTargetRef struct {
-	Scope      string  `json:"scope"`
-	GroupIDs   []int64 `json:"group_ids,omitempty"`
-	HostIDs    []int64 `json:"host_ids,omitempty"`
-	PlaybookID int64   `json:"playbook_id,omitempty"`
-	ReleaseID  int64   `json:"release_id,omitempty"`
+	Scope     string  `json:"scope"`
+	GroupIDs  []int64 `json:"group_ids,omitempty"`
+	HostIDs   []int64 `json:"host_ids,omitempty"`
+	ReleaseID int64   `json:"release_id,omitempty"`
 }
 
 // ParseSecurityAuditTargetRef 解析并校验安全体检目标范围 JSON。
@@ -50,21 +49,22 @@ func ParseSecurityAuditTargetRef(raw string) (SecurityAuditTargetRef, error) {
 	if trimmed == "" {
 		return SecurityAuditTargetRef{}, errors.New("security audit target scope is required")
 	}
+	var probe struct {
+		PlaybookID json.RawMessage `json:"playbook_id"`
+		ReleaseID  json.RawMessage `json:"release_id"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &probe); err != nil {
+		return SecurityAuditTargetRef{}, fmt.Errorf("invalid security audit target_ref: %w", err)
+	}
+	if len(probe.PlaybookID) > 0 {
+		return SecurityAuditTargetRef{}, errors.New("legacy security audit playbook_id is no longer supported")
+	}
 	var ref SecurityAuditTargetRef
 	if err := json.Unmarshal([]byte(trimmed), &ref); err != nil {
 		return SecurityAuditTargetRef{}, fmt.Errorf("invalid security audit target_ref: %w", err)
 	}
-	if ref.PlaybookID < 0 {
-		return SecurityAuditTargetRef{}, errors.New("invalid security audit playbook_id")
-	}
 	if ref.ReleaseID < 0 {
 		return SecurityAuditTargetRef{}, errors.New("invalid security audit release_id")
-	}
-	var probe struct {
-		ReleaseID json.RawMessage `json:"release_id"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &probe); err != nil {
-		return SecurityAuditTargetRef{}, fmt.Errorf("invalid security audit target_ref: %w", err)
 	}
 	if len(probe.ReleaseID) > 0 {
 		var releaseID int64
@@ -72,9 +72,6 @@ func ParseSecurityAuditTargetRef(raw string) (SecurityAuditTargetRef, error) {
 			return SecurityAuditTargetRef{}, errors.New("invalid security audit release_id")
 		}
 		ref.ReleaseID = releaseID
-	}
-	if ref.PlaybookID > 0 && ref.ReleaseID > 0 {
-		return SecurityAuditTargetRef{}, errors.New("security audit playbook_id and release_id are mutually exclusive")
 	}
 	ref.Scope = strings.TrimSpace(strings.ToLower(ref.Scope))
 	switch ref.Scope {
@@ -375,15 +372,6 @@ func (s *Store) verifyTaskTargetAndChannelsTx(tx *sql.Tx, targetType, targetRef 
 				if !hExists {
 					return fmt.Errorf("%w: %d", ErrHostNotFound, hid)
 				}
-			}
-		}
-		if ref.PlaybookID > 0 {
-			var pExists bool
-			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM projects WHERE id=? AND audit_protocol=0)`, ref.PlaybookID).Scan(&pExists); err != nil {
-				return err
-			}
-			if !pExists {
-				return ErrProjectNotFound
 			}
 		}
 		if ref.ReleaseID > 0 {

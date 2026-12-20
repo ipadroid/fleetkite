@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ipadroid/fleetkite/pkg/extension"
+	"github.com/ipadroid/fleetkite/sdk/securityaudit"
 	"github.com/ipadroid/fleetkite/sdk/store"
 )
 
@@ -117,7 +118,7 @@ func TestAuditReleaseIsolationAndRestore(t *testing.T) {
 	if _, err := restored.RunSecurityAudit(t.Context(), ids, opts, nil); !errors.Is(err, errReleaseDependency) {
 		t.Fatal("missing package", err)
 	}
-	for _, bad := range []SecurityAuditOptions{{ReleaseID: release.ID, PlaybookID: 1}, {ReleaseID: -1}, {ReleaseID: release.ID + 999}} {
+	for _, bad := range []SecurityAuditOptions{{ReleaseID: release.ID, Policy: &securityaudit.AuditPolicy{}}, {ReleaseID: -1}, {ReleaseID: release.ID + 999}} {
 		if _, err := restored.RunSecurityAudit(t.Context(), ids, bad, nil); !errors.Is(err, errReleaseUnavailable) {
 			t.Fatal("fallback", err)
 		}

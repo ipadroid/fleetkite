@@ -119,7 +119,7 @@ func TestCompareAuditReportsFirstScanAndLegacy(t *testing.T) {
 		t.Fatalf("nil current comparison = %+v, want nil", got)
 	}
 
-	for _, sourceType := range []string{"", SourceTypeBuiltin, SourceTypePlaybook} {
+	for _, sourceType := range []string{"", SourceTypeBuiltin, "playbook"} {
 		previous := comparisonReport(10)
 		previous.SourceType = sourceType
 		if got := CompareAuditReports(previous, current); got != nil {
@@ -348,7 +348,7 @@ func TestAuditComparisonReportJSONAndHTML(t *testing.T) {
 		}
 	}
 
-	legacy := Report{ID: 602, TriggerSource: "manual", SourceType: SourceTypePlaybook, TargetSummary: "legacy", StartedAt: now, EndedAt: now, Status: ReportStatusCompleted, Hosts: []HostReport{hostWithFindings(1, "10.0.0.1", checkedFinding("ssh_config", SeverityHigh))}}
+	legacy := Report{ID: 602, TriggerSource: "manual", SourceType: "playbook", TargetSummary: "legacy", StartedAt: now, EndedAt: now, Status: ReportStatusCompleted, Hosts: []HostReport{hostWithFindings(1, "10.0.0.1", checkedFinding("ssh_config", SeverityHigh))}}
 	legacyJSON, err := json.Marshal(legacy)
 	if err != nil {
 		t.Fatal(err)
@@ -359,11 +359,10 @@ func TestAuditComparisonReportJSONAndHTML(t *testing.T) {
 		}
 	}
 	legacyHTML := renderHTMLReportForTest(t, legacy)
-	if !strings.Contains(legacyHTML, "传统推断评分") {
-		t.Fatalf("legacy playbook HTML missing traditional inferred scoring notice")
-	}
-	if strings.Contains(legacyHTML, "与上次体检对比") || strings.Contains(legacyHTML, "发布版 ID") {
-		t.Fatalf("legacy report HTML must not show new release/comparison metadata")
+	for _, forbidden := range []string{"传统推断评分", "自定义巡检剧本", "与上次体检对比", "发布版 ID"} {
+		if strings.Contains(legacyHTML, forbidden) {
+			t.Fatalf("legacy report HTML must not show removed/release/comparison metadata %q", forbidden)
+		}
 	}
 }
 

@@ -17,14 +17,12 @@ const (
 	CategoryNetwork  = "network"
 	CategoryAccess   = "access"
 	CategorySystem   = "system"
-	CategoryCustom   = "custom"
 	CategoryPlaybook = "playbook"
 )
 
 // 体检报告来源类型常量。
 const (
 	SourceTypeBuiltin   = "builtin"
-	SourceTypePlaybook  = "playbook"
 	SourceTypeAuditPlan = "audit_plan"
 )
 

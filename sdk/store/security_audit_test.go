@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -192,42 +193,29 @@ func TestScheduledTaskSecurityAuditTargetAndResolve(t *testing.T) {
 		t.Fatalf("expected valid group security audit task, got %v", err)
 	}
 
-	// 4. 带 PlaybookID 的安全体检定时任务：校验项目存在性并往返保留。
-	if _, err := s.CreateScheduledTask(&ScheduledTask{
-		Name:       "Missing Playbook Audit",
-		Enabled:    true,
-		CronExpr:   "0 4 * * *",
-		TargetType: TargetTypeSecurityAudit,
-		TargetRef:  `{"scope":"all","playbook_id":99999}`,
-	}, now); !errors.Is(err, ErrProjectNotFound) {
-		t.Fatalf("expected ErrProjectNotFound for invalid playbook_id, got %v", err)
-	}
-
+	// 4. 旧版带 playbook_id 的安全体检目标引用必须拒绝，不得回退到内置基线。
 	projID, err := s.CreateProject(&Project{Name: "custom-audit-proj", Config: "plays: []"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pbRef, err := FormatSecurityAuditTargetRef(SecurityAuditTargetRef{Scope: SecurityAuditScopeAll, PlaybookID: projID})
-	if err != nil {
-		t.Fatalf("FormatSecurityAuditTargetRef failed: %v", err)
-	}
-	pbTaskID, err := s.CreateScheduledTask(&ScheduledTask{
-		Name:       "Playbook Security Audit",
-		Enabled:    true,
-		CronExpr:   "0 5 * * *",
-		TargetType: TargetTypeSecurityAudit,
-		TargetRef:  pbRef,
-	}, now)
-	if err != nil {
-		t.Fatalf("create playbook security audit task failed: %v", err)
-	}
-	gotPB, err := s.GetScheduledTask(pbTaskID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsedPB, err := ParseSecurityAuditTargetRef(gotPB.TargetRef)
-	if err != nil || parsedPB.PlaybookID != projID {
-		t.Fatalf("expected preserved playbook_id %d, got %+v err=%v", projID, parsedPB, err)
+	for _, rawRef := range []string{
+		`{"scope":"all","playbook_id":99999}`,
+		`{"scope":"all","playbook_id":` + strconv.FormatInt(projID, 10) + `}`,
+		`{"scope":"all","playbook_id":0}`,
+		`{"scope":"all","playbook_id":null}`,
+	} {
+		if _, err := ParseSecurityAuditTargetRef(rawRef); err == nil {
+			t.Fatalf("expected legacy playbook_id target_ref to be rejected: %s", rawRef)
+		}
+		if _, err := s.CreateScheduledTask(&ScheduledTask{
+			Name:       "Legacy Playbook Audit",
+			Enabled:    true,
+			CronExpr:   "0 4 * * *",
+			TargetType: TargetTypeSecurityAudit,
+			TargetRef:  rawRef,
+		}, now); err == nil {
+			t.Fatalf("expected CreateScheduledTask to reject legacy playbook_id: %s", rawRef)
+		}
 	}
 }
 

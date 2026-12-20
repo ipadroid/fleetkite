@@ -270,7 +270,7 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
     <div>
       <h1>FleetKite 服务器安全体检报告 #{{.ID}}</h1>
       <div class="meta">
-        目标范围：{{.TargetSummary}} · 触发来源：{{.TriggerSource}}{{if .ScheduledTaskName}}（{{.ScheduledTaskName}}）{{end}} · 体检方式：{{if eq .SourceType "audit_plan"}}只读体检方案{{else if eq .SourceType "playbook"}}自定义巡检剧本{{if .PlaybookName}}（{{.PlaybookName}}）{{end}}{{else}}内置 8 项基线{{end}} · 状态：{{.Status}} · 耗时：{{.DurationMS}} ms
+        目标范围：{{.TargetSummary}} · 触发来源：{{.TriggerSource}}{{if .ScheduledTaskName}}（{{.ScheduledTaskName}}）{{end}} · 体检方式：{{if eq .SourceType "audit_plan"}}只读体检方案{{else}}内置 8 项基线{{end}} · 状态：{{.Status}} · 耗时：{{.DurationMS}} ms
       </div>
       <div class="meta">
         开始时间：{{.StartedAt.Format "2006-01-02 15:04:05"}} · 结束时间：{{.EndedAt.Format "2006-01-02 15:04:05"}}
@@ -321,13 +321,6 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
     <div class="stat"><div class="stat-val">{{$coverage.Completed}} / {{$coverage.Applicable}}</div><div class="stat-lbl">检查覆盖（完成 / 应检）</div></div>
     <div class="stat"><div class="stat-val" style="color:var(--medium)">{{$coverage.Incomplete}}</div><div class="stat-lbl">未完成检查</div></div>
     <div class="stat"><div class="stat-val" style="color:var(--info)">{{$coverage.Disabled}}</div><div class="stat-lbl">已禁用检查</div></div>
-  </div>
-  {{end}}
-
-  {{if eq .SourceType "playbook"}}
-  <div class="card" style="border-color:#fde68a;background:#fffbeb;">
-    <strong>传统推断评分</strong>
-    <div class="meta">本报告来自自定义巡检剧本，评分由标记解析与任务状态推断，历史结果不重算，与版本化评分口径不能直接比较涨跌。</div>
   </div>
   {{end}}
 

@@ -512,7 +512,7 @@ func TestAuditPlanReleaseDeleteDraftAndReopenIsolation(t *testing.T) {
 }
 
 func TestSecurityAuditTargetRefReleaseValidation(t *testing.T) {
-	if ref, err := ParseSecurityAuditTargetRef(`{"scope":"all"}`); err != nil || ref.ReleaseID != 0 || ref.PlaybookID != 0 {
+	if ref, err := ParseSecurityAuditTargetRef(`{"scope":"all"}`); err != nil || ref.ReleaseID != 0 {
 		t.Fatalf("old target ref parsing changed: %+v %v", ref, err)
 	}
 	legacyFormatted, err := FormatSecurityAuditTargetRef(SecurityAuditTargetRef{Scope: SecurityAuditScopeAll})
@@ -524,7 +524,7 @@ func TestSecurityAuditTargetRefReleaseValidation(t *testing.T) {
 		t.Fatalf("release target formatting mismatch: %q %v", formatted, err)
 	}
 	parsed, err := ParseSecurityAuditTargetRef(formatted)
-	if err != nil || parsed.ReleaseID != 42 || parsed.PlaybookID != 0 {
+	if err != nil || parsed.ReleaseID != 42 {
 		t.Fatalf("release target parsing mismatch: %+v %v", parsed, err)
 	}
 	if _, err := FormatSecurityAuditTargetRef(SecurityAuditTargetRef{Scope: SecurityAuditScopeAll, ReleaseID: -1}); err == nil {
@@ -537,6 +537,8 @@ func TestSecurityAuditTargetRefReleaseValidation(t *testing.T) {
 		`{"scope":"all","release_id":null}`,
 		`{"scope":"all","release_id":"5"}`,
 		`{"scope":"all","release_id":1.5}`,
+		`{"scope":"all","playbook_id":2}`,
+		`{"scope":"all","playbook_id":0}`,
 		`{"scope":"all","playbook_id":2,"release_id":5}`,
 	}
 	for _, raw := range invalid {
@@ -624,7 +626,7 @@ func TestScheduledTaskReleaseReferenceValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed, err := ParseSecurityAuditTargetRef(task.TargetRef)
-	if err != nil || parsed.ReleaseID != releaseID || parsed.PlaybookID != 0 {
+	if err != nil || parsed.ReleaseID != releaseID {
 		t.Fatalf("release task target not preserved: %+v %v", task.TargetRef, err)
 	}
 
@@ -680,21 +682,18 @@ func TestScheduledTaskReleaseReferenceValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyParsed, err := ParseSecurityAuditTargetRef(legacyTask.TargetRef)
-	if err != nil || legacyParsed.ReleaseID != 0 || legacyParsed.PlaybookID != 0 {
+	if err != nil || legacyParsed.ReleaseID != 0 {
 		t.Fatalf("legacy task target changed: %+v %v", legacyParsed, err)
 	}
-	playbookRef, err := FormatSecurityAuditTargetRef(SecurityAuditTargetRef{Scope: SecurityAuditScopeAll, PlaybookID: normalID})
-	if err != nil {
-		t.Fatal(err)
-	}
+	playbookRef := `{"scope":"all","playbook_id":` + jsonInt64(normalID) + `}`
 	if _, err := s.CreateScheduledTask(&ScheduledTask{
 		Name:       "playbook-task",
 		Enabled:    true,
 		CronExpr:   "0 * * * *",
 		TargetType: TargetTypeSecurityAudit,
 		TargetRef:  playbookRef,
-	}, now); err != nil {
-		t.Fatalf("legacy playbook target failed: %v", err)
+	}, now); err == nil {
+		t.Fatal("legacy playbook target accepted")
 	}
 
 	// Publishing a release and then deleting its draft keeps references valid.

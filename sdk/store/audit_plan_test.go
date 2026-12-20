@@ -357,18 +357,15 @@ func TestAuditPlanAutomationAndScheduledTaskIsolation(t *testing.T) {
 	}, now); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatalf("CreateScheduledTask accepted audit plan: %v", err)
 	}
-	refJSON, err := FormatSecurityAuditTargetRef(SecurityAuditTargetRef{Scope: SecurityAuditScopeAll, PlaybookID: planID})
-	if err != nil {
-		t.Fatal(err)
-	}
+	refJSON := `{"scope":"all","playbook_id":` + strconv.FormatInt(planID, 10) + `}`
 	if _, err := s.CreateScheduledTask(&ScheduledTask{
 		Name:       "audit-target-task",
 		Enabled:    true,
 		CronExpr:   "0 * * * *",
 		TargetType: TargetTypeSecurityAudit,
 		TargetRef:  refJSON,
-	}, now); !errors.Is(err, ErrProjectNotFound) {
-		t.Fatalf("CreateScheduledTask accepted audit plan as security audit playbook: %v", err)
+	}, now); err == nil {
+		t.Fatal("CreateScheduledTask accepted legacy playbook_id in security audit target")
 	}
 
 	if err := s.SetProjectSchedule(normalID, 300, true, now); err != nil {

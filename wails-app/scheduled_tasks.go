@@ -168,7 +168,7 @@ func (a *App) toScheduledTaskViews(tasks []store.ScheduledTask) ([]ScheduledTask
 	for _, t := range tasks {
 		targetName := projectNames[t.TargetRef]
 		if t.TargetType == store.TargetTypeSecurityAudit {
-			targetName = formatSecurityAuditTargetName(t.TargetRef, groupNames, projectNames)
+			targetName = formatSecurityAuditTargetName(t.TargetRef, groupNames)
 		} else if targetName == "" && t.TargetType == store.TargetTypePlaybook {
 			targetName = fmt.Sprintf("Project #%s", t.TargetRef)
 		}
@@ -759,7 +759,7 @@ func shouldNotifyTaskResult(policy, status string, changed int) bool {
 	}
 }
 
-func formatSecurityAuditTargetName(rawRef string, groupNames map[int64]string, projectNames map[string]string) string {
+func formatSecurityAuditTargetName(rawRef string, groupNames map[int64]string) string {
 	ref, err := store.ParseSecurityAuditTargetRef(rawRef)
 	if err != nil {
 		return "安全体检"
@@ -785,13 +785,6 @@ func formatSecurityAuditTargetName(rawRef string, groupNames map[int64]string, p
 	}
 	if ref.ReleaseID > 0 {
 		return fmt.Sprintf("%s [只读方案版本 #%d]", base, ref.ReleaseID)
-	}
-	if ref.PlaybookID > 0 {
-		pbName := projectNames[strconv.FormatInt(ref.PlaybookID, 10)]
-		if pbName == "" {
-			pbName = fmt.Sprintf("#%d", ref.PlaybookID)
-		}
-		return fmt.Sprintf("%s [自定义剧本: %s]", base, pbName)
 	}
 	return base
 }
@@ -853,7 +846,6 @@ func (s *projectAutomationService) submitScheduledSecurityAudit(task store.Sched
 			ScheduledTaskID:   task.ID,
 			ScheduledTaskName: task.Name,
 			TargetSummary:     targetSummary,
-			PlaybookID:        ref.PlaybookID,
 			ReleaseID:         ref.ReleaseID,
 		}
 		report, runErr := runFn(runCtx, hostIDs, opts, func(p securityaudit.Progress) {
