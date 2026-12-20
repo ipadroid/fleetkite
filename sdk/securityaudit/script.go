@@ -168,29 +168,112 @@ fi`,
 		taskName: "采集特权账号与 Sudo 配置 (privileged_accounts)",
 		script: `echo "===FK_AUDIT:privileged_accounts==="
 if [ -r /etc/passwd ]; then
-  echo "UID0=$(awk -F: "\$3 == 0 {print \$1}" /etc/passwd 2>/dev/null | tr "\n" "," || true)"
+  uid0=$(awk -F: "\$3 == 0 {print \$1}" /etc/passwd 2>/dev/null | tr "\n" "," || true)
+  if [ -n "$uid0" ]; then
+    echo "UID0=$uid0"
+    echo "UID0_STATUS=OK"
+  else
+    echo "UID0=UNREADABLE"
+  fi
 else
   echo "UID0=UNREADABLE"
 fi
 if command -v sudo >/dev/null 2>&1; then
-  echo "SUDO_CHECK_BEGIN"
-  sudo -l -n 2>&1 | head -n 40 || true
-  echo "SUDO_CHECK_END"
+  sudo_out=$(sudo -l -n 2>&1)
+  sudo_rc=$?
+  if [ "$sudo_rc" -eq 0 ]; then
+    echo "SUDO_STATUS=OK"
+    if printf "%s\n" "$sudo_out" | grep -qiE "NOPASSWD[[:space:]]*:"; then
+      echo "SUDO_NOPASSWD=yes"
+      if printf "%s\n" "$sudo_out" | grep -qiE "NOPASSWD[[:space:]]*:([[:space:]]*|.*[[:space:],])ALL([[:space:]]*,|[[:space:]]*$)"; then
+        echo "SUDO_NOPASSWD_ALL=yes"
+      else
+        echo "SUDO_NOPASSWD_ALL=no"
+      fi
+    else
+      echo "SUDO_NOPASSWD=no"
+      echo "SUDO_NOPASSWD_ALL=no"
+    fi
+  elif printf "%s\n" "$sudo_out" | grep -qiE "password is required|terminal is required|no tty present|askpass|must have a tty"; then
+    echo "SUDO_STATUS=PASSWORD_REQUIRED"
+  elif printf "%s\n" "$sudo_out" | grep -qi "may not run sudo"; then
+    echo "SUDO_STATUS=NOT_ALLOWED"
+  else
+    echo "SUDO_STATUS=UNREADABLE"
+  fi
+else
+  echo "SUDO_STATUS=NOT_INSTALLED"
 fi`,
 	},
 	{
 		id:       FindingPersistenceCheck,
 		taskName: "采集计划任务持久化与高 CPU 进程 (persistence_check)",
 		script: `echo "===FK_AUDIT:persistence_check==="
-(
-  [ -r /etc/crontab ] && grep -vE "^[[:space:]]*(#|$)" /etc/crontab 2>/dev/null || true
-  for f in /etc/cron.d/*; do
-    [ -r "$f" ] && [ -f "$f" ] && grep -vE "^[[:space:]]*(#|$)" "$f" 2>/dev/null || true
-  done
-  crontab -l 2>/dev/null | grep -vE "^[[:space:]]*(#|$)" || true
-) | head -n 200
+if [ -e /etc/crontab ]; then
+  if [ -r /etc/crontab ]; then
+    cron_out=$(grep -vE "^[[:space:]]*(#|$)" /etc/crontab 2>/dev/null)
+    cron_rc=$?
+    if [ "$cron_rc" -eq 0 ] || [ "$cron_rc" -eq 1 ]; then
+      echo "CRON_SOURCE=etc_crontab STATUS=OK"
+      if [ -n "$cron_out" ]; then
+        printf "%s\n" "$cron_out" | head -n 200
+      fi
+    else
+      echo "CRON_SOURCE=etc_crontab STATUS=UNREADABLE"
+    fi
+  else
+    echo "CRON_SOURCE=etc_crontab STATUS=UNREADABLE"
+  fi
+else
+  echo "CRON_SOURCE=etc_crontab STATUS=ABSENT"
+fi
+for f in /etc/cron.d/*; do
+  [ -f "$f" ] || continue
+  if [ -r "$f" ]; then
+    cron_out=$(grep -vE "^[[:space:]]*(#|$)" "$f" 2>/dev/null)
+    cron_rc=$?
+    if [ "$cron_rc" -eq 0 ] || [ "$cron_rc" -eq 1 ]; then
+      echo "CRON_SOURCE=etc_cron_d STATUS=OK"
+      if [ -n "$cron_out" ]; then
+        printf "%s\n" "$cron_out" | head -n 200
+      fi
+    else
+      echo "CRON_SOURCE=etc_cron_d STATUS=UNREADABLE"
+    fi
+  else
+    echo "CRON_SOURCE=etc_cron_d STATUS=UNREADABLE"
+  fi
+done
+if command -v crontab >/dev/null 2>&1; then
+  cron_out=$(crontab -l 2>&1)
+  cron_rc=$?
+  if [ "$cron_rc" -eq 0 ]; then
+    echo "CRON_SOURCE=user STATUS=OK"
+    if [ -n "$cron_out" ]; then
+      printf "%s\n" "$cron_out" | grep -vE "^[[:space:]]*(#|$)" | head -n 200 || true
+    fi
+  elif [ "$cron_rc" -eq 1 ] && printf "%s\n" "$cron_out" | grep -qiE "^no crontab for "; then
+    echo "CRON_SOURCE=user STATUS=EMPTY"
+  else
+    echo "CRON_SOURCE=user STATUS=UNREADABLE"
+  fi
+else
+  echo "CRON_SOURCE=user STATUS=NOT_INSTALLED"
+fi
 echo "---TOP_PROCS---"
-ps -eo pid,pcpu,comm --sort=-pcpu 2>/dev/null | head -n 6 || ps -eo pid,pcpu,comm 2>/dev/null | head -n 6 || true`,
+if command -v ps >/dev/null 2>&1; then
+  if proc_out=$(ps -eo pid,pcpu,comm --sort=-pcpu 2>/dev/null); then
+    printf "%s\n" "$proc_out" | head -n 6
+    echo "PROC_STATUS=OK"
+  elif proc_out=$(ps -eo pid,pcpu,comm 2>/dev/null); then
+    printf "%s\n" "$proc_out" | head -n 6
+    echo "PROC_STATUS=OK"
+  else
+    echo "PROC_STATUS=UNREADABLE"
+  fi
+else
+  echo "PROC_STATUS=NOT_INSTALLED"
+fi`,
 	},
 	{
 		id:       FindingSystemHealth,
