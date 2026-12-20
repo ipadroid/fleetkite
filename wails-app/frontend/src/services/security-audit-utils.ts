@@ -53,6 +53,8 @@ export interface SecurityAuditTargetRef {
 }
 
 export interface SecurityFinding {
+  check_id?: string;
+  dimension?: 'security' | 'health';
   status?: SecurityFindingStatus;
   id: string;
   category: string;
@@ -66,6 +68,9 @@ export interface SecurityFinding {
 }
 
 export interface SecurityHostReport {
+  security_score?: number;
+  health_score?: number;
+  score_version?: string;
   score_unavailable?: boolean;
   completed_checks?: number;
   applicable_checks?: number;

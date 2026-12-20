@@ -115,6 +115,12 @@ servers:
 2. 如需检查 Nginx，先在插件管理安装并授权仓库中的 `examples/plugins/service-status`，再添加服务检查并选择确切版本。保存会离线校验所有检查的 ID、条件、参数、版本锁和权限，停用项也会校验。外置插件只允许 `facts.read` 和 `service.status`。
 3. 先核对 SSH 主机密钥，再选择一台资产试跑。试跑不会自动加固。历史报告和 HTML 导出保留方案和插件摘要。原有一键体检和巡检剧本仍可使用，试点方案暂不支持定时或多机运行。
 
+可从「新建快速方案 · 8 项」或「新建标准方案 · 16 项」开始。快速方案复制当前八项检查的开关、阈值和端口白名单。标准方案再加入文件权限、账号策略、系统支持周期、时间同步、强制访问控制、审计与日志、文件系统和重启提示。可以在表单或 YAML 中逐项修改。停用的检查不会采集。
+
+系统资源、时间同步、文件系统和重启提示计入健康分，其他检查计入安全分。每项检查只计一次，单独出现的高 CPU 仅作提示。某一维度没有适用项或有检查未完成时，该维度显示 `—`。综合分按全部适用项扣分，缺测时不出综合分。历史报告保留原分数。
+
+更新检查不刷新软件源，本地元数据超过七天或时间未知时标记未完成。系统支持周期采用 [Ubuntu 标准安全维护](https://ubuntu.com/about/release-cycle) 和 [Rocky Linux 主版本](https://docs.rockylinux.org/releases/) 的离线数据，版本 2026-12-20，有效至 2027-06-30。未知版本、数据过期或无法确认具体截止日期时不推断支持状态。
+
 系统资源检查使用 `args.check: system_health`。磁盘阈值 `disk_medium_percent` 和 `disk_high_percent` 默认为 80、90，内存阈值 `mem_medium_percent` 和 `mem_high_percent` 默认为 85、95。阈值为 1 到 100 的整数，中危须低于高危。默认设置下磁盘使用率 84% 记为中危。
 
 每项检查都需要唯一的 `audit.id`。执行条件 `when` 只能读取 `host.id`、`host.name`、`host.ip`、`host.port` 和 `host.user`。外置检查的 `audit.pass_when` 只能读取插件返回的 `result`。两种条件都使用布尔 CEL 表达式，不支持模板。以 `args.unit: nginx.service` 为例，若通过条件为 `result.exists && result.activeState == 'active'`，服务停止或不存在时按 `audit.severity` 记录风险。查询失败或缺少必要的结果字段时标记为未完成，保留已确认风险，整台主机不出正式分数。

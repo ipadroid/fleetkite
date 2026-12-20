@@ -16,6 +16,11 @@ type Host interface {
 	SystemHealth(context.Context) (auditplan.HealthSample, error)
 }
 
+// BaselineHost is supplied by the SDK. It is never exposed to guests.
+type BaselineHost interface {
+	Baseline(context.Context, auditplan.BuiltinOptions) (auditplan.Verdict, string, bool)
+}
+
 type Target struct {
 	ID             int64
 	Name, IP, User string
@@ -25,15 +30,16 @@ type Target struct {
 // Result belongs to one plan slot. No guest-supplied identity or status
 // is accepted, and no raw output leaves this package.
 type Result struct {
-	ID, Title, Status string
-	Verdict           auditplan.Verdict
+	ID, Title, Status    string
+	Builtin, Remediation string
+	Verdict              auditplan.Verdict
 }
 
 type check struct {
 	id, title string
 	enabled   bool
 	when      *auditplan.Condition
-	health    auditplan.HealthOptions
+	builtin   auditplan.BuiltinOptions
 	external  *externalCheck
 }
 
@@ -60,7 +66,7 @@ func Prepare(source string, store extension.Store, lock extension.ProjectLock) (
 	for i, t := range plan.Tasks {
 		c := check{id: t.Audit.ID, title: t.Name, enabled: t.Audit.Enabled, when: t.RunIf}
 		if t.Type == "audit_check" {
-			c.health, err = auditplan.ParseHealthOptions(t.Args)
+			c.builtin = t.Builtin
 		} else {
 			c.external, err = prepareExternal(resolver, t, secrets)
 		}
@@ -91,7 +97,7 @@ func (p *Prepared) Run(ctx context.Context, target Target, open func(context.Con
 	results := make([]Result, len(p.checks))
 	for i, c := range p.checks {
 		r := &results[i]
-		r.ID, r.Title = c.id, c.title
+		r.ID, r.Title, r.Builtin = c.id, c.title, c.builtin.Check
 		r.Status = "incomplete"
 		r.Verdict = auditplan.Verdict{Version: 1, Severity: "info", Summary: "检查未完成"}
 		if !c.enabled {
@@ -125,9 +131,14 @@ func (p *Prepared) Run(ctx context.Context, target Target, open func(context.Con
 		if ctx.Err() != nil {
 			continue
 		}
-		v, complete := c.run(ctx, host, p.redact)
+		v, complete := c.run(ctx, host, p.redact, r)
+		if !complete {
+			r.Remediation = ""
+		}
 		if complete {
 			r.Status, r.Verdict = "checked", v
+		} else if c.builtin.Check != "" && v.Severity == "info" && v.Summary != "" {
+			r.Verdict = v
 		} else if v.Severity == "high" || v.Severity == "medium" || v.Severity == "low" {
 			r.Verdict = v
 		} else {
@@ -137,14 +148,24 @@ func (p *Prepared) Run(ctx context.Context, target Target, open func(context.Con
 	return results, nil
 }
 
-func (c check) run(ctx context.Context, host Host, redact func(string) string) (auditplan.Verdict, bool) {
+func (c check) run(ctx context.Context, host Host, redact func(string) string, r *Result) (auditplan.Verdict, bool) {
 	if c.external != nil {
 		v, err := c.external.run(ctx, host, redact)
 		return v, err == nil && ctx.Err() == nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	if c.builtin.Check != "system_health" {
+		h, ok := host.(BaselineHost)
+		if !ok {
+			return auditplan.Verdict{}, false
+		}
+		v, template, completed := h.Baseline(ctx, c.builtin)
+		v.Summary, v.Evidence, v.Recommendation = redact(v.Summary), redact(v.Evidence), redact(v.Recommendation)
+		r.Remediation = template
+		return v, completed && ctx.Err() == nil
+	}
 	sample, err := host.SystemHealth(ctx)
-	v, verdictErr := sample.Verdict(c.health, redact)
+	v, verdictErr := sample.Verdict(c.builtin.Health, redact)
 	return v, err == nil && verdictErr == nil && sample.Complete() && ctx.Err() == nil
 }

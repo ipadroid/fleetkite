@@ -421,6 +421,12 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
     ),
   );
 
+  const dimensions = report({ hosts: [host({ score_version: 'baseline-v1', health_score: 0, findings: [{id:'clock', dimension:'health', title:'Clock', status:'checked', severity:'pass'}] })] });
+  assert.match(renderReportHtml('zh', dimensions), /平均综合分.*>健康<.*Clock/s);
+  assert.match(renderReportHtml('en', dimensions), />Health<.*Clock/s);
+  assert.match(renderReportHtml('zh', dimensions), /安全分 —.*健康分 0/s);
+  assert.match(renderReportHtml('en', dimensions), /Security —.*Health 0/s);
+
   // 7.1 无分报告：所有已扫描主机都无正式分数，但仍保留风险、单项状态与覆盖原因
   const unavailableReport = report({
     score_unavailable: true,
@@ -736,7 +742,7 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   assert.ok(zhBlock.includes("'security.scoredHostsNote': '平均分基于 {scored}/{total} 台主机'"));
   assert.ok(zhBlock.includes("'security.scoredHostsCompact': '{scored}/{total} 台参与平均'"));
   assert.ok(zhBlock.includes("'security.scanCompletedNoScoreToast': '安全体检结束，无可用评分（已扫描 {scanned}/{total} 台主机）'"));
-  assert.ok(zhBlock.includes("'security.scanCompletedToast': '安全体检完成，平均健康分 {score} 分（已扫描 {scanned}/{total} 台主机，{scored} 台参与平均）'"));
+  assert.ok(zhBlock.includes("'security.scanCompletedToast': '安全体检完成，平均综合分 {score} 分（已扫描 {scanned}/{total} 台主机，{scored} 台参与平均）'"));
   assert.ok(enBlock.includes("'security.scoredHostsNote': 'Average based on {scored}/{total} hosts'"));
   assert.ok(enBlock.includes("'security.scoredHostsCompact': '{scored}/{total} hosts scored'"));
   assert.ok(enBlock.includes("'security.scanCompletedNoScoreToast': 'Security audit finished. No score available ({scanned}/{total} hosts scanned)'"));

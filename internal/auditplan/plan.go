@@ -43,7 +43,8 @@ type Task struct {
 	Args          map[string]any
 	When          string
 	Audit         Metadata
-	RunIf, PassIf *Condition `json:"-" yaml:"-"`
+	Builtin       BuiltinOptions `json:"-" yaml:"-"`
+	RunIf, PassIf *Condition     `json:"-" yaml:"-"`
 }
 
 // Metadata describes how a task contributes to the audit report.
@@ -238,8 +239,10 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
+	var options BuiltinOptions
 	if builtin {
-		if _, err := ParseHealthOptions(args); err != nil {
+		options, err = parseBuiltin(args)
+		if err != nil {
 			return Task{}, nodeError(argsField.value, "%v", err)
 		}
 	}
@@ -277,9 +280,9 @@ func parseTask(node *yaml.Node, seenIDs map[string]struct{}) (Task, error) {
 	}
 
 	return Task{
-		Name:  name,
-		Type:  taskType,
-		Args:  args,
+		Name: name,
+		Type: taskType,
+		Args: args, Builtin: options,
 		When:  when,
 		Audit: metadata,
 		RunIf: runIf, PassIf: passIf,

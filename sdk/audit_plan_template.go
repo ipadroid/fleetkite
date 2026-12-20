@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/ipadroid/fleetkite/sdk/securityaudit"
 	"gopkg.in/yaml.v3"
@@ -21,18 +22,10 @@ type auditPlanTemplatePlay struct {
 }
 
 type auditPlanTemplateTask struct {
-	Name  string                      `yaml:"name"`
-	Type  string                      `yaml:"type"`
-	Args  auditPlanTemplateHealthArgs `yaml:"args"`
-	Audit auditPlanTemplateMetadata   `yaml:"audit"`
-}
-
-type auditPlanTemplateHealthArgs struct {
-	Check             string `yaml:"check"`
-	DiskMediumPercent int    `yaml:"disk_medium_percent"`
-	DiskHighPercent   int    `yaml:"disk_high_percent"`
-	MemMediumPercent  int    `yaml:"mem_medium_percent"`
-	MemHighPercent    int    `yaml:"mem_high_percent"`
+	Name  string                    `yaml:"name"`
+	Type  string                    `yaml:"type"`
+	Args  map[string]any            `yaml:"args"`
+	Audit auditPlanTemplateMetadata `yaml:"audit"`
 }
 
 type auditPlanTemplateMetadata struct {
@@ -40,55 +33,81 @@ type auditPlanTemplateMetadata struct {
 	Enabled bool   `yaml:"enabled"`
 }
 
-// auditPlanTemplate builds a standalone, read-only audit plan snapshot from
-// the workspace policy. Only the system_health thresholds and enabled state
-// are copied; hosts and credentials are resolved at run time and other checks
-// or commands are never generated into the template.
+var baselineCatalogue = []struct{ id, zh, en string }{
+	{"ssh_config", "SSH 配置", "SSH configuration"},
+	{"ssh_bruteforce", "登录异常", "SSH login failures"},
+	{"exposed_ports", "全网卡监听", "Wildcard listeners"},
+	{"firewall_fail2ban", "防火墙与 Fail2ban", "Firewall and Fail2ban"},
+	{"privileged_accounts", "特权账号", "Privileged accounts"},
+	{"persistence_check", "计划任务与进程", "Cron and processes"},
+	{"system_health", "系统资源", "System resources"},
+	{"pending_updates", "待装更新", "Pending updates"},
+	{"file_permissions", "文件权限", "File permissions"},
+	{"account_policy", "账号策略", "Account policy"},
+	{"os_lifecycle", "系统支持周期", "OS lifecycle"},
+	{"time_sync", "时间同步", "Time synchronization"},
+	{"mandatory_access", "强制访问控制", "Mandatory access control"},
+	{"audit_logging", "审计与日志", "Audit and logging"},
+	{"filesystem_health", "文件系统", "Filesystem health"},
+	{"reboot_required", "重启提示", "Reboot required"},
+}
+
 func auditPlanTemplate(policy securityaudit.AuditPolicy, english bool) (string, error) {
-	norm, err := securityaudit.NormalizeAuditPolicy(policy)
-	if err != nil {
-		return "", fmt.Errorf("normalize audit policy: %w", err)
-	}
+	return baselineTemplate(policy, english, "resources")
+}
 
-	enabled := true
-	for _, id := range norm.DisabledChecks {
-		if id == securityaudit.FindingSystemHealth {
-			enabled = false
-			break
+func (a *FleetKite) NewAuditBaseline(english bool, kind string) (string, error) {
+	policy, err := a.store.GetSecurityAuditPolicy()
+	if err != nil {
+		return "", err
+	}
+	return baselineTemplate(policy, english, kind)
+}
+
+func baselineTemplate(policy securityaudit.AuditPolicy, english bool, kind string) (string, error) {
+	p, err := securityaudit.NormalizeAuditPolicy(policy)
+	if err != nil {
+		return "", err
+	}
+	label := func(zh, en string) string {
+		if english {
+			return en
 		}
+		return zh
 	}
-
-	title, taskName := "系统健康体检", "系统资源"
-	if english {
-		title, taskName = "System health audit", "System resources"
+	play := auditPlanTemplatePlay{Hosts: "all"}
+	switch kind {
+	case "resources":
+		play.Name = label("系统健康体检", "System health audit")
+	case "quick":
+		play.Name = label("快速体检", "Quick audit")
+	case "standard":
+		play.Name = label("标准体检", "Standard audit")
+	default:
+		return "", fmt.Errorf("unknown audit baseline")
 	}
-
-	doc := auditPlanTemplateDocument{
-		Plays: []auditPlanTemplatePlay{{
-			Name:        title,
-			Hosts:       "all",
-			GatherFacts: false,
-			Tasks: []auditPlanTemplateTask{{
-				Name: taskName,
-				Type: "audit_check",
-				Args: auditPlanTemplateHealthArgs{
-					Check:             "system_health",
-					DiskMediumPercent: norm.DiskMediumPercent,
-					DiskHighPercent:   norm.DiskHighPercent,
-					MemMediumPercent:  norm.MemMediumPercent,
-					MemHighPercent:    norm.MemHighPercent,
-				},
-				Audit: auditPlanTemplateMetadata{
-					ID:      auditPlanHealthTaskID,
-					Enabled: enabled,
-				},
-			}},
-		}},
+	for _, item := range baselineCatalogue {
+		if kind == "resources" && item.id != "system_health" || kind == "quick" && !slices.Contains(securityaudit.BuiltinCheckIDs(), item.id) {
+			continue
+		}
+		id := item.id
+		args := map[string]any{"check": id}
+		switch id {
+		case "system_health":
+			args["disk_medium_percent"], args["disk_high_percent"] = p.DiskMediumPercent, p.DiskHighPercent
+			args["mem_medium_percent"], args["mem_high_percent"] = p.MemMediumPercent, p.MemHighPercent
+			if kind == "resources" {
+				id = auditPlanHealthTaskID
+			}
+		case "ssh_bruteforce":
+			args["ssh_bruteforce_medium"], args["ssh_bruteforce_high"] = p.SSHBruteforceMedium, p.SSHBruteforceHigh
+		case "exposed_ports":
+			args["allowed_ports"], args["exposed_ports_medium_count"] = p.AllowedPorts, p.ExposedPortsMediumCount
+		case "persistence_check":
+			args["high_cpu_percent"] = p.HighCPUPercent
+		}
+		play.Tasks = append(play.Tasks, auditPlanTemplateTask{Name: label(item.zh, item.en), Type: "audit_check", Args: args, Audit: auditPlanTemplateMetadata{ID: id, Enabled: !slices.Contains(p.DisabledChecks, item.id)}})
 	}
-
-	out, err := yaml.Marshal(doc)
-	if err != nil {
-		return "", fmt.Errorf("marshal audit plan template: %w", err)
-	}
-	return string(out), nil
+	out, err := yaml.Marshal(auditPlanTemplateDocument{Plays: []auditPlanTemplatePlay{play}})
+	return string(out), err
 }

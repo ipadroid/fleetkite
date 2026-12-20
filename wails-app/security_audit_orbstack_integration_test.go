@@ -6,13 +6,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/ipadroid/fleetkite/sdk"
 	"github.com/ipadroid/fleetkite/sdk/securityaudit"
 )
 
 // TestOrbStackSecurityAuditReadOnly 在本机 OrbStack Linux 虚拟机（Ubuntu 24.04 与 Rocky Linux 10）上
-// 端到端验证 8 项固定只读安全体检、首次指纹核验、不可达主机容错与零远端写入。
+// 端到端验证 快速与标准方案、8 项固定只读安全体检、首次指纹核验、不可达主机容错与零远端写入。
 // 仅在显式设置 FLEETKITE_ORBSTACK_TEST=1 时执行。
 func TestOrbStackSecurityAuditReadOnly(t *testing.T) {
 	if os.Getenv("FLEETKITE_ORBSTACK_TEST") != "1" {
@@ -74,6 +75,46 @@ func TestOrbStackSecurityAuditReadOnly(t *testing.T) {
 		t.Fatalf("TrustReadOnlyInspectionHostKeys failed: %v", err)
 	}
 
+	for _, kind := range []string{"quick", "standard"} {
+		source, err := app.NewAuditBaseline(false, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := app.SaveAuditPlan(sdk.AuditPlanDocument{}, source, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 8
+		if kind == "standard" {
+			count = 16
+		}
+		for _, host := range []int64{nobleID, rockyID} {
+			start := time.Now()
+			result, err := app.RunAuditPlanTrial(*plan, host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Hosts) != 1 {
+				t.Fatalf("%s returned %d hosts", kind, len(result.Hosts))
+			}
+			hr := result.Hosts[0]
+			if hr.ScoreVersion != "baseline-v1" || hr.ScoreUnavailable != (hr.CompletedChecks < count) {
+				t.Fatalf("%s incorrect score availability or version", kind)
+			}
+			seen := map[string]bool{}
+			if hr.Status != securityaudit.HostStatusScanned || len(hr.Findings) != count || hr.ApplicableChecks != count || hr.CompletedChecks == 0 {
+				t.Fatalf("%s %s status=%s completed=%d", kind, hr.Name, hr.Status, hr.CompletedChecks)
+			}
+			t.Logf("%s %s %d/%d in %v", kind, hr.Name, hr.CompletedChecks, count, time.Since(start))
+			for _, f := range hr.Findings {
+				if f.CheckID == "" || seen[f.CheckID] || f.Dimension == "" || (f.Status != securityaudit.CheckChecked && f.Status != securityaudit.CheckIncomplete) {
+					t.Fatalf("invalid %s finding %q with status %s", kind, f.CheckID, f.Status)
+				}
+				seen[f.CheckID] = true
+				t.Logf("%s %s %s", f.CheckID, f.Status, f.Severity)
+			}
+		}
+	}
 	closedLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

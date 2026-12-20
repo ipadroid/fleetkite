@@ -1413,6 +1413,7 @@ export interface AuditPlanDocument {
 
 interface AuditPlanBridge {
   ListAuditPlans(): Promise<Pick<AuditPlanDocument, 'id' | 'name'>[]>;
+  NewAuditBaseline(english: boolean, kind: 'quick' | 'standard'): Promise<string>;
   NewAuditPlanTemplate(english: boolean): Promise<string>;
   GetAuditPlan(id: number): Promise<AuditPlanDocument>;
   SaveAuditPlan(base: AuditPlanDocument, source: string, choices: Record<string, string>): Promise<AuditPlanDocument>;

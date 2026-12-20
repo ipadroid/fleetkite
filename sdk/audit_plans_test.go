@@ -25,6 +25,10 @@ func TestSavedAuditPlanTrial(t *testing.T) {
 	defer a.Close()
 	srv := startMockInspectionSSH(t, func(cmd string) (string, uint32) {
 		switch {
+		case strings.Contains(cmd, "SSHD_CONFIG_SCOPE"):
+			return "PermitRootLogin yes # SECRET_FROM_HOST\nPasswordAuthentication yes\n", 0 // missing trailer
+		case strings.Contains(cmd, "REBOOT_REQUIRED="):
+			return "REBOOT_REQUIRED=yes\nREBOOT_SOURCE=debian-flag\n\n===FK_PLAN_END===\n", 0
 		case strings.Contains(cmd, "---FK_AUDIT_HEALTH_NPROC---"):
 			return "---DF---\n/dev/vda ext4 100 84 16 84% /\n---MEM---\nMem: 1000 300 700\n---LOAD---\n0.15\n---FK_AUDIT_HEALTH_NPROC---\n4\n---FK_AUDIT_HEALTH_END---\n", 0
 		case strings.Contains(cmd, "systemctl show") && strings.Contains(cmd, "nginx.service"):
@@ -110,5 +114,44 @@ func TestSavedAuditPlanTrial(t *testing.T) {
 	history, err := a.store.GetSecurityAuditReport(result.ID)
 	if err != nil || history.PluginDigests[bundle.Manifest.ID] != bundle.Digest || history.PlanSHA256 != result.PlanSHA256 {
 		t.Fatalf("lost historical snapshot: %v", err)
+	}
+
+	// Only the two applicable fixed checks should be sent. A missing trailer
+	// preserves a confirmed risk without publishing a score or remediation.
+	source = `plays:
+  - name: Baseline
+    hosts: all
+    gather_facts: false
+    tasks:
+      - name: Login
+        type: audit_check
+        args: {check: ssh_config}
+        audit: {id: custom_login}
+      - name: Skipped
+        type: audit_check
+        args: {check: exposed_ports, allowed_ports: [65432]}
+        when: "false"
+        audit: {id: skip}
+      - name: Restart
+        type: audit_check
+        args: {check: reboot_required}
+        audit: {id: restart}
+`
+	baseline, err := a.SaveAuditPlan(AuditPlanDocument{}, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial, err := a.RunAuditPlanTrial(t.Context(), *baseline, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr := trial.Hosts[0]
+	if len(srv.recordedCommands()) != 4 || hr.ApplicableChecks != 2 || hr.CompletedChecks != 1 || hr.HighCount != 1 || !hr.ScoreUnavailable || hr.SecurityScore != nil || hr.HealthScore == nil || *hr.HealthScore != 97 {
+		t.Fatalf("partial assessment: %+v", hr)
+	}
+	for _, f := range hr.Findings {
+		if f.RemediationTemplate != "" || strings.Contains(f.Evidence, "SECRET_FROM_HOST") {
+			t.Fatal("unexpected evidence or action")
+		}
 	}
 }

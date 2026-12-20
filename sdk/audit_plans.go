@@ -190,6 +190,6 @@ func (a *FleetKite) RunAuditPlanTrial(ctx context.Context, base AuditPlanDocumen
 		}
 		closeClient = sync.OnceFunc(func() { _ = client.Close() })
 		context.AfterFunc(runCtx, closeClient)
-		return executor.NewAuditHost(plugin.NewSSHAdapter(client)), nil
+		return &planHost{AuditHost: executor.NewAuditHost(plugin.NewSSHAdapter(client)), client: client}, nil
 	})
 }

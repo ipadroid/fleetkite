@@ -107,6 +107,13 @@ export function AuditPlanDialog({ hosts, onClose, onReport }: Props) {
     });
   }
 
+  function startBaseline(kind: 'quick' | 'standard') {
+    return perform(async () => {
+      load(empty, await api.security.auditPlans().NewAuditBaseline(en, kind));
+      setInitial('');
+    });
+  }
+
   function save() {
     return perform(async () => {
       const saved = await api.security.auditPlans().SaveAuditPlan(base, source, auditPlanChoices(source, base.pins, choices));
@@ -136,9 +143,17 @@ export function AuditPlanDialog({ hosts, onClose, onReport }: Props) {
       <div className="audit-workbench-line">
         <select className="form-input" aria-label={en ? 'Saved plan' : '已保存方案'} value={base.id}
           disabled={locked || dirty} onChange={e => void select(Number(e.target.value))}>
-          <option value={0}>{en ? 'New plan · current resource policy' : '新方案 · 当前资源策略'}</option>
+          <option value={0}>{!base.id && dirty
+            ? (en ? 'New plan · unsaved' : '新方案 · 尚未保存')
+            : (en ? 'New plan · current resource policy' : '新方案 · 当前资源策略')}</option>
           {items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
+        <button className="btn btn-secondary" disabled={locked || dirty} onClick={() => void startBaseline('quick')}>
+          {en ? 'New quick plan · 8' : '新建快速方案 · 8 项'}
+        </button>
+        <button className="btn btn-secondary" disabled={locked || dirty} onClick={() => void startBaseline('standard')}>
+          {en ? 'New standard plan · 16' : '新建标准方案 · 16 项'}
+        </button>
         {!!base.id && <button className="btn btn-secondary" disabled={locked || dirty}
           onClick={() => { load(empty, source); setChoices({ ...base.pins }); setInitial(''); }}>
           {en ? 'Make a copy' : '创建副本'}

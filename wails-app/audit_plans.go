@@ -48,3 +48,10 @@ func (a *App) RunAuditPlanTrial(base sdk.AuditPlanDocument, hostID int64) (*secu
 	}
 	return report, err
 }
+
+func (a *App) NewAuditBaseline(english bool, kind string) (string, error) {
+	if a.sdk == nil {
+		return "", errAuditSDK
+	}
+	return a.sdk.NewAuditBaseline(english, kind)
+}

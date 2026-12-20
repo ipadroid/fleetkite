@@ -90,6 +90,16 @@ function FindingStatusBadge({ finding }: { finding: SecurityFinding }) {
   return <SeverityBadge severity={finding.severity} />;
 }
 
+function HostDimensions({ host }: { host: SecurityHostReport }) {
+  const { language } = useI18n();
+  if (!host.score_version) return null;
+  const en = language === 'en';
+  return <>
+    <span className="badge badge-secondary">{en ? 'Security' : '安全分'} {host.security_score ?? '—'}</span>
+    <span className="badge badge-secondary">{en ? 'Health' : '健康分'} {host.health_score ?? '—'}</span>
+  </>;
+}
+
 function HostCoverageBadge({ host }: { host: SecurityHostReport }) {
   const { t } = useI18n();
   if (host.status !== 'scanned') return null;
@@ -139,7 +149,7 @@ export function SecurityAuditReportView({
   onCreateRemediation,
   onOpenTerminal,
 }: SecurityAuditReportViewProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const scoreUnavailable = isReportScoreUnavailable(report);
   const scoredHosts = getScoredHosts(report);
   const reportGrade = getReportGrade(report);
@@ -345,6 +355,7 @@ export function SecurityAuditReportView({
                       {selectedHost.name ? `${selectedHost.name} (${selectedHost.ip})` : selectedHost.ip}
                     </h2>
                     <GradeBadge grade={selectedHostGrade} />
+                    <HostDimensions host={selectedHost} />
                     <HostCoverageBadge host={selectedHost} />
                   </div>
                   <div style={{ fontSize: '12.5px', color: '#64748b', marginTop: '4px' }}>
@@ -410,6 +421,9 @@ export function SecurityAuditReportView({
                     <div className="security-finding-head">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                         <FindingStatusBadge finding={finding} />
+                        {finding.dimension && <span className="badge badge-secondary">
+                          {finding.dimension === 'health' ? (language === 'en' ? 'Health' : '健康') : (language === 'en' ? 'Security' : '安全')}
+                        </span>}
                         <strong style={{ fontSize: '14px', color: '#0f172a' }}>
                           {finding.title_key ? t(finding.title_key) : finding.title}
                         </strong>

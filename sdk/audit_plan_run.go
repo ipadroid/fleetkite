@@ -30,11 +30,12 @@ func runPlanTarget(ctx context.Context, plan *auditruntime.Prepared, target audi
 		v := r.Verdict
 		findings = append(findings, securityaudit.Finding{
 			ID: r.ID, Title: r.Title, Category: securityaudit.CategoryPlaybook,
+			CheckID: r.Builtin, RemediationTemplate: r.Remediation,
 			Status: r.Status, Severity: v.Severity, Summary: v.Summary,
 			Evidence: v.Evidence, Recommendation: v.Recommendation,
 		})
 	}
-	securityaudit.FinalizeHostFindings(&h, findings)
+	securityaudit.FinalizePlanFindings(&h, findings)
 	return h
 }
 

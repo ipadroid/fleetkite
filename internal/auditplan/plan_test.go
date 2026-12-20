@@ -91,7 +91,8 @@ func TestParseDesignExample(t *testing.T) {
 					"disk_medium_percent": 80,
 					"disk_high_percent":   90,
 				},
-				Audit: Metadata{ID: "host_health", Enabled: true},
+				Builtin: BuiltinOptions{Check: "system_health", Health: HealthOptions{80, 90, 85, 95}},
+				Audit:   Metadata{ID: "host_health", Enabled: true},
 			},
 			{
 				Name: "Nginx 服务",
@@ -414,7 +415,7 @@ func TestParseRejectsInvalidTasks(t *testing.T) {
 			mustReject(t, source)
 		})
 	}
-	for _, check := range []string{"other", "privileged_accounts", "1", "true", "[system_health]", "{a: b}", "null", "\"\"", "\"{{ check }}\""} {
+	for _, check := range []string{"other", "privileged_accounts_unknown", "1", "true", "[system_health]", "{a: b}", "null", "\"\"", "\"{{ check }}\""} {
 		t.Run("check-"+check, func(t *testing.T) {
 			source := taskPlan("      - name: health\n        type: audit_check\n        args: {check: " + check + "}\n        audit: {id: health}\n")
 			mustReject(t, source)

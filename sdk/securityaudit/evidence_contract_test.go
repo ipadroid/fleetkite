@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ipadroid/fleetkite/internal/auditplan"
 	"github.com/ipadroid/fleetkite/sdk/securityaudit"
 )
 
@@ -258,4 +259,30 @@ func TestAuditEvidenceContract(t *testing.T) {
 			t.Errorf("ssh_config Status = %q, want present built-in section to remain checked/legacy", sshConfig.Status)
 		}
 	})
+}
+
+func TestBaselineEvidenceParity(t *testing.T) {
+	report := securityaudit.ParseBuiltinHostOutput(contractMeta(), buildAuditOutput(true, nil), securityaudit.DefaultAuditPolicy(), false)
+	for _, s := range healthyAuditSections() {
+		if s.id == "meta" {
+			continue
+		}
+		expected := contractFinding(t, report, s.id)
+		if s.id == "system_health" {
+			opts, _ := auditplan.ParseHealthOptions(map[string]any{"check": s.id})
+			v, err := auditplan.MeasureHealth(s.body, 4).Verdict(opts, func(s string) string { return s })
+			if err != nil || v.Severity != expected.Severity {
+				t.Errorf("health %v %v", v, err)
+			}
+			continue
+		}
+		body := s.body
+		if s.id == "pending_updates" {
+			body = "CACHE=recent\n" + body
+		}
+		got := securityaudit.PlanFinding(auditplan.BuiltinOptions{Check: s.id}, body)
+		if got.Severity != expected.Severity || got.Status != expected.Status || got.RemediationTemplate != expected.RemediationTemplate {
+			t.Errorf("baseline %s = %v; legacy %v", s.id, got, expected)
+		}
+	}
 }

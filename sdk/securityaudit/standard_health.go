@@ -124,7 +124,7 @@ fi`
 const standardFilesystemHealthScript = `export LC_ALL=C
 
 if command -v df >/dev/null 2>&1; then
-  inode_out=$(df -P -i 2>/dev/null)
+  inode_out=$(df -l -P -i 2>/dev/null)
   inode_rc=$?
   if [ "$inode_rc" -ne 0 ] || [ -z "$inode_out" ]; then
     echo "INODE_STATUS=unavailable"
@@ -192,8 +192,11 @@ if [ -e /var/run/reboot-required ] || [ -e /run/reboot-required ]; then
     echo "REBOOT_REQUIRED=unknown"
     echo "REBOOT_SOURCE=debian-flag-unreadable"
   fi
+elif [ -x /usr/share/update-notifier/notify-reboot-required ] && [ -x /run ]; then
+  echo "REBOOT_REQUIRED=no"
+  echo "REBOOT_SOURCE=debian-flag"
 elif command -v needs-restarting >/dev/null 2>&1; then
-  needs-restarting -r >/dev/null 2>&1
+  hint=$(needs-restarting -r 2>/dev/null)
   rc=$?
   case "$rc" in
     0)
@@ -201,7 +204,10 @@ elif command -v needs-restarting >/dev/null 2>&1; then
       echo "REBOOT_SOURCE=needs-restarting"
       ;;
     1)
-      echo "REBOOT_REQUIRED=yes"
+      case "$hint" in
+        *"Reboot is required"*|*"Reboot required"*) echo "REBOOT_REQUIRED=yes" ;;
+        *) echo "REBOOT_REQUIRED=unknown" ;;
+      esac
       echo "REBOOT_SOURCE=needs-restarting"
       ;;
     *)

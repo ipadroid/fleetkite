@@ -830,6 +830,7 @@ func safeStandardToken(s string) bool {
 }
 
 func parseStandardOutput(output string) map[string]string {
+	consistent := true
 	fields := make(map[string]string)
 	normalized := strings.ReplaceAll(output, "\r\n", "\n")
 	for _, rawLine := range strings.Split(normalized, "\n") {
@@ -846,7 +847,19 @@ func parseStandardOutput(output string) map[string]string {
 		if !safeStandardToken(key) || !safeStandardToken(val) {
 			continue
 		}
+		// These collectors emit exactly one value per key. A later line
+		// must never turn conflicting evidence into a pass.
+		if _, duplicate := fields[key]; duplicate {
+			consistent = false
+			fields[key] = "INVALID"
+			continue
+		}
 		fields[key] = val
+	}
+	if !consistent {
+		delete(fields, "AP_DONE")
+		delete(fields, "MA_DONE")
+		delete(fields, "AL_DONE")
 	}
 	return fields
 }
@@ -1034,6 +1047,7 @@ func parseStandardFPItems(output string) (map[string]*stdFPMeta, []*stdFPMeta, m
 	items := make(map[string]*stdFPMeta)
 	scans := make([]*stdFPMeta, 0)
 	flags := make(map[string]string)
+	consistent := true
 	var current *stdFPMeta
 	normalized := strings.ReplaceAll(output, "\r\n", "\n")
 	for _, rawLine := range strings.Split(normalized, "\n") {
@@ -1052,9 +1066,15 @@ func parseStandardFPItems(output string) (map[string]*stdFPMeta, []*stdFPMeta, m
 		}
 		switch key {
 		case "FP_DONE", "FP_SCAN_SUDOERS_DIR", "FP_SCAN_CRON_DIR", "FP_SCAN_SSH_KEYS_DIR":
+			if _, duplicate := flags[key]; duplicate {
+				consistent = false
+			}
 			flags[key] = val
 		case "FP_ITEM":
 			current = &stdFPMeta{kind: "fixed", label: val}
+			if _, duplicate := items[val]; duplicate {
+				consistent = false
+			}
 			items[val] = current
 		case "FP_SCAN_ITEM":
 			current = &stdFPMeta{kind: "scan", label: val}
@@ -1099,7 +1119,7 @@ func parseStandardFPItems(output string) (map[string]*stdFPMeta, []*stdFPMeta, m
 	for _, item := range scans {
 		validateStandardFPMeta(item)
 	}
-	return items, scans, flags, flags["FP_DONE"] == "1"
+	return items, scans, flags, consistent && flags["FP_DONE"] == "1"
 }
 
 func validateStandardFPMeta(item *stdFPMeta) {

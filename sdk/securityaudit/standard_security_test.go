@@ -452,3 +452,16 @@ func TestStandardSecurityFindingTruncatesEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardSecurityConflictingEvidence(t *testing.T) {
+	for id, output := range map[string]string{
+		stdCheckMandatoryAccess: "MA_SELINUX_STATE=DISABLED\nMA_SELINUX_STATE=ENFORCING\nMA_APPARMOR_STATE=NOT_INSTALLED\nMA_DONE=1\n",
+		stdCheckFilePermissions: standardFPFixture() + "\nFP_DONE=1\n",
+		stdCheckAuditLogging:    standardAuditFixture() + "\nAL_DONE=1\n",
+	} {
+		f := standardSecurityFinding(id, output)
+		if f.Status != CheckIncomplete || f.Severity == SeverityPass {
+			t.Errorf("%s: %+v", id, f)
+		}
+	}
+}

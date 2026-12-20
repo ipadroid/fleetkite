@@ -73,6 +73,8 @@ const (
 
 // Finding 表示单个基线检查项的诊断结果（严格脱敏）。
 type Finding struct {
+	CheckID             string `json:"check_id,omitempty"`
+	Dimension           string `json:"dimension,omitempty"`
 	Status              string `json:"status,omitempty"`
 	ID                  string `json:"id"`
 	Category            string `json:"category"`
@@ -96,6 +98,9 @@ type HostMeta struct {
 
 // HostReport 表示单台主机的安全体检评分与检查项明细。
 type HostReport struct {
+	SecurityScore    *int      `json:"security_score,omitempty"`
+	HealthScore      *int      `json:"health_score,omitempty"`
+	ScoreVersion     string    `json:"score_version,omitempty"`
 	ScoreUnavailable bool      `json:"score_unavailable,omitempty"`
 	CompletedChecks  int       `json:"completed_checks,omitempty"`
 	ApplicableChecks int       `json:"applicable_checks,omitempty"`

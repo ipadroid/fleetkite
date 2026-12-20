@@ -264,7 +264,7 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
     {{else}}
     <div class="score-box">
       <div class="score-num">{{.AverageScore}}</div>
-      <div class="score-lbl">平均健康分 (0-100)</div>
+      <div class="score-lbl">平均综合分 (0-100)</div>
     </div>
     {{end}}
   </div>
@@ -301,7 +301,8 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
     <div class="host-head">
       <div>
         <div class="host-title">{{if .Name}}{{.Name}} ({{.IP}}:{{.Port}}){{else}}{{.IP}}:{{.Port}}{{end}}</div>
-        <div class="host-sub">用户：{{.User}}{{if .Hostname}} · 主机名：{{.Hostname}}{{end}}{{if .OS}} · 系统：{{.OS}}{{end}} · 状态：{{.Status}}{{if and (eq .Status "scanned") (or .ScoreUnavailable .ApplicableChecks $host.Disabled)}} · 检查覆盖：{{.CompletedChecks}} / {{.ApplicableChecks}}{{if eq .ApplicableChecks 0}}（无适用项）{{end}}{{if gt $host.Incomplete 0}} · 未完成检查：{{$host.Incomplete}} 项{{end}}{{if gt $host.Disabled 0}} · 已禁用检查：{{$host.Disabled}} 项{{end}}{{end}}</div>
+        {{if .ScoreVersion}}<div class="host-sub">安全分 {{with .SecurityScore}}{{.}}{{else}}—{{end}} · 健康分 {{with .HealthScore}}{{.}}{{else}}—{{end}} · {{.ScoreVersion}}</div>{{end}}
+    <div class="host-sub">用户：{{.User}}{{if .Hostname}} · 主机名：{{.Hostname}}{{end}}{{if .OS}} · 系统：{{.OS}}{{end}} · 状态：{{.Status}}{{if and (eq .Status "scanned") (or .ScoreUnavailable .ApplicableChecks $host.Disabled)}} · 检查覆盖：{{.CompletedChecks}} / {{.ApplicableChecks}}{{if eq .ApplicableChecks 0}}（无适用项）{{end}}{{if gt $host.Incomplete 0}} · 未完成检查：{{$host.Incomplete}} 项{{end}}{{if gt $host.Disabled 0}} · 已禁用检查：{{$host.Disabled}} 项{{end}}{{end}}</div>
       </div>
       <div style="text-align:right;">
         {{if .ScoreUnavailable}}
@@ -323,6 +324,7 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
       <div class="finding-top">
         <span class="badge badge-{{.Severity}}">{{severityLabel .Severity}}</span>
         {{if .Status}}<span class="badge {{statusBadgeClass .Status}}">{{statusLabel .Status}}</span>{{end}}
+        {{if eq .Dimension "health"}}<span class="badge badge-info">健康</span>{{else if eq .Dimension "security"}}<span class="badge badge-info">安全</span>{{end}}
         <strong>{{.Title}}</strong>
         {{if .RemediationTemplate}}<span class="badge badge-info">支持防锁死加固模板: {{.RemediationTemplate}}</span>{{end}}
       </div>
