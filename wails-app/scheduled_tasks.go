@@ -890,18 +890,6 @@ func securityAuditNotificationSummary(report *securityaudit.Report, scoreUnavail
 		fmt.Sprintf("已扫描 %d/%d 台", report.ScannedHosts, report.TotalHosts),
 	}
 	if report.UnreachableHosts > 0 {
-		parts = append(parts, fmt.Sprintf("不可达 %d 台", report.UnreachableHosts))
-	}
-	return strings.Join(parts, " · ")
-}
-
-func securityAuditIncompleteSummary(report *securityaudit.Report, scoreUnavailable bool, scoredHosts int) string {
-	parts := []string{
-		securityScoreText(scoreUnavailable, report.AverageScore, scoredHosts, report.TotalHosts),
-		securityAuditKnownRiskText(scoreUnavailable, report),
-		fmt.Sprintf("已扫描 %d/%d 台", report.ScannedHosts, report.TotalHosts),
-	}
-	if report.UnreachableHosts > 0 {
 		parts = append(parts, fmt.Sprintf("不可达 %d/%d 台", report.UnreachableHosts, report.TotalHosts))
 	}
 	if report.Status == securityaudit.ReportStatusPartial && !scoreUnavailable && report.UnreachableHosts == 0 {
@@ -971,7 +959,7 @@ func (s *projectAutomationService) finalizeScheduledSecurityAudit(
 	case report.Status == securityaudit.ReportStatusFailed || report.Status == securityaudit.ReportStatusPartial ||
 		report.ScannedHosts == 0 || report.UnreachableHosts > 0 || scoreUnavailable:
 		status = "failed"
-		errMsg = securityAuditIncompleteSummary(report, scoreUnavailable, scoredHosts)
+		errMsg = securityAuditNotificationSummary(report, scoreUnavailable, scoredHosts)
 	case report.HighCount > 0:
 		status = "risk"
 		errMsg = fmt.Sprintf("发现 %d 项高危风险 · %s · 中危 %d",
