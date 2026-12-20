@@ -63,8 +63,16 @@ const (
 	GradeUnreachable = "unreachable"
 )
 
+// Check status is independent of severity. An empty status denotes a legacy finding.
+const (
+	CheckChecked    = "checked"
+	CheckIncomplete = "incomplete"
+	CheckDisabled   = "disabled"
+)
+
 // Finding 表示单个基线检查项的诊断结果（严格脱敏）。
 type Finding struct {
+	Status              string `json:"status,omitempty"`
 	ID                  string `json:"id"`
 	Category            string `json:"category"`
 	Severity            string `json:"severity"`
@@ -87,27 +95,32 @@ type HostMeta struct {
 
 // HostReport 表示单台主机的安全体检评分与检查项明细。
 type HostReport struct {
-	HostID      int64     `json:"host_id"`
-	Name        string    `json:"name"`
-	IP          string    `json:"ip"`
-	Port        int       `json:"port"`
-	User        string    `json:"user"`
-	Status      string    `json:"status"`
-	Error       string    `json:"error,omitempty"`
-	OS          string    `json:"os,omitempty"`
-	Hostname    string    `json:"hostname,omitempty"`
-	Score       int       `json:"score"`
-	Grade       string    `json:"grade"`
-	HighCount   int       `json:"high_count"`
-	MediumCount int       `json:"medium_count"`
-	LowCount    int       `json:"low_count"`
-	InfoCount   int       `json:"info_count"`
-	PassCount   int       `json:"pass_count"`
-	Findings    []Finding `json:"findings"`
+	ScoreUnavailable bool      `json:"score_unavailable,omitempty"`
+	CompletedChecks  int       `json:"completed_checks,omitempty"`
+	ApplicableChecks int       `json:"applicable_checks,omitempty"`
+	HostID           int64     `json:"host_id"`
+	Name             string    `json:"name"`
+	IP               string    `json:"ip"`
+	Port             int       `json:"port"`
+	User             string    `json:"user"`
+	Status           string    `json:"status"`
+	Error            string    `json:"error,omitempty"`
+	OS               string    `json:"os,omitempty"`
+	Hostname         string    `json:"hostname,omitempty"`
+	Score            int       `json:"score"`
+	Grade            string    `json:"grade"`
+	HighCount        int       `json:"high_count"`
+	MediumCount      int       `json:"medium_count"`
+	LowCount         int       `json:"low_count"`
+	InfoCount        int       `json:"info_count"`
+	PassCount        int       `json:"pass_count"`
+	Findings         []Finding `json:"findings"`
 }
 
 // Report 表示一次安全体检的完整汇总报告。
 type Report struct {
+	ScoreUnavailable  bool         `json:"score_unavailable,omitempty"`
+	ScoredHosts       int          `json:"scored_hosts,omitempty"`
 	ID                int64        `json:"id"`
 	TriggerSource     string       `json:"trigger_source"`
 	SourceType        string       `json:"source_type,omitempty"`
