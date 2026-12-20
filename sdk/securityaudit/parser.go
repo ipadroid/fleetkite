@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ipadroid/fleetkite/internal/auditplan"
 )
 
 const maxEvidenceRunes = 1024
@@ -1405,13 +1407,14 @@ func parseSystemHealth(section string, nproc int, policy AuditPolicy) Finding {
 		return f
 	}
 
-	dfSection, rest, _ := strings.Cut(section, "---MEM---")
-	dfSection = strings.TrimPrefix(dfSection, "---DF---")
-	memSection, loadSection, _ := strings.Cut(rest, "---LOAD---")
-
-	diskOK, maxDiskPct, maxDiskMount, diskLines := parseDiskHealth(dfSection)
-	memOK, memPct, memDesc := parseMemoryHealth(memSection)
-	loadOK, load1m := parseLoadHealth(loadSection)
+	sample := auditplan.MeasureHealth(section, nproc)
+	diskOK, maxDiskPct, maxDiskMount, diskLines := sample.DiskOK, sample.DiskPercent, sample.Mount, sample.Disks
+	memOK, memPct, memDesc := sample.MemoryOK, sample.MemoryPercent, sample.MemoryDescription
+	loadOK, load1m := sample.LoadOK, sample.Load
+	f.Severity = sample.Severity(auditplan.HealthOptions{
+		DiskMediumPercent: policy.DiskMediumPercent, DiskHighPercent: policy.DiskHighPercent,
+		MemMediumPercent: policy.MemMediumPercent, MemHighPercent: policy.MemHighPercent,
+	})
 
 	var evParts, missing []string
 	if diskOK {
@@ -1443,8 +1446,7 @@ func parseSystemHealth(section string, nproc int, policy AuditPolicy) Finding {
 		missingNote = fmt.Sprintf("（仍缺少指标：%s）", strings.Join(missing, "、"))
 	}
 
-	if (diskOK && maxDiskPct >= policy.DiskHighPercent) || (memOK && memPct >= float64(policy.MemHighPercent)) {
-		f.Severity = SeverityHigh
+	if f.Severity == SeverityHigh {
 		var parts []string
 		if diskOK {
 			parts = append(parts, fmt.Sprintf("挂载点 %s 使用率 %d%%", defaultStr(maxDiskMount, "/"), maxDiskPct))
@@ -1456,8 +1458,7 @@ func parseSystemHealth(section string, nproc int, policy AuditPolicy) Finding {
 		f.Recommendation = "立即清理大日志/临时文件或扩容磁盘，排查内存占用过高进程防止 OOM。"
 		return f
 	}
-	if (diskOK && maxDiskPct >= policy.DiskMediumPercent) || (memOK && memPct >= float64(policy.MemMediumPercent)) || (loadOK && load1m > float64(nproc)*2.0) {
-		f.Severity = SeverityMedium
+	if f.Severity == SeverityMedium {
 		var parts []string
 		if diskOK {
 			parts = append(parts, fmt.Sprintf("最高磁盘 %d%% (%s)", maxDiskPct, defaultStr(maxDiskMount, "/")))
@@ -1482,23 +1483,6 @@ func parseSystemHealth(section string, nproc int, policy AuditPolicy) Finding {
 	f.Summary = fmt.Sprintf("资源运行健康：最高磁盘 %d%%，内存 %.1f%%，1m负载 %.2f。", maxDiskPct, memPct, load1m)
 	f.Recommendation = "保持现有监控与磁盘清理策略。"
 	return f
-}
-
-func isVirtualFilesystem(source, fsType, mountPoint string) bool {
-	virtualTypes := map[string]bool{
-		"tmpfs": true, "devtmpfs": true, "overlay": true, "squashfs": true,
-		"udev": true, "efivarfs": true, "proc": true, "sysfs": true,
-		"cgroup": true, "cgroup2": true, "9p": true, "fuse.lxcfs": true,
-	}
-	if virtualTypes[fsType] || virtualTypes[strings.ToLower(source)] {
-		return true
-	}
-	for _, prefix := range []string{"/snap/", "/run/", "/dev", "/sys", "/proc"} {
-		if mountPoint == strings.TrimSuffix(prefix, "/") || strings.HasPrefix(mountPoint, prefix) {
-			return true
-		}
-	}
-	return false
 }
 
 func parsePendingUpdates(section string) Finding {

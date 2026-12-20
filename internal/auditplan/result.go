@@ -1,4 +1,3 @@
-// Package auditplan defines the structured audit verdict protocol.
 package auditplan
 
 import (

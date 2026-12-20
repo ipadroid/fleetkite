@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // HealthOptions affect evaluation only. They must never be interpolated into
@@ -74,4 +75,39 @@ func healthPercent(value any) int {
 		}
 	}
 	return 0
+}
+
+// Verdict builds only the fields permitted by the structured protocol.
+// Completeness is host metadata, independent of this risk judgement.
+func (s HealthSample) Verdict(opts HealthOptions, redact func(string) string) (Verdict, error) {
+	parts := make([]string, 0, 3)
+	if s.DiskOK {
+		parts = append(parts, fmt.Sprintf("最高磁盘使用率 %d%%", s.DiskPercent))
+	}
+	if s.MemoryOK {
+		parts = append(parts, fmt.Sprintf("内存使用率 %.1f%%", s.MemoryPercent))
+	}
+	if s.LoadOK {
+		parts = append(parts, fmt.Sprintf("1 分钟负载 %.2f（%d 核）", s.Load, s.Processors))
+	}
+
+	severity := s.Severity(opts)
+	var summary, recommendation string
+	switch severity {
+	case "high":
+		summary = "磁盘或内存使用率已达高危阈值"
+		recommendation = "检查磁盘增长和内存占用，评估扩容需求。"
+	case "medium":
+		summary = "系统资源占用或负载偏高"
+		recommendation = "检查磁盘、内存与负载变化。"
+	case "pass":
+		summary = "系统资源指标均在阈值内"
+	default:
+		summary = "系统资源指标采集不完整"
+		recommendation = "请确认主机允许读取磁盘、内存和负载数据。"
+	}
+	return ParseVerdict(map[string]any{
+		"version": verdictProtocolVersion, "severity": severity, "summary": summary,
+		"evidence": strings.Join(parts, "；"), "recommendation": recommendation,
+	}, redact)
 }

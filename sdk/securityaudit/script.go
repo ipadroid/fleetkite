@@ -3,6 +3,8 @@ package securityaudit
 import (
 	"slices"
 	"strings"
+
+	"github.com/ipadroid/fleetkite/internal/auditplan"
 )
 
 type auditCheckSnippet struct {
@@ -354,24 +356,7 @@ fi`,
 		id:       FindingSystemHealth,
 		taskName: "采集磁盘容量、内存与系统负载 (system_health)",
 		script: `echo "===FK_AUDIT:system_health==="
-echo "---DF---"
-if command -v df >/dev/null 2>&1; then
-  df -P -T 2>/dev/null || df -P 2>/dev/null || echo "DF_UNAVAILABLE"
-else
-  echo "DF_UNAVAILABLE"
-fi
-echo "---MEM---"
-if command -v free >/dev/null 2>&1; then
-  free -m 2>/dev/null || echo "MEM_UNAVAILABLE"
-else
-  echo "MEM_UNAVAILABLE"
-fi
-echo "---LOAD---"
-if [ -r /proc/loadavg ]; then
-  cat /proc/loadavg 2>/dev/null || uptime 2>/dev/null || echo "LOAD_UNAVAILABLE"
-else
-  uptime 2>/dev/null || echo "LOAD_UNAVAILABLE"
-fi`,
+` + auditplan.HealthScript,
 	},
 	{
 		id:       FindingPendingUpdates,

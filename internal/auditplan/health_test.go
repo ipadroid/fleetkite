@@ -28,3 +28,40 @@ func TestHealthOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthVerdictOnlyExportsMeasuredNumbersAndPreservesPartialRisk(t *testing.T) {
+	const disk = "---DF---\n/dev/secret ext4 10000 8400 1600 84% /secret\n"
+	const memory = "---MEM---\nMem: 4096 1200 1500 10 1396 2800\n"
+	const load = "---LOAD---\n0.25 0.20 0.18\n"
+	for _, tc := range []struct {
+		name, section       string
+		cores, medium, high int
+		want                string
+		complete            bool
+	}{
+		{"warning", disk + memory + load, 4, 80, 90, "medium", true},
+		{"at high threshold", disk + memory + load, 4, 80, 84, "high", true},
+		{"below warning", disk + memory + load, 4, 85, 90, "pass", true},
+		{"missing CPU count", disk + memory + load, 0, 85, 90, "info", false},
+		{"missing memory", disk + "---MEM---\nMEM_UNAVAILABLE\n" + load, 4, 80, 84, "high", false},
+		{"no results", "", 4, 80, 90, "info", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := ParseHealthOptions(map[string]any{"check": "system_health", "disk_medium_percent": tc.medium, "disk_high_percent": tc.high})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sample := MeasureHealth(tc.section, tc.cores)
+			v, err := sample.Verdict(opts, func(s string) string { return strings.ReplaceAll(s, "84%", "[masked]") })
+			if err != nil || v.Severity != tc.want || sample.Complete() != tc.complete {
+				t.Fatalf("unexpected verdict %+v, complete=%t, err=%v", v, sample.Complete(), err)
+			}
+			if strings.Contains(v.Summary+v.Evidence+v.Recommendation, "secret") || (sample.DiskOK && !strings.Contains(v.Evidence, "[masked]")) {
+				t.Fatalf("unsafe evidence: %s", v.Evidence)
+			}
+			if (!sample.MemoryOK && strings.Contains(v.Evidence, "内存")) || (!sample.LoadOK && strings.Contains(v.Evidence, "负载")) {
+				t.Fatal("unavailable measurement exported")
+			}
+		})
+	}
+}
