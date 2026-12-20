@@ -27,6 +27,8 @@ type SecurityAuditReportSummary struct {
 	ScannedHosts      int       `json:"scanned_hosts"`
 	UnreachableHosts  int       `json:"unreachable_hosts"`
 	AverageScore      int       `json:"average_score"`
+	ScoreUnavailable  bool      `json:"score_unavailable"`
+	ScoredHosts       int       `json:"scored_hosts"`
 	HighCount         int       `json:"high_count"`
 	MediumCount       int       `json:"medium_count"`
 	LowCount          int       `json:"low_count"`
@@ -122,12 +124,14 @@ func (s *Store) CreateSecurityAuditReport(report *securityaudit.Report) (int64, 
 			trigger_source, source_type, playbook_id, playbook_name,
 			scheduled_task_id, scheduled_task_name, target_summary,
 			status, total_hosts, scanned_hosts, unreachable_hosts, average_score,
+			score_unavailable, scored_hosts,
 			high_count, medium_count, low_count, info_count, pass_count,
 			payload, started_at, ended_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		triggerSource, sourceType, report.PlaybookID, report.PlaybookName,
 		report.ScheduledTaskID, report.ScheduledTaskName, report.TargetSummary,
 		status, report.TotalHosts, report.ScannedHosts, report.UnreachableHosts, report.AverageScore,
+		report.ScoreUnavailable, report.ScoredHosts,
 		report.HighCount, report.MediumCount, report.LowCount, report.InfoCount, report.PassCount,
 		sealedPayload, report.StartedAt, report.EndedAt,
 	)
@@ -144,12 +148,15 @@ func (s *Store) GetSecurityAuditReport(id int64) (*securityaudit.Report, error) 
 	var triggerSource, sourceType, playbookName, taskName, targetSummary, status string
 	var playbookID, taskID int64
 	var totalHosts, scannedHosts, unreachableHosts, avgScore int
+	var scoreUnavailable bool
+	var scoredHosts int
 	var highCount, mediumCount, lowCount, infoCount, passCount int
 
 	err := s.db.QueryRow(
 		`SELECT trigger_source, COALESCE(source_type, 'builtin'), COALESCE(playbook_id, 0), COALESCE(playbook_name, ''),
 			scheduled_task_id, scheduled_task_name, target_summary,
 			status, total_hosts, scanned_hosts, unreachable_hosts, average_score,
+			score_unavailable, scored_hosts,
 			high_count, medium_count, low_count, info_count, pass_count,
 			payload, started_at, ended_at
 		FROM security_audit_reports WHERE id=?`,
@@ -158,6 +165,7 @@ func (s *Store) GetSecurityAuditReport(id int64) (*securityaudit.Report, error) 
 		&triggerSource, &sourceType, &playbookID, &playbookName,
 		&taskID, &taskName, &targetSummary,
 		&status, &totalHosts, &scannedHosts, &unreachableHosts, &avgScore,
+		&scoreUnavailable, &scoredHosts,
 		&highCount, &mediumCount, &lowCount, &infoCount, &passCount,
 		&sealedPayload, &startedAt, &endedAt,
 	)
@@ -201,6 +209,12 @@ func (s *Store) GetSecurityAuditReport(id int64) (*securityaudit.Report, error) 
 	if report.Status == "" {
 		report.Status = status
 	}
+	if !report.ScoreUnavailable {
+		report.ScoreUnavailable = scoreUnavailable
+	}
+	if report.ScoredHosts == 0 {
+		report.ScoredHosts = scoredHosts
+	}
 	if report.StartedAt.IsZero() {
 		report.StartedAt = startedAt
 	}
@@ -235,6 +249,7 @@ func (s *Store) ListSecurityAuditReports(limit, offset int) ([]SecurityAuditRepo
 		`SELECT id, trigger_source, COALESCE(source_type, 'builtin'), COALESCE(playbook_id, 0), COALESCE(playbook_name, ''),
 			scheduled_task_id, scheduled_task_name, target_summary,
 			status, total_hosts, scanned_hosts, unreachable_hosts, average_score,
+			score_unavailable, scored_hosts,
 			high_count, medium_count, low_count, info_count, pass_count,
 			started_at, ended_at, created_at
 		FROM security_audit_reports
@@ -254,6 +269,7 @@ func (s *Store) ListSecurityAuditReports(limit, offset int) ([]SecurityAuditRepo
 			&item.ID, &item.TriggerSource, &item.SourceType, &item.PlaybookID, &item.PlaybookName,
 			&item.ScheduledTaskID, &item.ScheduledTaskName, &item.TargetSummary,
 			&item.Status, &item.TotalHosts, &item.ScannedHosts, &item.UnreachableHosts, &item.AverageScore,
+			&item.ScoreUnavailable, &item.ScoredHosts,
 			&item.HighCount, &item.MediumCount, &item.LowCount, &item.InfoCount, &item.PassCount,
 			&item.StartedAt, &item.EndedAt, &item.CreatedAt,
 		); err != nil {

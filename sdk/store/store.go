@@ -274,6 +274,8 @@ func initSchema(db *sql.DB) error {
 		scanned_hosts INTEGER NOT NULL DEFAULT 0,
 		unreachable_hosts INTEGER NOT NULL DEFAULT 0,
 		average_score INTEGER NOT NULL DEFAULT 0,
+		score_unavailable INTEGER NOT NULL DEFAULT 0,
+		scored_hosts INTEGER NOT NULL DEFAULT 0,
 		high_count INTEGER NOT NULL DEFAULT 0,
 		medium_count INTEGER NOT NULL DEFAULT 0,
 		low_count INTEGER NOT NULL DEFAULT 0,
@@ -459,6 +461,8 @@ func initSchema(db *sql.DB) error {
 		{"source_type", "TEXT NOT NULL DEFAULT 'builtin'"},
 		{"playbook_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"playbook_name", "TEXT NOT NULL DEFAULT ''"},
+		{"score_unavailable", "INTEGER NOT NULL DEFAULT 0"},
+		{"scored_hosts", "INTEGER NOT NULL DEFAULT 0"},
 	}); err != nil {
 		return err
 	}
