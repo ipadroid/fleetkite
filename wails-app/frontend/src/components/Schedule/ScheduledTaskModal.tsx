@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useI18n } from '../../i18n';
 import {
   api,
+  type AuditPlanRelease,
   type Group,
   type Host,
   type MisfirePolicy,
@@ -15,12 +16,25 @@ import {
   type SecurityAuditTargetRef,
 } from '../../services/api';
 import {
+  findAuditPlanRelease,
   formatSecurityAuditTargetRef,
   MAX_SECURITY_AUDIT_HOSTS,
   parseSecurityAuditTargetRef,
+  securityAuditInlineMessage,
+  type SecurityAuditReleaseState,
+  validateAuditPlanReleaseSelection,
   validateSecurityAuditTarget,
 } from '../../services/security-audit-utils';
+import { AuditReleasePanel } from '../SecurityAudit/AuditReleasePanel';
 import { CronBuilder } from './CronBuilder';
+
+function modeSafeTargetRef(ref: SecurityAuditTargetRef): string {
+  try {
+    return formatSecurityAuditTargetRef(ref);
+  } catch {
+    return '';
+  }
+}
 
 interface ScheduledTaskModalProps {
   open: boolean;
@@ -49,7 +63,8 @@ export function ScheduledTaskModal({
   onClose,
   onSaved,
 }: ScheduledTaskModalProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const en = language === 'en';
   const [name, setName] = useState('');
   const [targetType, setTargetType] = useState<ScheduledTargetType>('playbook');
   const [targetRef, setTargetRef] = useState('');
@@ -57,6 +72,10 @@ export function ScheduledTaskModal({
   const [auditGroupIds, setAuditGroupIds] = useState<number[]>([]);
   const [auditHostIds, setAuditHostIds] = useState<number[]>([]);
   const [auditPlaybookId, setAuditPlaybookId] = useState<number>(0);
+  const [auditReleaseId, setAuditReleaseId] = useState<number>(0);
+  const [releases, setReleases] = useState<AuditPlanRelease[]>([]);
+  const [releasesState, setReleasesState] = useState<SecurityAuditReleaseState>('loading');
+  const [releasesError, setReleasesError] = useState('');
   const [checkMode, setCheckMode] = useState(false);
   const [extraVars, setExtraVars] = useState('');
   const [cronExpr, setCronExpr] = useState('0 2 * * *');
@@ -83,11 +102,13 @@ export function ScheduledTaskModal({
         setAuditGroupIds(parsed.group_ids ?? []);
         setAuditHostIds(parsed.host_ids ?? []);
         setAuditPlaybookId(parsed.playbook_id ?? 0);
+        setAuditReleaseId(parsed.release_id ?? 0);
       } else {
         setAuditScope('all');
         setAuditGroupIds([]);
         setAuditHostIds([]);
         setAuditPlaybookId(0);
+        setAuditReleaseId(0);
       }
       setCheckMode(task.check_mode);
       setExtraVars(task.extra_vars || '');
@@ -101,11 +122,12 @@ export function ScheduledTaskModal({
       const parsed = defaultSecurityTarget ?? { scope: 'all' };
       setName(t('schedules.targetTypeSecurityAudit'));
       setTargetType('security_audit');
-      setTargetRef(formatSecurityAuditTargetRef(parsed));
+      setTargetRef(modeSafeTargetRef(parsed));
       setAuditScope(parsed.scope);
       setAuditGroupIds(parsed.group_ids ?? []);
       setAuditHostIds(parsed.host_ids ?? []);
       setAuditPlaybookId(parsed.playbook_id ?? 0);
+      setAuditReleaseId(parsed.release_id ?? 0);
       setCheckMode(false);
       setExtraVars('');
       setCronExpr('0 2 * * *');
@@ -124,6 +146,7 @@ export function ScheduledTaskModal({
       setAuditGroupIds([]);
       setAuditHostIds([]);
       setAuditPlaybookId(0);
+      setAuditReleaseId(0);
       setCheckMode(false);
       setExtraVars('');
       setCronExpr('0 2 * * *');
@@ -134,6 +157,27 @@ export function ScheduledTaskModal({
       setChannelIds([]);
     }
   }, [open, task, defaultProjectId, defaultTargetType, defaultSecurityTarget, projects, t]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setReleasesState('loading');
+    setReleasesError('');
+    void (async () => {
+      try {
+        const list = await api.security.auditPlans().ListAuditPlanReleases();
+        if (!active) return;
+        setReleases(Array.isArray(list) ? list : []);
+        setReleasesState('loaded');
+      } catch (err) {
+        if (!active) return;
+        setReleases([]);
+        setReleasesError(String(err));
+        setReleasesState('error');
+      }
+    })();
+    return () => { active = false; };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -157,16 +201,34 @@ export function ScheduledTaskModal({
         ? { scope: 'hosts', host_ids: auditHostIds }
         : { scope: 'all' }),
     ...(auditPlaybookId > 0 ? { playbook_id: auditPlaybookId } : {}),
+    ...(auditReleaseId > 0 ? { release_id: auditReleaseId } : {}),
   };
 
-  const auditTargetValidationKey =
-    targetType === 'security_audit' ? validateSecurityAuditTarget(currentAuditTarget) : '';
+  const selectedRelease = findAuditPlanRelease(releases, auditReleaseId);
+  const releaseValidationKey = auditReleaseId > 0
+    ? validateAuditPlanReleaseSelection(auditReleaseId, releases, releasesState, false)
+    : '';
+  const auditTargetValidationKey = targetType === 'security_audit'
+    ? (validateSecurityAuditTarget(currentAuditTarget) || releaseValidationKey)
+    : '';
+  const auditTargetErrorMessage = auditTargetValidationKey
+    ? (securityAuditInlineMessage(auditTargetValidationKey, en) || t(auditTargetValidationKey, { max: MAX_SECURITY_AUDIT_HOSTS }))
+    : '';
+  const modeConflict = auditPlaybookId > 0 && auditReleaseId > 0;
+  const missingRelease = auditReleaseId > 0 && !selectedRelease;
+  const auditModeValue = modeConflict
+    ? 'conflict'
+    : auditReleaseId > 0
+      ? `release:${auditReleaseId}`
+      : auditPlaybookId > 0
+        ? `playbook:${auditPlaybookId}`
+        : '0';
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     if (targetType === 'security_audit' && auditTargetValidationKey) {
-      setError(t(auditTargetValidationKey, { max: MAX_SECURITY_AUDIT_HOSTS }));
+      setError(auditTargetErrorMessage);
       return;
     }
     setBusy(true);
@@ -296,7 +358,7 @@ export function ScheduledTaskModal({
                     className="form-input"
                     disabled={busy}
                     value={auditScope}
-                    onChange={(e) => setAuditScope(e.target.value as SecurityAuditScope)}
+                    onChange={(e) => { setAuditScope(e.target.value as SecurityAuditScope); setError(''); }}
                   >
                     <option value="all">{t('security.scopeAll')}</option>
                     <option value="groups">{t('security.scopeGroups')}</option>
@@ -309,20 +371,91 @@ export function ScheduledTaskModal({
                   <select
                     className="form-input"
                     disabled={busy}
-                    value={auditPlaybookId > 0 ? String(auditPlaybookId) : '0'}
-                    onChange={(e) => setAuditPlaybookId(Number(e.target.value) || 0)}
+                    value={auditModeValue}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setError('');
+                      if (value.startsWith('playbook:')) {
+                        setAuditPlaybookId(Number(value.slice('playbook:'.length)) || 0);
+                        setAuditReleaseId(0);
+                      } else if (value.startsWith('release:')) {
+                        setAuditReleaseId(Number(value.slice('release:'.length)) || 0);
+                        setAuditPlaybookId(0);
+                      } else {
+                        setAuditPlaybookId(0);
+                        setAuditReleaseId(0);
+                      }
+                    }}
                   >
                     <option value="0">{t('schedules.securityModeBuiltin')}</option>
-                    {projects.map((p) => (
-                      <option key={p.id} value={String(p.id)}>
-                        {p.name} (#{p.id})
+                    {modeConflict && (
+                      <option value="conflict">
+                        {en ? 'Conflicting selection (playbook + version)' : '选择冲突（剧本与版本同时存在）'}
                       </option>
-                    ))}
+                    )}
+                    {projects.length > 0 && (
+                      <optgroup label={en ? 'Legacy playbooks' : '传统巡检剧本'}>
+                        {projects.map((p) => (
+                          <option key={`project-${p.id}`} value={`playbook:${p.id}`}>
+                            {p.name} (#{p.id})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {(releases.length > 0 || missingRelease) && (
+                      <optgroup label={en ? 'Published audit plans' : '已发布体检方案'}>
+                        {releases.map((release) => (
+                          <option key={`release-${release.id}`} value={`release:${release.id}`}>
+                            {release.name} (#{release.id})
+                          </option>
+                        ))}
+                        {missingRelease && (
+                          <option value={`release:${auditReleaseId}`}>
+                            {releasesState === 'loading'
+                              ? (en ? `Version #${auditReleaseId} (loading…)` : `版本 #${auditReleaseId}（加载中…）`)
+                              : (en ? `Version #${auditReleaseId} (missing)` : `版本 #${auditReleaseId}（缺失）`)}
+                          </option>
+                        )}
+                      </optgroup>
+                    )}
                   </select>
                 </label>
               </>
             )}
           </div>
+
+          {targetType === 'security_audit' && auditReleaseId > 0 && (
+            <div className="security-release-detail">
+              {selectedRelease && releasesState === 'loaded' && !releaseValidationKey ? (
+                <AuditReleasePanel
+                  en={en}
+                  release={selectedRelease}
+                  hint={en
+                    ? 'This task is bound to the fixed published version. Draft edits will not affect scheduled runs, and a missing version blocks submission instead of falling back.'
+                    : '此任务绑定固定的已发布版本；草稿修改不会影响定时运行，版本缺失时会阻止提交，不会自动回退。'}
+                />
+              ) : releasesState === 'loading' ? (
+                <AuditReleasePanel
+                  en={en}
+                  missingId={auditReleaseId}
+                  loadingMessage={en ? 'Loading published plan versions…' : '正在加载已发布体检方案版本…'}
+                />
+              ) : (
+                <>
+                  <AuditReleasePanel
+                    en={en}
+                    missingId={auditReleaseId}
+                    errorMessage={securityAuditInlineMessage(releaseValidationKey, en) || auditTargetErrorMessage || (en ? 'The selected published plan version is unavailable.' : '所选已发布体检方案版本不可用。')}
+                  />
+                  {releasesError && (
+                    <p className="audit-release-hint">
+                      {en ? `Could not load published versions: ${releasesError}` : `无法加载已发布版本：${releasesError}`}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {targetType === 'security_audit' && auditScope === 'groups' && (
             <div className="form-group">
@@ -471,9 +604,9 @@ export function ScheduledTaskModal({
             )}
           </div>
 
-          {error && (
+          {(error || (targetType === 'security_audit' ? auditTargetErrorMessage : '')) && (
             <p className="schedule-form-error" role="alert">
-              {error}
+              {error || auditTargetErrorMessage}
             </p>
           )}
 

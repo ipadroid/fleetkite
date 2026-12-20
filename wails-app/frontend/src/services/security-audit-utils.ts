@@ -50,6 +50,7 @@ export interface SecurityAuditTargetRef {
   group_ids?: number[];
   host_ids?: number[];
   playbook_id?: number;
+  release_id?: number;
 }
 
 export interface SecurityFinding {
@@ -416,6 +417,19 @@ export function validateAuditPolicy(policy: AuditPolicy): { errorKey: string; pa
   return { errorKey: '' };
 }
 
+function positiveAuditId(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+function auditTargetModeFields(ref: Partial<SecurityAuditTargetRef>): Pick<SecurityAuditTargetRef, 'playbook_id' | 'release_id'> {
+  const playbookId = positiveAuditId(ref.playbook_id);
+  const releaseId = positiveAuditId(ref.release_id);
+  return {
+    ...(playbookId ? { playbook_id: playbookId } : {}),
+    ...(releaseId ? { release_id: releaseId } : {}),
+  };
+}
+
 export function parseSecurityAuditTargetRef(raw: string): SecurityAuditTargetRef {
   if (!raw || !raw.trim()) {
     return { scope: 'all' };
@@ -423,56 +437,58 @@ export function parseSecurityAuditTargetRef(raw: string): SecurityAuditTargetRef
   try {
     const parsed = JSON.parse(raw) as Partial<SecurityAuditTargetRef>;
     const scope = parsed.scope;
-    const playbookId =
-      typeof parsed.playbook_id === 'number' && Number.isInteger(parsed.playbook_id) && parsed.playbook_id > 0
-        ? parsed.playbook_id
-        : undefined;
+    const mode = auditTargetModeFields(parsed);
     if (scope === 'groups') {
       return {
         scope: 'groups',
         group_ids: normalizePositiveIds(parsed.group_ids),
-        ...(playbookId ? { playbook_id: playbookId } : {}),
+        ...mode,
       };
     }
     if (scope === 'hosts') {
       return {
         scope: 'hosts',
         host_ids: normalizePositiveIds(parsed.host_ids),
-        ...(playbookId ? { playbook_id: playbookId } : {}),
+        ...mode,
       };
     }
-    return { scope: 'all', ...(playbookId ? { playbook_id: playbookId } : {}) };
+    return { scope: 'all', ...mode };
   } catch {
     return { scope: 'all' };
   }
 }
 
 export function formatSecurityAuditTargetRef(ref: SecurityAuditTargetRef): string {
-  const playbookId =
-    typeof ref.playbook_id === 'number' && Number.isInteger(ref.playbook_id) && ref.playbook_id > 0
-      ? ref.playbook_id
-      : undefined;
+  const playbookId = positiveAuditId(ref.playbook_id);
+  const releaseId = positiveAuditId(ref.release_id);
+  if (playbookId && releaseId) {
+    throw new Error('playbook_id and release_id are mutually exclusive');
+  }
+  const mode = releaseId ? { release_id: releaseId } : playbookId ? { playbook_id: playbookId } : {};
   if (ref.scope === 'groups') {
     return JSON.stringify({
       scope: 'groups',
       group_ids: normalizePositiveIds(ref.group_ids),
-      ...(playbookId ? { playbook_id: playbookId } : {}),
+      ...mode,
     });
   }
   if (ref.scope === 'hosts') {
     return JSON.stringify({
       scope: 'hosts',
       host_ids: normalizePositiveIds(ref.host_ids),
-      ...(playbookId ? { playbook_id: playbookId } : {}),
+      ...mode,
     });
   }
   return JSON.stringify({
     scope: 'all',
-    ...(playbookId ? { playbook_id: playbookId } : {}),
+    ...mode,
   });
 }
 
 export function validateSecurityAuditTarget(ref: SecurityAuditTargetRef): string {
+  if (positiveAuditId(ref.playbook_id) && positiveAuditId(ref.release_id)) {
+    return 'security.errorTargetModeConflict';
+  }
   if (ref.scope === 'all') return '';
   if (ref.scope === 'groups') {
     const gids = normalizePositiveIds(ref.group_ids);
@@ -485,4 +501,50 @@ export function validateSecurityAuditTarget(ref: SecurityAuditTargetRef): string
     return '';
   }
   return 'security.errorSelectHost';
+}
+
+export type SecurityAuditReleaseState = 'loading' | 'loaded' | 'error';
+
+export function findAuditPlanRelease<T extends { id: number }>(
+  releases: readonly T[] | null | undefined,
+  id: number | null | undefined,
+): T | undefined {
+  if (!Array.isArray(releases)) return undefined;
+  const target = positiveAuditId(id);
+  if (!target) return undefined;
+  return releases.find((item) => item && item.id === target);
+}
+
+export function validateAuditPlanReleaseSelection(
+  releaseId: number | null | undefined,
+  releases: readonly { id: number }[] | null | undefined,
+  state: SecurityAuditReleaseState,
+  required = false,
+): string {
+  const id = positiveAuditId(releaseId);
+  if (!id) return required ? 'security.errorSelectRelease' : '';
+  if (state === 'loading') return 'security.errorReleaseLoading';
+  if (state !== 'loaded') return 'security.errorReleaseMissing';
+  return findAuditPlanRelease(releases, id) ? '' : 'security.errorReleaseMissing';
+}
+
+export function securityAuditInlineMessage(key: string, en: boolean): string {
+  switch (key) {
+    case 'security.errorSelectRelease':
+      return en ? 'Select a published audit plan version.' : '请选择一个已发布体检方案版本。';
+    case 'security.errorReleaseLoading':
+      return en
+        ? 'Published audit plan versions are still loading. Please wait.'
+        : '已发布体检方案版本正在加载，请稍候。';
+    case 'security.errorReleaseMissing':
+      return en
+        ? 'The selected published plan version is missing or unavailable. Choose an available version; it will not fall back automatically.'
+        : '所选已发布体检方案版本缺失或不可用，请选择可用版本；不会自动回退到内置基线或其他版本。';
+    case 'security.errorTargetModeConflict':
+      return en
+        ? 'A legacy playbook and a published plan version cannot be selected together.'
+        : '传统巡检剧本与已发布体检方案版本不能同时选择。';
+    default:
+      return '';
+  }
 }

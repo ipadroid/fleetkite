@@ -3,6 +3,7 @@ import { EventsOn } from '../../wailsjs/runtime/runtime.js';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useToast } from '../components/common/Toast';
 import { AuditPlanDialog } from '../components/SecurityAudit/AuditPlanDialog';
+import { AuditReleasePanel } from '../components/SecurityAudit/AuditReleasePanel';
 import { AuditPolicyModal } from '../components/SecurityAudit/AuditPolicyModal';
 import { AuditScriptModal } from '../components/SecurityAudit/AuditScriptModal';
 import {
@@ -13,6 +14,7 @@ import { useI18n } from '../i18n';
 import {
   api,
   type AssetHostKeyStatus,
+  type AuditPlanRelease,
   type Group,
   type Host,
   type Project,
@@ -23,15 +25,20 @@ import {
   type SecurityAuditTargetRef,
 } from '../services/api';
 import {
+  findAuditPlanRelease,
   getSecurityAuditCompletionToast,
   MAX_SECURITY_AUDIT_HOSTS,
   normalizePositiveIds,
+  securityAuditInlineMessage,
+  type SecurityAuditReleaseState,
   type SecurityFindingFilter,
+  validateAuditPlanReleaseSelection,
   validateSecurityAuditTarget,
 } from '../services/security-audit-utils';
 import type { TerminalHost } from './TerminalWorkspace';
 import '../App.css';
 import './SecurityAudit.css';
+import '../components/SecurityAudit/AuditPlanReleases.css';
 
 export interface SecurityDestination {
   hostIds?: number[];
@@ -52,7 +59,8 @@ export function SecurityAudit({
   onOpenSchedule,
   onOpenTerminal,
 }: SecurityAuditProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const en = language === 'en';
   const toast = useToast();
 
   const [activeTab, setActiveTab] = useState<'report' | 'history'>('report');
@@ -67,8 +75,14 @@ export function SecurityAudit({
   const [scope, setScope] = useState<SecurityAuditScope>('all');
   const [selectedGroupIds, setSelectedGroupIds] = useState<number[]>([]);
   const [selectedHostIds, setSelectedHostIds] = useState<number[]>([]);
-  const [auditMode, setAuditMode] = useState<'builtin' | 'playbook'>('builtin');
+  const [auditMode, setAuditMode] = useState<'builtin' | 'playbook' | 'release'>('builtin');
   const [selectedPlaybookId, setSelectedPlaybookId] = useState<number>(0);
+  const [selectedReleaseId, setSelectedReleaseId] = useState<number>(0);
+  const [releases, setReleases] = useState<AuditPlanRelease[]>([]);
+  const [releasesLoading, setReleasesLoading] = useState(true);
+  const [releasesLoaded, setReleasesLoaded] = useState(false);
+  const [releasesError, setReleasesError] = useState('');
+  const [pendingReleaseRun, setPendingReleaseRun] = useState<AuditPlanRelease | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
@@ -91,7 +105,24 @@ export function SecurityAudit({
   const [deletingReport, setDeletingReport] = useState(false);
   const [deleteReportError, setDeleteReportError] = useState('');
 
+  const loadReleases = useCallback(async () => {
+    setReleasesLoading(true);
+    try {
+      const list = await api.security.auditPlans().ListAuditPlanReleases();
+      setReleases(Array.isArray(list) ? list : []);
+      setReleasesError('');
+      setReleasesLoaded(true);
+    } catch (err) {
+      setReleases([]);
+      setReleasesError(String(err));
+      setReleasesLoaded(true);
+    } finally {
+      setReleasesLoading(false);
+    }
+  }, []);
+
   const loadBaseData = useCallback(async () => {
+    void loadReleases();
     try {
       const [hostList, groupList, projectList, historyList] = await Promise.all([
         api.inventory.listHosts(),
@@ -160,25 +191,50 @@ export function SecurityAudit({
     }
   }, [destination?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const targetErrorText = useCallback(
+    (key: string) => securityAuditInlineMessage(key, en) || t(key, { max: MAX_SECURITY_AUDIT_HOSTS }),
+    [en, t],
+  );
+
+  const releaseState: SecurityAuditReleaseState = releasesLoading
+    ? 'loading'
+    : releasesError
+      ? 'error'
+      : releasesLoaded
+        ? 'loaded'
+        : 'loading';
+  const selectedRelease = findAuditPlanRelease(releases, selectedReleaseId);
+  const releaseValidationKey =
+    auditMode === 'release'
+      ? validateAuditPlanReleaseSelection(selectedReleaseId, releases, releaseState, true)
+      : '';
+  const releaseValidationText = releaseValidationKey ? targetErrorText(releaseValidationKey) : '';
+
   const effectivePlaybookId = auditMode === 'playbook' && selectedPlaybookId > 0 ? selectedPlaybookId : undefined;
+  const effectiveReleaseId = auditMode === 'release' && selectedReleaseId > 0 ? selectedReleaseId : undefined;
 
   const currentTargetRef = useMemo<SecurityAuditTargetRef>(() => {
+    const selector = effectiveReleaseId
+      ? { release_id: effectiveReleaseId }
+      : effectivePlaybookId
+        ? { playbook_id: effectivePlaybookId }
+        : {};
     if (scope === 'groups') {
       return {
         scope: 'groups',
         group_ids: selectedGroupIds,
-        ...(effectivePlaybookId ? { playbook_id: effectivePlaybookId } : {}),
+        ...selector,
       };
     }
     if (scope === 'hosts') {
       return {
         scope: 'hosts',
         host_ids: selectedHostIds,
-        ...(effectivePlaybookId ? { playbook_id: effectivePlaybookId } : {}),
+        ...selector,
       };
     }
-    return { scope: 'all', ...(effectivePlaybookId ? { playbook_id: effectivePlaybookId } : {}) };
-  }, [scope, selectedGroupIds, selectedHostIds, effectivePlaybookId]);
+    return { scope: 'all', ...selector };
+  }, [scope, selectedGroupIds, selectedHostIds, effectivePlaybookId, effectiveReleaseId]);
 
   const resolvedTargetHostIds = useMemo(() => {
     if (scope === 'all') {
@@ -195,6 +251,14 @@ export function SecurityAudit({
   }, [scope, hosts, selectedGroupIds, selectedHostIds]);
 
   const executeAuditNow = async () => {
+    if (auditMode === 'release') {
+      const releaseError = validateAuditPlanReleaseSelection(selectedReleaseId, releases, releaseState, true);
+      if (releaseError) {
+        toast.error(targetErrorText(releaseError));
+        setScanning(false);
+        return;
+      }
+    }
     setScanning(true);
     setProgress(null);
     try {
@@ -203,6 +267,7 @@ export function SecurityAudit({
         selectedGroupIds,
         selectedHostIds,
         auditMode === 'playbook' ? selectedPlaybookId : 0,
+        auditMode === 'release' ? selectedReleaseId : 0,
       );
       setCurrentReport(rep);
       setSelectedHostId(rep.hosts?.[0]?.host_id ?? null);
@@ -221,22 +286,8 @@ export function SecurityAudit({
     }
   };
 
-  const handleStartAudit = async () => {
+  const beginAuditRun = async () => {
     if (scanning) return;
-    if (auditMode === 'playbook' && selectedPlaybookId <= 0) {
-      toast.error(t('security.errorSelectPlaybook'));
-      return;
-    }
-    const validationErr = validateSecurityAuditTarget(currentTargetRef);
-    if (validationErr) {
-      toast.error(t(validationErr, { max: MAX_SECURITY_AUDIT_HOSTS }));
-      return;
-    }
-    if (resolvedTargetHostIds.length === 0) {
-      toast.error(t('security.errorNoMatchingHosts'));
-      return;
-    }
-
     setScanning(true);
     try {
       const checks = await api.security.checkHostKeys(resolvedTargetHostIds);
@@ -253,6 +304,52 @@ export function SecurityAudit({
       setScanning(false);
       toast.error(String(err));
     }
+  };
+
+  const confirmReleaseRun = async () => {
+    if (!pendingReleaseRun || scanning) return;
+    const release = pendingReleaseRun;
+    setPendingReleaseRun(null);
+    const releaseError = validateAuditPlanReleaseSelection(selectedReleaseId, releases, releaseState, true);
+    if (releaseError || selectedReleaseId !== release.id) {
+      toast.error(targetErrorText(releaseError || 'security.errorReleaseMissing'));
+      return;
+    }
+    await beginAuditRun();
+  };
+
+  const handleStartAudit = async () => {
+    if (scanning) return;
+    if (auditMode === 'playbook' && selectedPlaybookId <= 0) {
+      toast.error(t('security.errorSelectPlaybook'));
+      return;
+    }
+    if (auditMode === 'release') {
+      const releaseError = validateAuditPlanReleaseSelection(selectedReleaseId, releases, releaseState, true);
+      if (releaseError) {
+        toast.error(targetErrorText(releaseError));
+        return;
+      }
+    }
+    const validationErr = validateSecurityAuditTarget(currentTargetRef);
+    if (validationErr) {
+      toast.error(targetErrorText(validationErr));
+      return;
+    }
+    if (resolvedTargetHostIds.length === 0) {
+      toast.error(t('security.errorNoMatchingHosts'));
+      return;
+    }
+    if (auditMode === 'release') {
+      const release = findAuditPlanRelease(releases, selectedReleaseId);
+      if (!release) {
+        toast.error(targetErrorText('security.errorReleaseMissing'));
+        return;
+      }
+      setPendingReleaseRun(release);
+      return;
+    }
+    await beginAuditRun();
   };
 
   const handleCreateAuditPlaybook = async () => {
@@ -409,11 +506,18 @@ export function SecurityAudit({
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={scanning}
+              disabled={scanning || Boolean(releaseValidationKey)}
               onClick={() => {
+                if (auditMode === 'release') {
+                  const releaseError = validateAuditPlanReleaseSelection(selectedReleaseId, releases, releaseState, true);
+                  if (releaseError) {
+                    toast.error(targetErrorText(releaseError));
+                    return;
+                  }
+                }
                 const errKey = validateSecurityAuditTarget(currentTargetRef);
                 if (errKey) {
-                  toast.error(t(errKey, { max: MAX_SECURITY_AUDIT_HOSTS }));
+                  toast.error(targetErrorText(errKey));
                   return;
                 }
                 if (auditMode === 'playbook' && selectedPlaybookId <= 0) {
@@ -428,7 +532,7 @@ export function SecurityAudit({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={scanning || hosts.length === 0}
+              disabled={scanning || hosts.length === 0 || Boolean(releaseValidationKey)}
               onClick={() => void handleStartAudit()}
             >
               {scanning ? t('security.scanningBtn') : `🛡️ ${t('security.startAudit')}`}
@@ -549,6 +653,16 @@ export function SecurityAudit({
                 >
                   {t('security.auditModePlaybook')}
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={auditMode === 'release'}
+                  className={`schedule-segmented-btn ${auditMode === 'release' ? 'active' : ''}`}
+                  disabled={scanning}
+                  onClick={() => setAuditMode('release')}
+                >
+                  {en ? 'Published plans' : '已发布方案'}
+                </button>
               </div>
               {auditMode === 'playbook' && (
                 <select
@@ -568,6 +682,39 @@ export function SecurityAudit({
                   )}
                 </select>
               )}
+              {auditMode === 'release' && (
+                <>
+                  <select
+                    className="form-input security-playbook-select"
+                    aria-label={en ? 'Published audit plan version' : '已发布体检方案版本'}
+                    disabled={scanning}
+                    value={selectedReleaseId > 0 ? String(selectedReleaseId) : ''}
+                    onChange={(e) => setSelectedReleaseId(Number(e.target.value) || 0)}
+                  >
+                    <option value="">{en ? 'Select published plan version' : '选择已发布体检方案版本'}</option>
+                    {releases.map((release) => (
+                      <option key={release.id} value={release.id}>
+                        {release.name} (#{release.id})
+                      </option>
+                    ))}
+                    {selectedReleaseId > 0 && !findAuditPlanRelease(releases, selectedReleaseId) && (
+                      <option value={selectedReleaseId}>
+                        {releaseState === 'loading'
+                          ? (en ? `Version #${selectedReleaseId} (loading…)` : `版本 #${selectedReleaseId}（加载中…）`)
+                          : (en ? `Version #${selectedReleaseId} (missing)` : `版本 #${selectedReleaseId}（缺失）`)}
+                      </option>
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={scanning || releasesLoading}
+                    onClick={() => void loadReleases()}
+                  >
+                    {releasesLoading ? t('common.loading') : (en ? 'Refresh versions' : '刷新版本')}
+                  </button>
+                </>
+              )}
             </div>
             {auditMode === 'playbook' && (
               <span className="form-hint" style={{ margin: 0 }}>
@@ -575,6 +722,46 @@ export function SecurityAudit({
               </span>
             )}
           </div>
+
+          {auditMode === 'release' && (
+            <div className="security-release-detail">
+              {selectedRelease && releaseState === 'loaded' && !releaseValidationKey ? (
+                <AuditReleasePanel
+                  en={en}
+                  release={selectedRelease}
+                  hint={en
+                    ? 'Runs use this fixed published snapshot. Editing the draft does not change it, and a missing version never falls back.'
+                    : '运行将使用该固定已发布版本；修改草稿不会改变它，版本缺失时不会自动回退。'}
+                />
+              ) : releaseState === 'loading' ? (
+                <AuditReleasePanel
+                  en={en}
+                  missingId={selectedReleaseId || undefined}
+                  loadingMessage={en ? 'Loading published plan versions…' : '正在加载已发布体检方案版本…'}
+                />
+              ) : (
+                <>
+                  <AuditReleasePanel
+                    en={en}
+                    missingId={selectedReleaseId || undefined}
+                    errorMessage={releaseValidationText || (en ? 'Select a published audit plan version.' : '请选择一个已发布体检方案版本。')}
+                  />
+                  {releasesError && (
+                    <p className="audit-release-error">
+                      {en ? `Could not load published versions: ${releasesError}` : `无法加载已发布版本：${releasesError}`}
+                    </p>
+                  )}
+                  {releaseState === 'loaded' && releases.length === 0 && (
+                    <p className="audit-release-hint">
+                      {en
+                        ? 'No published versions yet. Open the read-only audit plan dialog, save a plan and publish a fixed version.'
+                        : '暂无已发布版本。请在只读体检方案窗口中保存方案并发布固定版本。'}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {scanning && (
             <div className="security-progress-box" role="status">
@@ -680,6 +867,66 @@ export function SecurityAudit({
           />
         )}
 
+        {/* 已发布固定版本运行前确认弹窗 */}
+        {pendingReleaseRun && (
+          <div className="modal-overlay" onClick={() => { if (!scanning) setPendingReleaseRun(null); }}>
+            <section
+              className="modal schedule-modal-wide"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="security-release-confirm-title"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="modal-header">
+                <h2 className="modal-title" id="security-release-confirm-title">
+                  {en ? 'Confirm fixed published version run' : '确认运行已发布固定版本'}
+                </h2>
+                <button
+                  type="button"
+                  className="modal-close"
+                  disabled={scanning}
+                  aria-label={t('common.close')}
+                  onClick={() => setPendingReleaseRun(null)}
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="security-release-confirm-body">
+                <p className="audit-release-hint">
+                  {en
+                    ? 'The read-only audit will use this fixed published version. It will not use the draft, switch versions, or fall back if the version becomes unavailable.'
+                    : '本次只读体检将使用以下固定已发布版本，不会使用草稿、自动换版，版本不可用时也不会回退。'}
+                </p>
+                <AuditReleasePanel
+                  en={en}
+                  release={pendingReleaseRun}
+                  hint={en
+                    ? `Target: ${scope === 'all' ? 'all hosts' : scope === 'groups' ? `${selectedGroupIds.length} group(s)` : `${selectedHostIds.length} selected host(s)`} · ${resolvedTargetHostIds.length} host(s) in scope.`
+                    : `目标范围：${scope === 'all' ? '全部主机' : scope === 'groups' ? `${selectedGroupIds.length} 个分组` : `已选 ${selectedHostIds.length} 台主机`}，共 ${resolvedTargetHostIds.length} 台。`}
+                />
+              </div>
+              <div className="form-actions security-release-confirm-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={scanning}
+                  onClick={() => setPendingReleaseRun(null)}
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={scanning}
+                  onClick={() => void confirmReleaseRun()}
+                >
+                  {en ? 'Confirm and run' : '确认并运行'}
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+
         {/* 首次主机 SSH 公钥指纹信任确认弹窗 */}
         {pendingHostKeys && (
           <div className="modal-overlay" onClick={() => { if (!trustBusy) setPendingHostKeys(null); }}>
@@ -782,9 +1029,12 @@ export function SecurityAudit({
           onCancel={() => setReportToDelete(null)}
         />
 
-        {planOpen && <AuditPlanDialog hosts={hosts} onClose={() => setPlanOpen(false)}
+        {planOpen && <AuditPlanDialog hosts={hosts}
+          onClose={() => { setPlanOpen(false); void loadReleases(); }}
+          onReleasesChanged={() => void loadReleases()}
           onReport={report => {
             setPlanOpen(false);
+            void loadReleases();
             setCurrentReport(report);
             setSelectedHostId(report.hosts[0]?.host_id ?? null);
             setFindingFilter('all');

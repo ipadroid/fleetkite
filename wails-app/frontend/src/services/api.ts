@@ -1411,6 +1411,13 @@ export interface AuditPlanDocument {
   pins: Record<string, string>;
 }
 
+export interface AuditPlanRelease {
+  id: number;
+  plan_id: number;
+  name: string;
+  digest: string;
+}
+
 interface AuditPlanBridge {
   ListAuditPlans(): Promise<Pick<AuditPlanDocument, 'id' | 'name'>[]>;
   NewAuditBaseline(english: boolean, kind: 'quick' | 'standard'): Promise<string>;
@@ -1419,12 +1426,43 @@ interface AuditPlanBridge {
   SaveAuditPlan(base: AuditPlanDocument, source: string, choices: Record<string, string>): Promise<AuditPlanDocument>;
   DeleteAuditPlan(base: AuditPlanDocument): Promise<void>;
   RunAuditPlanTrial(base: AuditPlanDocument, hostId: number): Promise<SecurityAuditReport>;
+  PublishAuditPlan(base: AuditPlanDocument): Promise<AuditPlanRelease>;
+  ListAuditPlanReleases(): Promise<AuditPlanRelease[]>;
+  GetAuditPlanRelease(id: number): Promise<AuditPlanDocument>;
+  PreviewAuditMigration(projectID: number, english: boolean): Promise<{ source: string; mapped: number; pending: number }>;
 }
 
 function auditPlans(): AuditPlanBridge {
   const app = getApp();
   if (!app?.RunAuditPlanTrial) throw new Error('Read-only audit plans require the current desktop backend');
-  return app;
+  const requireMethod = (name: string, message: string): void => {
+    if (typeof app[name] !== 'function') throw new Error(message);
+  };
+  return {
+    ListAuditPlans: () => app.ListAuditPlans(),
+    NewAuditBaseline: (english, kind) => app.NewAuditBaseline(english, kind),
+    NewAuditPlanTemplate: (english) => app.NewAuditPlanTemplate(english),
+    GetAuditPlan: (id) => app.GetAuditPlan(id),
+    SaveAuditPlan: (base, source, choices) => app.SaveAuditPlan(base, source, choices),
+    DeleteAuditPlan: (base) => app.DeleteAuditPlan(base),
+    RunAuditPlanTrial: (base, hostId) => app.RunAuditPlanTrial(base, hostId),
+    PublishAuditPlan: async (base) => {
+      requireMethod('PublishAuditPlan', 'Publishing audit plans requires the current desktop backend');
+      return await app.PublishAuditPlan(base);
+    },
+    ListAuditPlanReleases: async () => {
+      requireMethod('ListAuditPlanReleases', 'Published audit plans require the current desktop backend');
+      return (await app.ListAuditPlanReleases()) ?? [];
+    },
+    GetAuditPlanRelease: async (id) => {
+      requireMethod('GetAuditPlanRelease', 'Published audit plans require the current desktop backend');
+      return await app.GetAuditPlanRelease(id);
+    },
+    PreviewAuditMigration: async (projectID, english) => {
+      requireMethod('PreviewAuditMigration', 'Legacy project migration preview requires the current desktop backend');
+      return await app.PreviewAuditMigration(projectID, english);
+    },
+  };
 }
 
 const securityApi = {
@@ -1439,8 +1477,16 @@ const securityApi = {
     groupIds: number[],
     hostIds: number[],
     playbookId = 0,
+    releaseId = 0,
   ): Promise<SecurityAuditReport> {
     const app = getApp();
+    if (playbookId > 0 && releaseId > 0) {
+      throw new Error('playbook_id and release_id are mutually exclusive');
+    }
+    if (releaseId > 0) {
+      if (!app?.RunSecurityAuditWithOptions) throw new Error('Security audit requires the current desktop backend');
+      return await app.RunSecurityAuditWithOptions(scope, groupIds, hostIds, 0, releaseId);
+    }
     if (playbookId > 0) {
       if (!app?.RunSecurityAuditWithOptions) throw new Error('Security audit requires the current desktop backend');
       return await app.RunSecurityAuditWithOptions(scope, groupIds, hostIds, playbookId);

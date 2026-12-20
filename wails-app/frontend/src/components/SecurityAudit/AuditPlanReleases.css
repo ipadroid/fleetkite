@@ -1,0 +1,108 @@
+/* Shared theme-aware styles for published audit plan version details. */
+.audit-release-panel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-subtle, #f8fafc);
+  color: var(--text-secondary, #334155);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.audit-release-panel.is-danger {
+  border-color: var(--danger-border, #fecaca);
+  background: color-mix(in srgb, var(--danger-bg, #fef2f2) 60%, var(--bg-surface, #ffffff));
+}
+
+.audit-release-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.audit-release-name {
+  color: var(--text-primary, #0f172a);
+  font-size: 13.5px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.audit-release-id {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--border-default, #e2e8f0);
+  border-radius: var(--radius-full, 9999px);
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-muted, #64748b);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.audit-release-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  min-width: 0;
+  color: var(--text-muted, #64748b);
+}
+
+.audit-release-meta > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.audit-release-meta strong {
+  color: var(--text-primary, #0f172a);
+  font-weight: 600;
+}
+
+.audit-release-digest {
+  color: var(--text-secondary, #334155);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.audit-release-hint,
+.audit-release-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.audit-release-hint {
+  color: var(--text-muted, #64748b);
+}
+
+.audit-release-error {
+  color: color-mix(in srgb, var(--danger-text, #dc2626) 78%, var(--text-primary, #0f172a));
+  font-weight: 600;
+}
+
+.security-release-detail {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 12px;
+}
+
+.security-release-confirm-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px 22px;
+  min-width: 0;
+}
+
+.security-release-confirm-actions {
+  padding: 0 22px 18px;
+  margin: 0;
+}
