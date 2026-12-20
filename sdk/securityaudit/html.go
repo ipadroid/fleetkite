@@ -5,89 +5,30 @@ import (
 	"html/template"
 )
 
-func hostHasAuditDetail(h HostReport) bool {
-	if h.ScoreUnavailable || h.CompletedChecks > 0 || h.ApplicableChecks > 0 {
-		return true
-	}
-	for _, f := range h.Findings {
-		if f.Status != "" {
-			return true
+type coverageSummary struct {
+	Completed, Applicable, Incomplete, Disabled int
+}
+
+func summarizeCoverage(hosts ...HostReport) coverageSummary {
+	var c coverageSummary
+	for _, h := range hosts {
+		c.Completed += h.CompletedChecks
+		c.Applicable += h.ApplicableChecks
+		for _, f := range h.Findings {
+			switch f.Status {
+			case CheckIncomplete:
+				c.Incomplete++
+			case CheckDisabled:
+				c.Disabled++
+			}
 		}
 	}
-	return false
-}
-
-func reportScoreUnavailable(r Report) bool {
-	if r.ScoreUnavailable {
-		return true
-	}
-	if r.ScoredHosts > 0 || len(r.Hosts) == 0 {
-		return false
-	}
-	for _, h := range r.Hosts {
-		if !h.ScoreUnavailable {
-			return false
-		}
-	}
-	return true
-}
-
-func reportHasAuditDetail(r Report) bool {
-	if r.ScoreUnavailable || r.ScoredHosts > 0 {
-		return true
-	}
-	for _, h := range r.Hosts {
-		if hostHasAuditDetail(h) {
-			return true
-		}
-	}
-	return false
-}
-
-func countHostFindingsByStatus(h HostReport, status string) int {
-	n := 0
-	for _, f := range h.Findings {
-		if f.Status == status {
-			n++
-		}
-	}
-	return n
-}
-
-func countReportFindingsByStatus(r Report, status string) int {
-	n := 0
-	for _, h := range r.Hosts {
-		n += countHostFindingsByStatus(h, status)
-	}
-	return n
-}
-
-func reportCompletedChecks(r Report) int {
-	n := 0
-	for _, h := range r.Hosts {
-		n += h.CompletedChecks
-	}
-	return n
-}
-
-func reportApplicableChecks(r Report) int {
-	n := 0
-	for _, h := range r.Hosts {
-		n += h.ApplicableChecks
-	}
-	return n
+	return c
 }
 
 var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(template.FuncMap{
-	"hasHostAuditDetail":     hostHasAuditDetail,
-	"reportScoreUnavailable": reportScoreUnavailable,
-	"hasReportAuditDetail":   reportHasAuditDetail,
-	"reportCompletedChecks":  reportCompletedChecks,
-	"reportApplicableChecks": reportApplicableChecks,
-	"hostIncompleteCount":    func(h HostReport) int { return countHostFindingsByStatus(h, CheckIncomplete) },
-	"hostDisabledCount":      func(h HostReport) int { return countHostFindingsByStatus(h, CheckDisabled) },
-	"reportIncompleteCount":  func(r Report) int { return countReportFindingsByStatus(r, CheckIncomplete) },
-	"reportDisabledCount":    func(r Report) int { return countReportFindingsByStatus(r, CheckDisabled) },
+	"hostCoverage":   func(h HostReport) coverageSummary { return summarizeCoverage(h) },
+	"reportCoverage": func(r Report) coverageSummary { return summarizeCoverage(r.Hosts...) },
 	"statusBadgeClass": func(status string) string {
 		switch status {
 		case CheckChecked:
@@ -275,7 +216,7 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
 </head>
 <body>
 <div class="container">
-  {{$report := .}}
+  {{$coverage := reportCoverage .}}
   <div class="header">
     <div>
       <h1>FleetKite 服务器安全体检报告 #{{.ID}}</h1>
@@ -286,7 +227,7 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
         开始时间：{{.StartedAt.Format "2006-01-02 15:04:05"}} · 结束时间：{{.EndedAt.Format "2006-01-02 15:04:05"}}
       </div>
     </div>
-    {{if reportScoreUnavailable .}}
+    {{if .ScoreUnavailable}}
     <div class="score-box score-box-unavailable">
       <div class="score-num">—</div>
       <div class="score-lbl">暂无正式评分</div>
@@ -307,12 +248,12 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
     <div class="stat"><div class="stat-val" style="color:var(--pass)">{{.PassCount}}</div><div class="stat-lbl">安全通过</div></div>
   </div>
 
-  {{if hasReportAuditDetail .}}
+  {{if or .ScoreUnavailable .ScoredHosts $coverage.Applicable $coverage.Disabled}}
   <div class="stats">
     <div class="stat"><div class="stat-val">{{.ScoredHosts}} / {{.TotalHosts}}</div><div class="stat-lbl">参与评分主机 / 总主机</div></div>
-    <div class="stat"><div class="stat-val">{{reportCompletedChecks .}} / {{reportApplicableChecks .}}</div><div class="stat-lbl">检查覆盖（完成 / 应检）</div></div>
-    <div class="stat"><div class="stat-val" style="color:var(--medium)">{{reportIncompleteCount .}}</div><div class="stat-lbl">未完成检查</div></div>
-    <div class="stat"><div class="stat-val" style="color:var(--info)">{{reportDisabledCount .}}</div><div class="stat-lbl">已禁用检查</div></div>
+    <div class="stat"><div class="stat-val">{{$coverage.Completed}} / {{$coverage.Applicable}}</div><div class="stat-lbl">检查覆盖（完成 / 应检）</div></div>
+    <div class="stat"><div class="stat-val" style="color:var(--medium)">{{$coverage.Incomplete}}</div><div class="stat-lbl">未完成检查</div></div>
+    <div class="stat"><div class="stat-val" style="color:var(--info)">{{$coverage.Disabled}}</div><div class="stat-lbl">已禁用检查</div></div>
   </div>
   {{end}}
 
@@ -326,14 +267,15 @@ var htmlReportTmpl = template.Must(template.New("security_audit_report").Funcs(t
   {{end}}
 
   {{range .Hosts}}
+  {{$host := hostCoverage .}}
   <div class="card">
     <div class="host-head">
       <div>
         <div class="host-title">{{if .Name}}{{.Name}} ({{.IP}}:{{.Port}}){{else}}{{.IP}}:{{.Port}}{{end}}</div>
-        <div class="host-sub">用户：{{.User}}{{if .Hostname}} · 主机名：{{.Hostname}}{{end}}{{if .OS}} · 系统：{{.OS}}{{end}} · 状态：{{.Status}}{{if hasHostAuditDetail .}} · 检查覆盖：{{.CompletedChecks}} / {{.ApplicableChecks}}{{if eq .ApplicableChecks 0}}（无适用项）{{end}}{{if gt (hostIncompleteCount .) 0}} · 未完成检查：{{hostIncompleteCount .}} 项{{end}}{{if gt (hostDisabledCount .) 0}} · 已禁用检查：{{hostDisabledCount .}} 项{{end}}{{end}}</div>
+        <div class="host-sub">用户：{{.User}}{{if .Hostname}} · 主机名：{{.Hostname}}{{end}}{{if .OS}} · 系统：{{.OS}}{{end}} · 状态：{{.Status}}{{if and (eq .Status "scanned") (or .ScoreUnavailable .ApplicableChecks $host.Disabled)}} · 检查覆盖：{{.CompletedChecks}} / {{.ApplicableChecks}}{{if eq .ApplicableChecks 0}}（无适用项）{{end}}{{if gt $host.Incomplete 0}} · 未完成检查：{{$host.Incomplete}} 项{{end}}{{if gt $host.Disabled 0}} · 已禁用检查：{{$host.Disabled}} 项{{end}}{{end}}</div>
       </div>
       <div style="text-align:right;">
-        {{if or .ScoreUnavailable (reportScoreUnavailable $report)}}
+        {{if .ScoreUnavailable}}
         <span style="font-size:20px;font-weight:700;">—</span>
         <span class="badge badge-info">未评分</span>
         {{else}}
