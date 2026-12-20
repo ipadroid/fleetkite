@@ -2796,6 +2796,9 @@ export namespace securityaudit {
 	    }
 	}
 	export class Finding {
+	    check_id?: string;
+	    dimension?: string;
+	    status?: string;
 	    id: string;
 	    category: string;
 	    severity: string;
@@ -2812,6 +2815,9 @@ export namespace securityaudit {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.check_id = source["check_id"];
+	        this.dimension = source["dimension"];
+	        this.status = source["status"];
 	        this.id = source["id"];
 	        this.category = source["category"];
 	        this.severity = source["severity"];
@@ -2824,6 +2830,12 @@ export namespace securityaudit {
 	    }
 	}
 	export class HostReport {
+	    security_score?: number;
+	    health_score?: number;
+	    score_version?: string;
+	    score_unavailable?: boolean;
+	    completed_checks?: number;
+	    applicable_checks?: number;
 	    host_id: number;
 	    name: string;
 	    ip: string;
@@ -2848,6 +2860,12 @@ export namespace securityaudit {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.security_score = source["security_score"];
+	        this.health_score = source["health_score"];
+	        this.score_version = source["score_version"];
+	        this.score_unavailable = source["score_unavailable"];
+	        this.completed_checks = source["completed_checks"];
+	        this.applicable_checks = source["applicable_checks"];
 	        this.host_id = source["host_id"];
 	        this.name = source["name"];
 	        this.ip = source["ip"];
@@ -2886,6 +2904,8 @@ export namespace securityaudit {
 		}
 	}
 	export class Report {
+	    score_unavailable?: boolean;
+	    scored_hosts?: number;
 	    id: number;
 	    trigger_source: string;
 	    source_type?: string;
@@ -2919,6 +2939,8 @@ export namespace securityaudit {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.score_unavailable = source["score_unavailable"];
+	        this.scored_hosts = source["scored_hosts"];
 	        this.id = source["id"];
 	        this.trigger_source = source["trigger_source"];
 	        this.source_type = source["source_type"];

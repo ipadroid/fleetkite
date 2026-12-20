@@ -229,6 +229,8 @@ export function ListTerminalFiles(arg1:string,arg2:string):Promise<main.Terminal
 
 export function ListTerminalTransfers(arg1:string):Promise<Array<main.TerminalTransfer>>;
 
+export function NewAuditBaseline(arg1:boolean,arg2:string):Promise<string>;
+
 export function NewAuditPlanTemplate(arg1:boolean):Promise<string>;
 
 export function PageExecutionHistory(arg1:number,arg2:string,arg3:number):Promise<sdk.ExecutionHistoryPage>;

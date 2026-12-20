@@ -446,6 +446,10 @@ export function ListTerminalTransfers(arg1) {
   return window['go']['main']['App']['ListTerminalTransfers'](arg1);
 }
 
+export function NewAuditBaseline(arg1, arg2) {
+  return window['go']['main']['App']['NewAuditBaseline'](arg1, arg2);
+}
+
 export function NewAuditPlanTemplate(arg1) {
   return window['go']['main']['App']['NewAuditPlanTemplate'](arg1);
 }
