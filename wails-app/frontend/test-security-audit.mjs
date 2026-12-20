@@ -755,4 +755,217 @@ const frontendDir = path.dirname(fileURLToPath(import.meta.url));
   }
 }
 
+// 8. 安全体检运行状态组件与进度纯函数测试（中英文、无虚构百分比、可访问性）
+{
+  const require = createRequire(import.meta.url);
+  const esbuild = require('esbuild');
+  const result = await esbuild.build({
+    stdin: {
+      contents: `
+        export { I18nProvider } from './src/i18n/index.tsx';
+        export { AuditRunStatus, formatElapsedTime, getAuditProgressState } from './src/components/SecurityAudit/AuditRunStatus.tsx';
+      `,
+      resolveDir: frontendDir,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    external: ['react', 'react-dom', 'react-dom/server'],
+    plugins: [{
+      name: 'stub-css',
+      setup(build) {
+        build.onResolve({ filter: /\.css$/ }, (args) => ({ path: args.path, namespace: 'stub-css' }));
+        build.onLoad({ filter: /.*/, namespace: 'stub-css' }, () => ({ contents: '' }));
+      },
+    }],
+  });
+  const mod = { exports: {} };
+  new Function('exports', 'require', 'module', result.outputFiles[0].text)(mod.exports, require, mod);
+  const { I18nProvider, AuditRunStatus, formatElapsedTime, getAuditProgressState } = mod.exports;
+
+  // 8.1 已用时间格式化
+  assert.equal(formatElapsedTime(-1000), '0:00');
+  assert.equal(formatElapsedTime(0), '0:00');
+  assert.equal(formatElapsedTime(5400), '0:05');
+  assert.equal(formatElapsedTime(65000), '1:05');
+  assert.equal(formatElapsedTime(3661000), '1:01:01');
+
+  // 8.2 进度状态：无真实进度时不得虚构百分比
+  assert.deepEqual(getAuditProgressState(null), {
+    determinate: false,
+    scanned: 0,
+    total: 0,
+    percent: null,
+    currentHost: '',
+  });
+  assert.deepEqual(getAuditProgressState({ total_hosts: 0, scanned_hosts: 0, current_host: '' }), {
+    determinate: false,
+    scanned: 0,
+    total: 0,
+    percent: null,
+    currentHost: '',
+  });
+  assert.deepEqual(getAuditProgressState({ total_hosts: 4, scanned_hosts: 0, current_host: 'web-1' }), {
+    determinate: false,
+    scanned: 0,
+    total: 4,
+    percent: null,
+    currentHost: 'web-1',
+  });
+  assert.deepEqual(getAuditProgressState({ total_hosts: 3, scanned_hosts: 1, current_host: 'web-1' }), {
+    determinate: true,
+    scanned: 1,
+    total: 3,
+    percent: 33,
+    currentHost: 'web-1',
+  });
+  assert.deepEqual(getAuditProgressState({ total_hosts: 2, scanned_hosts: 5, current_host: 'web-2' }), {
+    determinate: true,
+    scanned: 2,
+    total: 2,
+    percent: 100,
+    currentHost: 'web-2',
+  });
+
+  const withLocale = (lang, render) => {
+    const storage = { getItem: () => lang, setItem: () => {} };
+    globalThis.localStorage = storage;
+    globalThis.window = { localStorage: storage };
+    try {
+      return render();
+    } finally {
+      delete globalThis.window;
+      delete globalThis.localStorage;
+    }
+  };
+
+  const renderStatus = (lang, props) => withLocale(lang, () =>
+    renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(AuditRunStatus, props),
+      ),
+    ),
+  );
+
+  // 8.3 准备阶段 / SSH 检查阶段 / 信任阶段（中英文）
+  const zhPreparing = renderStatus('zh', {
+    phase: 'preparing_plan',
+    planName: '标准体检',
+    hostCount: 3,
+    elapsedMs: 2000,
+  });
+  assert.match(zhPreparing, /role="status"/);
+  assert.match(zhPreparing, /aria-live="polite"/);
+  assert.match(zhPreparing, /aria-busy="true"/);
+  assert.ok(zhPreparing.includes('正在准备体检方案…'));
+  assert.ok(zhPreparing.includes('标准体检 · 3 台主机'));
+  assert.ok(zhPreparing.includes('0:02'));
+  assert.equal(zhPreparing.includes('role="progressbar"'), false);
+
+  const enChecking = renderStatus('en', {
+    phase: 'checking_keys',
+    planName: 'Standard audit',
+    hostCount: 2,
+    elapsedMs: 4000,
+  });
+  assert.ok(enChecking.includes('Checking SSH host keys…'));
+  assert.ok(enChecking.includes('Standard audit · 2 hosts'));
+  assert.ok(enChecking.includes('0:04'));
+
+  const zhTrusting = renderStatus('zh', {
+    phase: 'trusting_keys',
+    planName: '生产体检',
+    hostCount: 1,
+    elapsedMs: 1000,
+  });
+  assert.ok(zhTrusting.includes('正在保存 SSH 主机密钥信任…'));
+
+  // 8.4 执行中且无真实进度：不确定态进度条，不虚构百分比
+  const zhIndeterminate = renderStatus('zh', {
+    phase: 'running',
+    planName: '标准体检',
+    hostCount: 4,
+    elapsedMs: 12000,
+    progress: null,
+  });
+  assert.ok(zhIndeterminate.includes('正在执行安全体检…'));
+  assert.ok(zhIndeterminate.includes('标准体检 · 4 台主机'));
+  assert.ok(zhIndeterminate.includes('0:12'));
+  assert.ok(zhIndeterminate.includes('等待首台主机返回结果…'));
+  assert.ok(zhIndeterminate.includes('security-progress-fill indeterminate'));
+  assert.equal(zhIndeterminate.includes('aria-valuenow='), false);
+  assert.equal(/\d+%/.test(zhIndeterminate), false, 'must not fabricate percentage before real progress');
+
+  const enIndeterminate = renderStatus('en', {
+    phase: 'running',
+    planName: 'Standard audit',
+    hostCount: 4,
+    elapsedMs: 65000,
+    progress: { total_hosts: 4, scanned_hosts: 0, current_host: '' },
+  });
+  assert.ok(enIndeterminate.includes('Running security audit…'));
+  assert.ok(enIndeterminate.includes('1:05'));
+  assert.ok(enIndeterminate.includes('Waiting for the first host result…'));
+  assert.equal(/\d+%/.test(enIndeterminate), false);
+
+  // 8.5 执行中且有真实进度：复用真实 scanned/total 和 current_host
+  const zhDeterminate = renderStatus('zh', {
+    phase: 'running',
+    planName: '标准体检',
+    hostCount: 4,
+    elapsedMs: 18000,
+    progress: { total_hosts: 4, scanned_hosts: 2, current_host: 'app-02' },
+  });
+  assert.ok(zhDeterminate.includes('已完成 2 / 4 台（最近：app-02）'));
+  assert.ok(zhDeterminate.includes('50%'));
+  assert.match(zhDeterminate, /aria-valuenow="2"/);
+  assert.match(zhDeterminate, /aria-valuemax="4"/);
+  assert.equal(zhDeterminate.includes('indeterminate'), false);
+
+  const enDeterminate = renderStatus('en', {
+    phase: 'running',
+    planName: 'Standard audit',
+    hostCount: 4,
+    elapsedMs: 18000,
+    progress: { total_hosts: 4, scanned_hosts: 2, current_host: 'app-02' },
+  });
+  assert.ok(enDeterminate.includes('Scanned 2 / 4 hosts (latest: app-02)'));
+  assert.ok(enDeterminate.includes('50%'));
+
+  // 8.6 错误恢复态
+  const zhError = renderStatus('zh', {
+    phase: null,
+    error: 'SSH connection timed out',
+    onDismissError: () => {},
+  });
+  assert.match(zhError, /role="alert"/);
+  assert.ok(zhError.includes('安全体检未能完成'));
+  assert.ok(zhError.includes('SSH connection timed out'));
+  assert.ok(zhError.includes('关闭'));
+
+  const enError = renderStatus('en', {
+    phase: null,
+    error: 'SSH connection timed out',
+    onDismissError: () => {},
+  });
+  assert.ok(enError.includes('Audit could not complete'));
+  assert.ok(enError.includes('Dismiss'));
+
+  // 8.7 页面接线与样式断言：避免重复进度条、无虚构 12%、滚动可见与减少动态效果
+  const pageSrc = readFileSync(path.join(frontendDir, 'src/pages/SecurityAudit.tsx'), 'utf8');
+  const cssSrc = readFileSync(path.join(frontendDir, 'src/pages/SecurityAudit.css'), 'utf8');
+  assert.match(pageSrc, /<AuditRunStatus/);
+  assert.match(pageSrc, /scrollIntoView/);
+  assert.match(pageSrc, /prefers-reduced-motion: reduce/);
+  assert.equal(pageSrc.includes('security-progress-box'), false, 'legacy duplicate bottom progress box must be removed');
+  assert.equal(pageSrc.includes("'12%'"), false, 'must not contain fabricated 12% bar width');
+  assert.match(cssSrc, /\.security-progress-fill\.indeterminate/);
+  assert.match(cssSrc, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(cssSrc, /\.audit-workspace\.audit-busy/);
+}
+
 console.log('security-audit frontend utils & i18n parity tests passed.');

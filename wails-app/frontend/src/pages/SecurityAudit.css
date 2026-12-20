@@ -7,12 +7,97 @@
   margin-bottom: 16px;
 }
 
-.security-progress-box {
-  margin-top: 14px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--bg-subtle, #f8fafc);
-  border: 1px solid var(--border-base, #e2e8f0);
+.security-run-status-anchor {
+  scroll-margin-top: 16px;
+}
+
+.security-run-status {
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: var(--primary-50, #eff6ff);
+  border: 1px solid var(--primary-200, #bfdbfe);
+  box-shadow: var(--shadow-xs);
+  color: var(--text-primary, #0f172a);
+}
+
+.security-run-status.security-run-status-error {
+  background: var(--danger-bg, #fef2f2);
+  border-color: var(--danger-border, #fecaca);
+  color: var(--danger-text, #b91c1c);
+}
+
+.security-run-status-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.security-run-status-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.security-run-status-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.security-run-status-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: inherit;
+}
+
+.security-run-status-meta {
+  font-size: 12.5px;
+  color: var(--text-secondary, #334155);
+  overflow-wrap: anywhere;
+}
+
+.security-run-status-error .security-run-status-meta {
+  color: inherit;
+}
+
+.security-run-status-hint {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary, #334155);
+}
+
+.security-run-elapsed {
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--primary-700, #1d4ed8);
+  background: var(--bg-surface, #ffffff);
+  border: 1px solid var(--primary-200, #bfdbfe);
+  border-radius: 999px;
+  padding: 3px 10px;
+  white-space: nowrap;
+}
+
+.security-run-spinner {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 50%;
+  border: 2.5px solid var(--primary-200, #bfdbfe);
+  border-top-color: var(--primary-600, #2563eb);
+  animation: security-status-spin 0.85s linear infinite;
+}
+
+.security-progress-block {
+  margin-top: 12px;
 }
 
 .security-progress-head {
@@ -21,14 +106,15 @@
   align-items: center;
   font-size: 12.5px;
   color: var(--text-secondary, #334155);
-  margin-bottom: 8px;
+  margin-bottom: 6px;
   gap: 8px;
 }
 
 .security-progress-track {
+  position: relative;
   width: 100%;
   height: 8px;
-  background: #e2e8f0;
+  background: var(--primary-100, #dbeafe);
   border-radius: 999px;
   overflow: hidden;
 }
@@ -38,6 +124,69 @@
   background: var(--primary-600, #2563eb);
   border-radius: 999px;
   transition: width 0.2s ease;
+}
+
+.security-progress-fill.indeterminate {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    var(--primary-500, #3b82f6) 0%,
+    var(--primary-600, #2563eb) 50%,
+    var(--primary-500, #3b82f6) 100%
+  );
+  animation: security-progress-indeterminate 1.4s ease-in-out infinite;
+}
+
+/* 运行中保持页面文字和内容清晰可读，仅弱化可交互暗示 */
+.audit-workspace.audit-busy .aw-preset:disabled,
+.audit-workspace.audit-busy .aw-latest:disabled,
+.audit-workspace.audit-busy .aw-tabs button:disabled,
+.audit-workspace.audit-busy .aw-link:disabled {
+  opacity: 0.92;
+  cursor: progress;
+}
+
+.audit-workspace.audit-busy .aw-host:has(input:disabled) {
+  cursor: progress;
+}
+
+.audit-workspace.audit-busy .aw-footer .btn:disabled {
+  cursor: progress;
+}
+
+@keyframes security-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes security-progress-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .security-run-spinner {
+    animation: none;
+    border-top-color: var(--primary-600, #2563eb);
+  }
+
+  .security-progress-fill.indeterminate {
+    animation: none;
+    width: 100%;
+    opacity: 0.55;
+  }
+
+  .security-progress-fill {
+    transition: none;
+  }
 }
 
 .security-overview-grid {

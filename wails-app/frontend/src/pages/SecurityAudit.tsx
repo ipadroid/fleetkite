@@ -5,6 +5,7 @@ import { useToast } from '../components/common/Toast';
 import { AuditPlanDialog } from '../components/SecurityAudit/AuditPlanDialog';
 import { AuditReleasePanel } from '../components/SecurityAudit/AuditReleasePanel';
 import { AuditPolicyModal } from '../components/SecurityAudit/AuditPolicyModal';
+import { AuditRunStatus, type AuditRunPhase } from '../components/SecurityAudit/AuditRunStatus';
 import {
   AuditStart,
   AuditPlans,
@@ -85,6 +86,12 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
   const [progress, setProgress] = useState<SecurityAuditProgress | null>(null);
+  const [runPhase, setRunPhase] = useState<AuditRunPhase | null>(null);
+  const [runMeta, setRunMeta] = useState<{ planName: string; hostCount: number } | null>(null);
+  const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [runError, setRunError] = useState('');
+  const statusAnchorRef = useRef<HTMLDivElement | null>(null);
   const [creatingTemplate, setCreatingTemplate] = useState<string>('');
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
   const [expandedEvidence, setExpandedEvidence] = useState<Record<string, boolean>>({});
@@ -142,7 +149,7 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
   useEffect(() => {
     const cancelProgress = EventsOn('security:progress', (raw: unknown) => {
       const p = raw as SecurityAuditProgress | undefined;
-      if (p && typeof p.total_hosts === 'number') {
+      if (p && typeof p.total_hosts === 'number' && p.total_hosts > 0) {
         setProgress(p);
       }
     });
@@ -157,6 +164,29 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
       if (typeof cancelUpdated === 'function') cancelUpdated();
     };
   }, []);
+
+  useEffect(() => {
+    if (runStartedAt === null || !runPhase) {
+      setElapsedMs(0);
+      return;
+    }
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - runStartedAt));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [runStartedAt, runPhase]);
+
+  useEffect(() => {
+    if (!runPhase && !runError) return;
+    if (view !== 'start') return;
+    const node = statusAnchorRef.current;
+    if (!node || typeof node.scrollIntoView !== 'function') return;
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    node.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'nearest' });
+  }, [runPhase, runError, view]);
 
   const showReport = (rep: SecurityAuditReport) => {
     reportRequest.current++;
@@ -202,15 +232,33 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
     [scope, hosts, selectedGroupIds, selectedHostIds],
   );
 
+  const currentPlanLabel = useMemo(() => {
+    if (typeof choice === 'string') {
+      if (choice === 'quick') return en ? 'Quick audit' : '快速体检';
+      if (choice === 'production') return en ? 'Production audit' : '生产体检';
+      return en ? 'Standard audit' : '标准体检';
+    }
+    return `${choice.name} · #${choice.id}`;
+  }, [choice, en]);
+
   const [pendingRun, setPendingRun] = useState<(() => Promise<void>) | null>(null);
   const busy = scanning || preparing || loading || trustBusy;
+  const runBusy = scanning || preparing || trustBusy;
 
   const executeAuditNow = async (release: AuditPlanRelease, ids: number[]) => {
+    setRunError('');
+    setRunMeta({ planName: release.name, hostCount: ids.length });
+    setRunStartedAt(Date.now());
+    setRunPhase('running');
     setScanning(true);
     setProgress(null);
     try {
       // Freeze the exact host list shown at confirmation, even for dynamic groups.
       const rep = await api.security.runByTarget('hosts', [], ids, release.id);
+      setRunPhase(null);
+      setRunMeta(null);
+      setRunStartedAt(null);
+      setProgress(null);
       showReport(rep);
       void api.security
         .listReports(50)
@@ -222,7 +270,11 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
       else if (rep.status === 'partial') toast.warning(message);
       else toast.success(message);
     } catch (err) {
-      toast.error(String(err));
+      const msg = String(err);
+      setRunError(msg);
+      toast.error(msg);
+      setRunPhase(null);
+      setRunStartedAt(null);
     } finally {
       setScanning(false);
     }
@@ -230,9 +282,14 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
 
   const confirmReleaseRun = async () => {
     if (!pendingReleaseRun || busy) return;
+    const release = pendingReleaseRun;
     const ids = resolvedTargetHostIds;
-    const run = () => executeAuditNow(pendingReleaseRun, ids);
+    const run = () => executeAuditNow(release, ids);
     setPendingReleaseRun(null);
+    setRunError('');
+    setRunMeta({ planName: release.name, hostCount: ids.length });
+    setRunStartedAt(Date.now());
+    setRunPhase('checking_keys');
     setPreparing(true);
     try {
       const checks = await api.security.checkHostKeys(ids);
@@ -242,11 +299,18 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
         setPendingHostKeys(checks);
         setPendingTargetHostIds(ids);
         setTrustSelected(unknown.map((item) => item.host_id));
+        setRunPhase(null);
+        setRunStartedAt(null);
       } else {
+        setPreparing(false);
         await run();
       }
     } catch (err) {
-      toast.error(String(err));
+      const msg = String(err);
+      setRunError(msg);
+      toast.error(msg);
+      setRunPhase(null);
+      setRunStartedAt(null);
     } finally {
       setPreparing(false);
     }
@@ -255,6 +319,12 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
   const prepareAction = async (action: 'run' | 'schedule') => {
     if (busy || !resolvedTargetHostIds.length || resolvedTargetHostIds.length > MAX_SECURITY_AUDIT_HOSTS) return;
     setPreparing(true);
+    if (action === 'run') {
+      setRunError('');
+      setRunMeta({ planName: currentPlanLabel, hostCount: resolvedTargetHostIds.length });
+      setRunStartedAt(Date.now());
+      setRunPhase('preparing_plan');
+    }
     reportRequest.current++;
     try {
       const plans = api.security.auditPlans();
@@ -279,9 +349,19 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
       const key = validateSecurityAuditTarget(target);
       if (key) throw new Error(t(key, { max: MAX_SECURITY_AUDIT_HOSTS }));
       if (action === 'schedule') setSchedule(target);
-      else setPendingReleaseRun(release);
+      else {
+        setRunPhase(null);
+        setRunStartedAt(null);
+        setPendingReleaseRun(release);
+      }
     } catch (err) {
-      toast.error(String(err));
+      const msg = String(err);
+      if (action === 'run') {
+        setRunError(msg);
+        setRunPhase(null);
+        setRunStartedAt(null);
+      }
+      toast.error(msg);
     } finally {
       setPreparing(false);
     }
@@ -295,9 +375,13 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
 
   const handleTrustAndRun = async () => {
     if (!pendingHostKeys || trustBusy) return;
+    const run = pendingRun;
     const toTrust = pendingHostKeys
       .filter((item) => item.status === 'unknown' && item.fingerprint && trustSelected.includes(item.host_id))
       .map((item) => ({ host_id: item.host_id, fingerprint: item.fingerprint! }));
+    setRunError('');
+    setRunStartedAt(Date.now());
+    setRunPhase('trusting_keys');
     setTrustBusy(true);
     try {
       if (toTrust.length > 0) {
@@ -306,9 +390,14 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
       setPendingHostKeys(null);
       setPendingTargetHostIds([]);
       setPendingRun(null);
-      await pendingRun?.();
+      setTrustBusy(false);
+      await run?.();
     } catch (err) {
-      toast.error(String(err));
+      const msg = String(err);
+      setRunError(msg);
+      toast.error(msg);
+      setRunPhase(null);
+      setRunStartedAt(null);
     } finally {
       setTrustBusy(false);
     }
@@ -316,10 +405,20 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
 
   const handleSkipTrustAndRun = async () => {
     if (trustBusy) return;
+    const run = pendingRun;
     setPendingHostKeys(null);
     setPendingTargetHostIds([]);
     setPendingRun(null);
-    await pendingRun?.();
+    await run?.();
+  };
+
+  const cancelTrustModal = () => {
+    if (trustBusy) return;
+    setPendingHostKeys(null);
+    setPendingTargetHostIds([]);
+    setPendingRun(null);
+    setRunPhase(null);
+    setRunStartedAt(null);
   };
 
   const handleExportHtml = async (reportId: number) => {
@@ -375,7 +474,7 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
 
   return (
     <div className="main-content">
-      <div className="page-container audit-workspace">
+      <div className={`page-container audit-workspace${!loading && runBusy ? ' audit-busy' : ''}`}>
         <h1 className="page-title">
           <AuditIcon name="standard" size={25} />
           {t('security.title')}
@@ -402,6 +501,17 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
           </div>
         ) : view === 'start' ? (
           <>
+            <div ref={statusAnchorRef} className="security-run-status-anchor">
+              <AuditRunStatus
+                phase={runPhase}
+                planName={runMeta?.planName}
+                hostCount={runMeta?.hostCount}
+                elapsedMs={elapsedMs}
+                progress={progress}
+                error={runError}
+                onDismissError={() => setRunError('')}
+              />
+            </div>
             <AuditStart
               choice={choice}
               onChoose={choosePlan}
@@ -423,37 +533,6 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
               onReport={(r) => void openReport(r.id)}
               disabledCount={disabledCount}
             />
-            {scanning && (
-              <div className="security-progress-box" role="status">
-                <div className="security-progress-head">
-                  <span>
-                    {progress
-                      ? t('security.progressDetail', {
-                          scanned: progress.scanned_hosts,
-                          total: progress.total_hosts,
-                          host: progress.current_host,
-                        })
-                      : t('security.progressStarting')}
-                  </span>
-                  <strong>
-                    {progress && progress.total_hosts > 0
-                      ? `${Math.round((progress.scanned_hosts / progress.total_hosts) * 100)}%`
-                      : '0%'}
-                  </strong>
-                </div>
-                <div className="security-progress-track">
-                  <div
-                    className="security-progress-fill"
-                    style={{
-                      width:
-                        progress && progress.total_hosts > 0
-                          ? `${Math.min(100, Math.round((progress.scanned_hosts / progress.total_hosts) * 100))}%`
-                          : '12%',
-                    }}
-                  />
-                </div>
-              </div>
-            )}
           </>
         ) : view === 'plans' ? (
           <AuditPlans
@@ -599,9 +678,7 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
         {pendingHostKeys && (
           <div
             className="modal-overlay"
-            onClick={() => {
-              if (!trustBusy) setPendingHostKeys(null);
-            }}
+            onClick={cancelTrustModal}
           >
             <section
               className="modal schedule-modal-wide"
@@ -619,7 +696,7 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
                   className="modal-close"
                   disabled={trustBusy}
                   aria-label={t('common.close')}
-                  onClick={() => setPendingHostKeys(null)}
+                  onClick={cancelTrustModal}
                 >
                   ✕
                 </button>
@@ -667,10 +744,7 @@ export function SecurityAudit({ destination, onOpenProject, onOpenTerminal }: Se
                   type="button"
                   className="btn btn-secondary"
                   disabled={trustBusy}
-                  onClick={() => {
-                    setPendingHostKeys(null);
-                    setPendingTargetHostIds([]);
-                  }}
+                  onClick={cancelTrustModal}
                 >
                   {t('common.cancel')}
                 </button>
