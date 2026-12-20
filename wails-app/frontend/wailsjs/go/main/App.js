@@ -46,10 +46,6 @@ export function CopyPublicRoleToProject(arg1, arg2) {
   return window['go']['main']['App']['CopyPublicRoleToProject'](arg1, arg2);
 }
 
-export function CreateAuditPlaybook(arg1) {
-  return window['go']['main']['App']['CreateAuditPlaybook'](arg1);
-}
-
 export function CreateGroup(arg1) {
   return window['go']['main']['App']['CreateGroup'](arg1);
 }
@@ -218,6 +214,10 @@ export function FormatProjectYAML(arg1) {
   return window['go']['main']['App']['FormatProjectYAML'](arg1);
 }
 
+export function FreezeAuditPreset(arg1, arg2) {
+  return window['go']['main']['App']['FreezeAuditPreset'](arg1, arg2);
+}
+
 export function GetActiveWorkspaceDir() {
   return window['go']['main']['App']['GetActiveWorkspaceDir']();
 }
@@ -312,10 +312,6 @@ export function GetSecurityAuditPolicy() {
 
 export function GetSecurityAuditReport(arg1) {
   return window['go']['main']['App']['GetSecurityAuditReport'](arg1);
-}
-
-export function GetSecurityAuditScript() {
-  return window['go']['main']['App']['GetSecurityAuditScript']();
 }
 
 export function GetTerminalAgent() {
@@ -482,10 +478,6 @@ export function PreflightProject(arg1) {
   return window['go']['main']['App']['PreflightProject'](arg1);
 }
 
-export function PreviewAuditMigration(arg1, arg2) {
-  return window['go']['main']['App']['PreviewAuditMigration'](arg1, arg2);
-}
-
 export function PreviewCronSchedule(arg1, arg2) {
   return window['go']['main']['App']['PreviewCronSchedule'](arg1, arg2);
 }
@@ -582,8 +574,8 @@ export function RunSecurityAuditRelease(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['RunSecurityAuditRelease'](arg1, arg2, arg3, arg4);
 }
 
-export function RunSecurityAuditWithOptions(arg1, arg2, arg3, arg4) {
-  return window['go']['main']['App']['RunSecurityAuditWithOptions'](arg1, arg2, arg3, arg4);
+export function RunSecurityAuditWithOptions(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RunSecurityAuditWithOptions'](arg1, arg2, arg3);
 }
 
 export function SampleTerminalHostMetrics(arg1) {

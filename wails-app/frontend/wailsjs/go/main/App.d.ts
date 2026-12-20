@@ -29,8 +29,6 @@ export function ConfirmInventoryImport(arg1:sdk.InventoryImportConfirmRequest):P
 
 export function CopyPublicRoleToProject(arg1:number,arg2:number):Promise<string>;
 
-export function CreateAuditPlaybook(arg1:Array<number>):Promise<number>;
-
 export function CreateGroup(arg1:sdk.Group):Promise<number>;
 
 export function CreateHost(arg1:sdk.Host):Promise<number>;
@@ -115,6 +113,8 @@ export function ExportWorkspaceBackup(arg1:string):Promise<string>;
 
 export function FormatProjectYAML(arg1:string):Promise<string>;
 
+export function FreezeAuditPreset(arg1:boolean,arg2:string):Promise<sdk.AuditPlanRelease>;
+
 export function GetActiveWorkspaceDir():Promise<string>;
 
 export function GetAuditPlan(arg1:number):Promise<sdk.AuditPlanDocument>;
@@ -162,8 +162,6 @@ export function GetSDK():Promise<sdk.FleetKite>;
 export function GetSecurityAuditPolicy():Promise<securityaudit.AuditPolicy>;
 
 export function GetSecurityAuditReport(arg1:number):Promise<securityaudit.Report>;
-
-export function GetSecurityAuditScript():Promise<string>;
 
 export function GetTerminalAgent():Promise<util.SSHAgentStatus>;
 
@@ -247,8 +245,6 @@ export function PingHostICMP(arg1:number):Promise<main.PingResult>;
 
 export function PreflightProject(arg1:number):Promise<sdk.ProjectCheckReport>;
 
-export function PreviewAuditMigration(arg1:number,arg2:boolean):Promise<sdk.AuditMigrationPreview>;
-
 export function PreviewCronSchedule(arg1:string,arg2:number):Promise<main.CronPreviewResult>;
 
 export function PreviewInventoryImportFile(arg1:string,arg2:string):Promise<sdk.InventoryImportPreview>;
@@ -297,7 +293,7 @@ export function RunSecurityAuditByTarget(arg1:string,arg2:Array<number>,arg3:Arr
 
 export function RunSecurityAuditRelease(arg1:string,arg2:Array<number>,arg3:Array<number>,arg4:number):Promise<securityaudit.Report>;
 
-export function RunSecurityAuditWithOptions(arg1:string,arg2:Array<number>,arg3:Array<number>,arg4:number):Promise<securityaudit.Report>;
+export function RunSecurityAuditWithOptions(arg1:string,arg2:Array<number>,arg3:Array<number>):Promise<securityaudit.Report>;
 
 export function SampleTerminalHostMetrics(arg1:string):Promise<main.TerminalHostMetrics>;
 

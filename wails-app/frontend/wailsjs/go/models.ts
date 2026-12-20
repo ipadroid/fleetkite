@@ -1280,22 +1280,6 @@ export namespace sdk {
 	        this.skipped = source["skipped"];
 	    }
 	}
-	export class AuditMigrationPreview {
-	    source: string;
-	    mapped: number;
-	    pending: number;
-
-	    static createFrom(source: any = {}) {
-	        return new AuditMigrationPreview(source);
-	    }
-
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.source = source["source"];
-	        this.mapped = source["mapped"];
-	        this.pending = source["pending"];
-	    }
-	}
 	export class AuditPlanDocument {
 	    id: number;
 	    name: string;
