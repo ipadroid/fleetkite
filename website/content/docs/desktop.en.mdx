@@ -72,6 +72,10 @@ Saving checks built-in arguments and task controls offline. For example, a stopp
 
 When choosing a different version before the first save, check both version numbers and the first eight characters of each SHA-256 digest in the confirmation dialog. Cancel to keep your current version and draft. Filling an example into an existing draft also asks for confirmation before replacing matching fields.
 
+**Development build · Project preflight**. Save your drafts, then open **More actions → Project preflight** in the playbook workspace. The offline report checks target matches, task arguments, statically referenced roles and task files, plugin pins and approvals. Use the file and task locations to resolve errors. Review warnings such as privilege escalation and removal. Dynamic references and templated plugin arguments need runtime checks. Preflight does not contact hosts, verify logins or predict remote changes.
+
+**Development build · Version changes and edit conflicts**. Before switching an existing plugin version or upgrading multiple projects, review the affected tasks, added permissions and approval status. A known argument incompatibility blocks the switch for that project. Approvals do not carry over to a different digest. When saving a playbook, task file or role file, review any changes to the original content and keep a copy of edits you need before reloading.
+
 In Plugin Manager, check the version and the first 12 characters of the SHA-256 digest before switching versions, revoking approval, unlinking a project, or uninstalling a package. Unlinking leaves task files unchanged. Remove or replace references before the next run.
 
 Switching to the terminal keeps your draft open. If you open a different project from the terminal or leave the editor for another page, choose Cancel or press Esc to keep unsaved changes. Deleting a host group or an unused SSH credential also requires confirmation.
