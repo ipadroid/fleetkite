@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useI18n } from '../../i18n';
 import {
   api,
@@ -18,6 +18,7 @@ import {
 import {
   findAuditPlanRelease,
   formatSecurityAuditTargetRef,
+  isLegacyAuditPlaybookTarget,
   MAX_SECURITY_AUDIT_HOSTS,
   parseSecurityAuditTargetRef,
   securityAuditInlineMessage,
@@ -42,10 +43,14 @@ interface ScheduledTaskModalProps {
   defaultProjectId?: number;
   defaultTargetType?: ScheduledTargetType;
   defaultSecurityTarget?: SecurityAuditTargetRef;
+  lockTargetType?: boolean;
   projects: Project[];
   groups: Group[];
   hosts: Host[];
   channels: NotificationChannel[];
+  channelsLoading?: boolean;
+  channelsError?: string;
+  onRetryChannels?: () => void;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -56,10 +61,14 @@ export function ScheduledTaskModal({
   defaultProjectId,
   defaultTargetType,
   defaultSecurityTarget,
+  lockTargetType = false,
   projects,
   groups,
   hosts,
   channels,
+  channelsLoading = false,
+  channelsError = '',
+  onRetryChannels,
   onClose,
   onSaved,
 }: ScheduledTaskModalProps) {
@@ -71,11 +80,12 @@ export function ScheduledTaskModal({
   const [auditScope, setAuditScope] = useState<SecurityAuditScope>('all');
   const [auditGroupIds, setAuditGroupIds] = useState<number[]>([]);
   const [auditHostIds, setAuditHostIds] = useState<number[]>([]);
-  const [auditPlaybookId, setAuditPlaybookId] = useState<number>(0);
   const [auditReleaseId, setAuditReleaseId] = useState<number>(0);
+  const [legacyTargetError, setLegacyTargetError] = useState(false);
   const [releases, setReleases] = useState<AuditPlanRelease[]>([]);
   const [releasesState, setReleasesState] = useState<SecurityAuditReleaseState>('loading');
   const [releasesError, setReleasesError] = useState('');
+  const [releasesReloadTick, setReleasesReloadTick] = useState(0);
   const [checkMode, setCheckMode] = useState(false);
   const [extraVars, setExtraVars] = useState('');
   const [cronExpr, setCronExpr] = useState('0 2 * * *');
@@ -88,6 +98,12 @@ export function ScheduledTaskModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  // 使用稳定字符串键避免父组件重渲染时因新对象引用重置用户已编辑的表单状态
+  const defaultSecurityTargetKey = useMemo(
+    () => (defaultSecurityTarget ? JSON.stringify(defaultSecurityTarget) : ''),
+    [defaultSecurityTarget],
+  );
+
   useEffect(() => {
     if (!open) return;
     setError('');
@@ -97,17 +113,25 @@ export function ScheduledTaskModal({
       setTargetType(tt);
       setTargetRef(task.target_ref);
       if (tt === 'security_audit') {
-        const parsed = parseSecurityAuditTargetRef(task.target_ref);
-        setAuditScope(parsed.scope);
-        setAuditGroupIds(parsed.group_ids ?? []);
-        setAuditHostIds(parsed.host_ids ?? []);
-        setAuditPlaybookId(parsed.playbook_id ?? 0);
-        setAuditReleaseId(parsed.release_id ?? 0);
+        if (isLegacyAuditPlaybookTarget(task.target_ref)) {
+          setLegacyTargetError(true);
+          setAuditScope('all');
+          setAuditGroupIds([]);
+          setAuditHostIds([]);
+          setAuditReleaseId(0);
+        } else {
+          setLegacyTargetError(false);
+          const parsed = parseSecurityAuditTargetRef(task.target_ref);
+          setAuditScope(parsed.scope);
+          setAuditGroupIds(parsed.group_ids ?? []);
+          setAuditHostIds(parsed.host_ids ?? []);
+          setAuditReleaseId(parsed.release_id ?? 0);
+        }
       } else {
+        setLegacyTargetError(false);
         setAuditScope('all');
         setAuditGroupIds([]);
         setAuditHostIds([]);
-        setAuditPlaybookId(0);
         setAuditReleaseId(0);
       }
       setCheckMode(task.check_mode);
@@ -119,15 +143,24 @@ export function ScheduledTaskModal({
       setNotifyDesktop(task.notify_desktop);
       setChannelIds(task.channel_ids ?? []);
     } else if (defaultTargetType === 'security_audit') {
-      const parsed = defaultSecurityTarget ?? { scope: 'all' };
+      const incoming = defaultSecurityTarget ?? { scope: 'all' };
+      const isLegacy = isLegacyAuditPlaybookTarget(incoming);
+      setLegacyTargetError(isLegacy);
       setName(t('schedules.targetTypeSecurityAudit'));
       setTargetType('security_audit');
-      setTargetRef(modeSafeTargetRef(parsed));
-      setAuditScope(parsed.scope);
-      setAuditGroupIds(parsed.group_ids ?? []);
-      setAuditHostIds(parsed.host_ids ?? []);
-      setAuditPlaybookId(parsed.playbook_id ?? 0);
-      setAuditReleaseId(parsed.release_id ?? 0);
+      if (isLegacy) {
+        setTargetRef('');
+        setAuditScope('all');
+        setAuditGroupIds([]);
+        setAuditHostIds([]);
+        setAuditReleaseId(0);
+      } else {
+        setTargetRef(modeSafeTargetRef(incoming));
+        setAuditScope(incoming.scope);
+        setAuditGroupIds(incoming.group_ids ?? []);
+        setAuditHostIds(incoming.host_ids ?? []);
+        setAuditReleaseId(incoming.release_id ?? 0);
+      }
       setCheckMode(false);
       setExtraVars('');
       setCronExpr('0 2 * * *');
@@ -139,13 +172,13 @@ export function ScheduledTaskModal({
     } else {
       const initialProject = defaultProjectId ?? projects[0]?.id;
       const projName = projects.find((p) => p.id === initialProject)?.name;
+      setLegacyTargetError(false);
       setName(projName ? `${projName}` : '');
       setTargetType('playbook');
       setTargetRef(initialProject ? String(initialProject) : '');
       setAuditScope('all');
       setAuditGroupIds([]);
       setAuditHostIds([]);
-      setAuditPlaybookId(0);
       setAuditReleaseId(0);
       setCheckMode(false);
       setExtraVars('');
@@ -156,7 +189,12 @@ export function ScheduledTaskModal({
       setNotifyDesktop(true);
       setChannelIds([]);
     }
-  }, [open, task, defaultProjectId, defaultTargetType, defaultSecurityTarget, projects, t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, task, defaultProjectId, defaultTargetType, defaultSecurityTargetKey, projects, t]);
+
+  const retryReleases = useCallback(() => {
+    setReleasesReloadTick((tick) => tick + 1);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -177,7 +215,7 @@ export function ScheduledTaskModal({
       }
     })();
     return () => { active = false; };
-  }, [open]);
+  }, [open, releasesReloadTick]);
 
   useEffect(() => {
     if (!open) return;
@@ -200,7 +238,6 @@ export function ScheduledTaskModal({
       : auditScope === 'hosts'
         ? { scope: 'hosts', host_ids: auditHostIds }
         : { scope: 'all' }),
-    ...(auditPlaybookId > 0 ? { playbook_id: auditPlaybookId } : {}),
     ...(auditReleaseId > 0 ? { release_id: auditReleaseId } : {}),
   };
 
@@ -209,20 +246,15 @@ export function ScheduledTaskModal({
     ? validateAuditPlanReleaseSelection(auditReleaseId, releases, releasesState, false)
     : '';
   const auditTargetValidationKey = targetType === 'security_audit'
-    ? (validateSecurityAuditTarget(currentAuditTarget) || releaseValidationKey)
+    ? (legacyTargetError
+      ? 'security.errorLegacyPlaybookTarget'
+      : (validateSecurityAuditTarget(currentAuditTarget) || releaseValidationKey))
     : '';
   const auditTargetErrorMessage = auditTargetValidationKey
     ? (securityAuditInlineMessage(auditTargetValidationKey, en) || t(auditTargetValidationKey, { max: MAX_SECURITY_AUDIT_HOSTS }))
     : '';
-  const modeConflict = auditPlaybookId > 0 && auditReleaseId > 0;
   const missingRelease = auditReleaseId > 0 && !selectedRelease;
-  const auditModeValue = modeConflict
-    ? 'conflict'
-    : auditReleaseId > 0
-      ? `release:${auditReleaseId}`
-      : auditPlaybookId > 0
-        ? `playbook:${auditPlaybookId}`
-        : '0';
+  const auditModeValue = auditReleaseId > 0 ? `release:${auditReleaseId}` : '0';
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -302,9 +334,10 @@ export function ScheduledTaskModal({
               <span className="form-label">{t('schedules.fieldTargetType')}</span>
               <select
                 className="form-input"
-                disabled={busy}
+                disabled={busy || lockTargetType}
                 value={targetType}
                 onChange={(e) => {
+                  if (lockTargetType) return;
                   const next = e.target.value as ScheduledTargetType;
                   setTargetType(next);
                   if (next === 'playbook' && !targetRef && projects[0]?.id) {
@@ -356,7 +389,7 @@ export function ScheduledTaskModal({
                   <span className="form-label">{t('schedules.securityScopeLabel')}</span>
                   <select
                     className="form-input"
-                    disabled={busy}
+                    disabled={busy || legacyTargetError}
                     value={auditScope}
                     onChange={(e) => { setAuditScope(e.target.value as SecurityAuditScope); setError(''); }}
                   >
@@ -370,38 +403,19 @@ export function ScheduledTaskModal({
                   <span className="form-label">{t('schedules.securityModeLabel')}</span>
                   <select
                     className="form-input"
-                    disabled={busy}
+                    disabled={busy || legacyTargetError}
                     value={auditModeValue}
                     onChange={(e) => {
                       const value = e.target.value;
                       setError('');
-                      if (value.startsWith('playbook:')) {
-                        setAuditPlaybookId(Number(value.slice('playbook:'.length)) || 0);
-                        setAuditReleaseId(0);
-                      } else if (value.startsWith('release:')) {
+                      if (value.startsWith('release:')) {
                         setAuditReleaseId(Number(value.slice('release:'.length)) || 0);
-                        setAuditPlaybookId(0);
                       } else {
-                        setAuditPlaybookId(0);
                         setAuditReleaseId(0);
                       }
                     }}
                   >
                     <option value="0">{t('schedules.securityModeBuiltin')}</option>
-                    {modeConflict && (
-                      <option value="conflict">
-                        {en ? 'Conflicting selection (playbook + version)' : '选择冲突（剧本与版本同时存在）'}
-                      </option>
-                    )}
-                    {projects.length > 0 && (
-                      <optgroup label={en ? 'Legacy playbooks' : '传统巡检剧本'}>
-                        {projects.map((p) => (
-                          <option key={`project-${p.id}`} value={`playbook:${p.id}`}>
-                            {p.name} (#{p.id})
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
                     {(releases.length > 0 || missingRelease) && (
                       <optgroup label={en ? 'Published audit plans' : '已发布体检方案'}>
                         {releases.map((release) => (
@@ -424,7 +438,7 @@ export function ScheduledTaskModal({
             )}
           </div>
 
-          {targetType === 'security_audit' && auditReleaseId > 0 && (
+          {targetType === 'security_audit' && !legacyTargetError && auditReleaseId > 0 && (
             <div className="security-release-detail">
               {selectedRelease && releasesState === 'loaded' && !releaseValidationKey ? (
                 <AuditReleasePanel
@@ -448,16 +462,26 @@ export function ScheduledTaskModal({
                     errorMessage={securityAuditInlineMessage(releaseValidationKey, en) || auditTargetErrorMessage || (en ? 'The selected published plan version is unavailable.' : '所选已发布体检方案版本不可用。')}
                   />
                   {releasesError && (
-                    <p className="audit-release-hint">
-                      {en ? `Could not load published versions: ${releasesError}` : `无法加载已发布版本：${releasesError}`}
-                    </p>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                      <p className="audit-release-hint" style={{ margin: 0 }}>
+                        {en ? `Could not load published versions: ${releasesError}` : `无法加载已发布版本：${releasesError}`}
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={busy}
+                        onClick={retryReleases}
+                      >
+                        {en ? 'Retry' : '重试'}
+                      </button>
+                    </div>
                   )}
                 </>
               )}
             </div>
           )}
 
-          {targetType === 'security_audit' && auditScope === 'groups' && (
+          {targetType === 'security_audit' && !legacyTargetError && auditScope === 'groups' && (
             <div className="form-group">
               <span className="form-label">{t('security.scopeGroups')}</span>
               {groups.length === 0 ? (
@@ -484,7 +508,7 @@ export function ScheduledTaskModal({
             </div>
           )}
 
-          {targetType === 'security_audit' && auditScope === 'hosts' && (
+          {targetType === 'security_audit' && !legacyTargetError && auditScope === 'hosts' && (
             <div className="form-group">
               <span className="form-label">{t('security.scopeHosts')}</span>
               {hosts.length === 0 ? (
@@ -583,7 +607,25 @@ export function ScheduledTaskModal({
 
           <div className="form-group" style={{ marginTop: '12px' }}>
             <span className="form-label">{t('schedules.fieldChannels')}</span>
-            {channels.length === 0 ? (
+            {channelsError ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <p className="schedule-form-error" role="alert" style={{ margin: 0 }}>
+                  {en ? `Could not load notification channels: ${channelsError}` : `无法加载通知渠道：${channelsError}`}
+                </p>
+                {onRetryChannels && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busy || channelsLoading}
+                    onClick={onRetryChannels}
+                  >
+                    {channelsLoading ? t('common.loading') : (en ? 'Retry' : '重试')}
+                  </button>
+                )}
+              </div>
+            ) : channelsLoading ? (
+              <p className="form-hint" style={{ margin: 0 }}>{t('common.loading')}</p>
+            ) : channels.length === 0 ? (
               <p className="form-hint" style={{ margin: 0 }}>{t('schedules.noChannelsHint')}</p>
             ) : (
               <div className="schedule-channel-checklist">

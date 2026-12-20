@@ -1429,7 +1429,6 @@ interface AuditPlanBridge {
   PublishAuditPlan(base: AuditPlanDocument): Promise<AuditPlanRelease>;
   ListAuditPlanReleases(): Promise<AuditPlanRelease[]>;
   GetAuditPlanRelease(id: number): Promise<AuditPlanDocument>;
-  PreviewAuditMigration(projectID: number, english: boolean): Promise<{ source: string; mapped: number; pending: number }>;
 }
 
 function auditPlans(): AuditPlanBridge {
@@ -1458,10 +1457,6 @@ function auditPlans(): AuditPlanBridge {
       requireMethod('GetAuditPlanRelease', 'Published audit plans require the current desktop backend');
       return await app.GetAuditPlanRelease(id);
     },
-    PreviewAuditMigration: async (projectID, english) => {
-      requireMethod('PreviewAuditMigration', 'Legacy project migration preview requires the current desktop backend');
-      return await app.PreviewAuditMigration(projectID, english);
-    },
   };
 }
 
@@ -1476,24 +1471,16 @@ const securityApi = {
     scope: SecurityAuditScope,
     groupIds: number[],
     hostIds: number[],
-    playbookId = 0,
     releaseId = 0,
   ): Promise<SecurityAuditReport> {
     const app = getApp();
-    if (playbookId > 0 && releaseId > 0) {
-      throw new Error('playbook_id and release_id are mutually exclusive');
-    }
     if (releaseId !== 0) {
       if (!Number.isSafeInteger(releaseId) || releaseId < 1) throw new Error('Invalid audit release ID');
       if (typeof app?.RunSecurityAuditRelease !== 'function') throw new Error('Published audit requires the current desktop backend');
       return await app.RunSecurityAuditRelease(scope, groupIds, hostIds, releaseId);
     }
-    if (playbookId > 0) {
-      if (!app?.RunSecurityAuditWithOptions) throw new Error('Security audit requires the current desktop backend');
-      return await app.RunSecurityAuditWithOptions(scope, groupIds, hostIds, playbookId);
-    }
     if (typeof app?.RunSecurityAuditWithOptions === 'function') {
-      return await app.RunSecurityAuditWithOptions(scope, groupIds, hostIds, 0);
+      return await app.RunSecurityAuditWithOptions(scope, groupIds, hostIds);
     }
     if (!app?.RunSecurityAuditByTarget) throw new Error('Security audit requires the current desktop backend');
     return await app.RunSecurityAuditByTarget(scope, groupIds, hostIds);
@@ -1517,11 +1504,6 @@ const securityApi = {
     const app = getApp();
     if (!app?.ResetSecurityAuditPolicy) throw new Error('Security audit requires the current desktop backend');
     return await app.ResetSecurityAuditPolicy();
-  },
-  async createAuditPlaybook(hostIds: number[]): Promise<number> {
-    const app = getApp();
-    if (!app?.CreateAuditPlaybook) throw new Error('Security audit requires the current desktop backend');
-    return await app.CreateAuditPlaybook(hostIds);
   },
   async listReports(limit = 50): Promise<SecurityAuditReportSummary[]> {
     const app = getApp();

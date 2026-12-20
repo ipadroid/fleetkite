@@ -158,10 +158,6 @@ function AppShell() {
         return <SecurityAudit
           destination={securityDestination}
           onOpenProject={projectId => void navigate('projects', { projectId })}
-          onOpenSchedule={target => {
-            setScheduleDestination({ targetType: 'security_audit', securityTarget: target, createNonce: Date.now() });
-            navigate('schedules');
-          }}
           onOpenTerminal={openTerminal}
         />;
       case 'projects':

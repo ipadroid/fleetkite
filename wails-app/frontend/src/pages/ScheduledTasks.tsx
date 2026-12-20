@@ -13,8 +13,6 @@ import {
   type NotificationChannel,
   type Project,
   type ScheduledTask,
-  type ScheduledTargetType,
-  type SecurityAuditTargetRef,
 } from '../services/api';
 import { describeCron } from '../services/cron-utils';
 import '../App.css';
@@ -22,8 +20,6 @@ import './ScheduledTasks.css';
 
 export interface ScheduleDestination {
   projectId?: number;
-  targetType?: ScheduledTargetType;
-  securityTarget?: SecurityAuditTargetRef;
   createNonce?: number;
 }
 
@@ -52,8 +48,6 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<ScheduledTask | null>(null);
   const [defaultProjectId, setDefaultProjectId] = useState<number | undefined>();
-  const [defaultTargetType, setDefaultTargetType] = useState<ScheduledTargetType | undefined>();
-  const [defaultSecurityTarget, setDefaultSecurityTarget] = useState<SecurityAuditTargetRef | undefined>();
   const [crontabTask, setCrontabTask] = useState<ScheduledTask | null>(null);
   const [taskToDelete, setTaskToDelete] = useState<ScheduledTask | null>(null);
   const [deletingTask, setDeletingTask] = useState(false);
@@ -105,8 +99,6 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
     setActiveTab('tasks');
     setEditingTask(null);
     setDefaultProjectId(destination.projectId);
-    setDefaultTargetType(destination.targetType);
-    setDefaultSecurityTarget(destination.securityTarget);
     setTaskModalOpen(true);
     // 一次性消费跳转意图，避免切页后再次进入时重复弹出新建窗口
     onConsumeDestination?.();
@@ -232,8 +224,6 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
               onClick={() => {
                 setEditingTask(null);
                 setDefaultProjectId(undefined);
-                setDefaultTargetType(undefined);
-                setDefaultSecurityTarget(undefined);
                 setTaskModalOpen(true);
               }}
             >
@@ -558,8 +548,6 @@ export function ScheduledTasks({ destination, onConsumeDestination, onOpenHistor
           open={taskModalOpen}
           task={editingTask}
           defaultProjectId={defaultProjectId}
-          defaultTargetType={defaultTargetType}
-          defaultSecurityTarget={defaultSecurityTarget}
           projects={projects}
           groups={groups}
           hosts={hosts}

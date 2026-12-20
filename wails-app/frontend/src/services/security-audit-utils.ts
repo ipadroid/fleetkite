@@ -49,7 +49,6 @@ export interface SecurityAuditTargetRef {
   scope: SecurityAuditScope;
   group_ids?: number[];
   host_ids?: number[];
-  playbook_id?: number;
   release_id?: number;
 }
 
@@ -421,50 +420,75 @@ function positiveAuditId(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-function auditTargetModeFields(ref: Partial<SecurityAuditTargetRef>): Pick<SecurityAuditTargetRef, 'playbook_id' | 'release_id'> {
-  const playbookId = positiveAuditId(ref.playbook_id);
+function hasLegacyPlaybookId(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== '' && value !== 0 && value !== false;
+}
+
+/**
+ * 判断定时巡检目标（原始 JSON 字符串或对象）是否包含已废弃的旧版 playbook_id 字段。
+ * 用于拒绝旧版巡检剧本目标，防止静默回退到内置默认基线。
+ */
+export function isLegacyAuditPlaybookTarget(input: unknown): boolean {
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      return Boolean(parsed && typeof parsed === 'object' && hasLegacyPlaybookId(parsed.playbook_id));
+    } catch {
+      return false;
+    }
+  }
+  return Boolean(input && typeof input === 'object' && hasLegacyPlaybookId((input as Record<string, unknown>).playbook_id));
+}
+
+function auditTargetReleaseField(ref: Partial<SecurityAuditTargetRef>): Pick<SecurityAuditTargetRef, 'release_id'> {
   const releaseId = positiveAuditId(ref.release_id);
-  return {
-    ...(playbookId ? { playbook_id: playbookId } : {}),
-    ...(releaseId ? { release_id: releaseId } : {}),
-  };
+  return releaseId ? { release_id: releaseId } : {};
 }
 
 export function parseSecurityAuditTargetRef(raw: string): SecurityAuditTargetRef {
   if (!raw || !raw.trim()) {
     return { scope: 'all' };
   }
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as Partial<SecurityAuditTargetRef>;
-    const scope = parsed.scope;
-    const mode = auditTargetModeFields(parsed);
-    if (scope === 'groups') {
-      return {
-        scope: 'groups',
-        group_ids: normalizePositiveIds(parsed.group_ids),
-        ...mode,
-      };
-    }
-    if (scope === 'hosts') {
-      return {
-        scope: 'hosts',
-        host_ids: normalizePositiveIds(parsed.host_ids),
-        ...mode,
-      };
-    }
-    return { scope: 'all', ...mode };
+    parsed = JSON.parse(raw);
   } catch {
     return { scope: 'all' };
   }
+  if (!parsed || typeof parsed !== 'object') {
+    return { scope: 'all' };
+  }
+  if (hasLegacyPlaybookId((parsed as Record<string, unknown>).playbook_id)) {
+    throw new Error('Legacy playbook_id audit targets are no longer supported');
+  }
+  const ref = parsed as Partial<SecurityAuditTargetRef>;
+  const scope = ref.scope;
+  const mode = auditTargetReleaseField(ref);
+  if (scope === 'groups') {
+    return {
+      scope: 'groups',
+      group_ids: normalizePositiveIds(ref.group_ids),
+      ...mode,
+    };
+  }
+  if (scope === 'hosts') {
+    return {
+      scope: 'hosts',
+      host_ids: normalizePositiveIds(ref.host_ids),
+      ...mode,
+    };
+  }
+  return { scope: 'all', ...mode };
 }
 
 export function formatSecurityAuditTargetRef(ref: SecurityAuditTargetRef): string {
-  const playbookId = positiveAuditId(ref.playbook_id);
-  const releaseId = positiveAuditId(ref.release_id);
-  if (playbookId && releaseId) {
-    throw new Error('playbook_id and release_id are mutually exclusive');
+  if (isLegacyAuditPlaybookTarget(ref)) {
+    throw new Error('Legacy playbook_id audit targets are no longer supported');
   }
-  const mode = releaseId ? { release_id: releaseId } : playbookId ? { playbook_id: playbookId } : {};
+  const releaseId = positiveAuditId(ref.release_id);
+  const mode = releaseId ? { release_id: releaseId } : {};
   if (ref.scope === 'groups') {
     return JSON.stringify({
       scope: 'groups',
@@ -486,8 +510,8 @@ export function formatSecurityAuditTargetRef(ref: SecurityAuditTargetRef): strin
 }
 
 export function validateSecurityAuditTarget(ref: SecurityAuditTargetRef): string {
-  if (positiveAuditId(ref.playbook_id) && positiveAuditId(ref.release_id)) {
-    return 'security.errorTargetModeConflict';
+  if (isLegacyAuditPlaybookTarget(ref)) {
+    return 'security.errorLegacyPlaybookTarget';
   }
   if (ref.scope === 'all') return '';
   if (ref.scope === 'groups') {
@@ -540,10 +564,10 @@ export function securityAuditInlineMessage(key: string, en: boolean): string {
       return en
         ? 'The selected published plan version is missing or unavailable. Choose an available version; it will not fall back automatically.'
         : '所选已发布体检方案版本缺失或不可用，请选择可用版本；不会自动回退到内置基线或其他版本。';
-    case 'security.errorTargetModeConflict':
+    case 'security.errorLegacyPlaybookTarget':
       return en
-        ? 'A legacy playbook and a published plan version cannot be selected together.'
-        : '传统巡检剧本与已发布体检方案版本不能同时选择。';
+        ? 'Legacy playbook audit targets are no longer supported. Delete this task or create a new task with the built-in baseline or a published audit plan version; it will not fall back automatically.'
+        : '不再支持旧版巡检剧本定时目标。请删除此任务，或改用内置基线、已发布体检方案版本新建任务；不会自动回退到默认基线。';
     default:
       return '';
   }
