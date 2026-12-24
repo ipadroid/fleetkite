@@ -208,3 +208,7 @@ FleetKite 借鉴了 Ansible 的 Inventory、Playbook、Role、Handler 与事实�
 - [外部插件示例集](examples/plugins/README.md) & [运维插件编写手册](examples/plugins/host-api-cookbook.md)：JavaScript 脚本插件编写、权限审批、Ed25519 签名与典型场景示例。
 - [Go / Wasm 插件 SDK](plugin-sdk/README.md)：使用 Go + WASI Preview 1 构建跨平台编译插件。
 - [开发协作规范（AGENTS.md）](AGENTS.md) · [产品总需求](docs/requirements/REQUIREMENTS.md) · [插件系统需求](docs/requirements/PLUGIN_REQUIREMENTS.md) · [文档范围与验收](docs/requirements/USER_DOCUMENTATION_REQUIREMENTS.md)
+
+## 开源协议
+
+FleetKite 的原创源代码采用 [Apache License 2.0](LICENSE)。第三方组件保留各自的许可证，见[第三方许可说明](THIRD_PARTY_NOTICES.md)。本许可不授予 FleetKite 名称、标志或其他商标的使用权，但不限制 Apache License 2.0 第 6 条允许的使用。

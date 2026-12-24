@@ -160,3 +160,7 @@ FleetKite uses familiar concepts such as inventories, plays, roles, handlers, an
 - [External plugin authoring guide (Chinese)](docs/guides/PLUGIN_AUTHORING_GUIDE.md)
 - [Go/Wasm plugin SDK (Chinese)](plugin-sdk/README.md)
 - [Desktop app reference (Chinese)](wails-app/README.md)
+
+## License
+
+FleetKite's original source code is licensed under the [Apache License 2.0](LICENSE). Third-party components remain under their respective licenses; see [Third-party notices](THIRD_PARTY_NOTICES.md). This license does not grant rights to use the FleetKite name, logos, or other trademarks, except as permitted by Section 6 of the Apache License 2.0.
